@@ -57,6 +57,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,9 +69,25 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server
-          key: test
-      - run: make server-test
-      - run: cargo build --locked --manifest-path server/Cargo.toml -p memoswishd
+          shared-key: server-test
+          save-if: ${{ matrix.shard == 1 }}
+      - name: Install cargo-nextest 0.9.151
+        working-directory: ${{ runner.temp }}
+        run: |
+          asset=cargo-nextest-0.9.151-x86_64-unknown-linux-gnu
+          curl -fsSL --retry 3 "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/$asset.tar.gz" -o nextest.tar.gz
+          echo '1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4  nextest.tar.gz' | sha256sum -c -
+          tar -xzf nextest.tar.gz cargo-nextest
+          install -m 755 cargo-nextest "$HOME/.cargo/bin/cargo-nextest"
+      - run: cargo nextest run --locked --workspace --partition "$PARTITION"
+        working-directory: server
+        env:
+          PARTITION: slice:${{ matrix.shard }}/${{ strategy.job-total }}
+      - if: matrix.shard == 1
+        run: cargo test --locked --workspace --doc
+        working-directory: server
+      - if: matrix.shard == 1
+        run: cargo build --locked --manifest-path server/Cargo.toml -p memoswishd
 
   integration:
     runs-on: ubuntu-latest
