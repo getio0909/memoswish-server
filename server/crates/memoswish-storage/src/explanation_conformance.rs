@@ -626,14 +626,18 @@ mod postgres {
             let (p, card, token) = seed(&repo).await;
             let a = admission(&card, "lock", &policy(), None);
             repo.admit_explanation(&p, &a).await.unwrap();
+            // 调用方改用同一成员的另一枚有效令牌，只有准入时保存的凭据会过期。
+            let mut caller = p.clone();
+            issue_token(&repo, &mut caller).await;
             let mut tx = repo.pool().begin().await.unwrap();
-            sqlx::query("SELECT id FROM api_tokens WHERE id=$1 FOR UPDATE")
-                .bind(&token)
+            // 与生产令牌写入相同，先锁父租户，再更新令牌；更新触发器也需要父锁。
+            sqlx::query("SELECT id FROM tenants WHERE id=$1 FOR SHARE")
+                .bind(&p.tenant_id)
                 .fetch_one(&mut *tx)
                 .await
                 .unwrap();
             let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(writer.pool()).await.unwrap();
-            let subject = p.clone();
+            let subject = caller.clone();
             let waiting = tokio::spawn(async move {
                 let result = writer.begin_explanation_attempt(&subject, "lock").await;
                 writer.pool().close().await;
@@ -641,34 +645,39 @@ mod postgres {
             });
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    let blocked: bool = sqlx::query_scalar(
-                        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock')",
-                    )
-                    .bind(pid)
-                    .fetch_one(repo.pool())
-                    .await
-                    .unwrap();
+                    let blocked: bool = sqlx::query_scalar("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))")
+                        .bind(pid)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .unwrap();
                     if blocked {
                         break;
                     }
+                    assert!(!waiting.is_finished(), "the explanation attempt must wait for the tenant row lock");
                     tokio::task::yield_now().await;
                 }
             })
             .await
+            .expect("the explanation attempt did not reach the tenant row lock");
+            let expired = sqlx::query(
+                "UPDATE api_tokens SET expires_at=clock_timestamp()-interval '1 millisecond' WHERE tenant_id=$1 AND id=$2",
+            )
+            .bind(&p.tenant_id)
+            .bind(&token)
+            .execute(&mut *tx)
+            .await
             .unwrap();
-            sqlx::query("UPDATE api_tokens SET expires_at=clock_timestamp()-interval '1 millisecond' WHERE id=$1")
-                .bind(&token)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
+            assert_eq!(expired.rows_affected(), 1);
             tx.commit().await.unwrap();
-            assert!(waiting.await.unwrap().is_err());
-            let attempted: i64 = sqlx::query_scalar("SELECT attempted FROM explanation_operations WHERE tenant_id=$1")
-                .bind(&p.tenant_id)
-                .fetch_one(repo.pool())
-                .await
-                .unwrap();
-            assert_eq!(attempted, 0);
+            let error = waiting.await.unwrap().unwrap_err();
+            assert!(
+                matches!(&error, CoreError::Unauthorized(reason) if reason == "original API token is no longer authorized"),
+                "unexpected explanation attempt error: {error}"
+            );
+            // 原凭据过期后，调用凭据仍可读取待处理记录，且没有占用尝试次数。
+            let operation = repo.lookup_explanation(&caller, "lock", None).await.unwrap().unwrap().operation;
+            assert_eq!(operation.disposition, ExplainDisposition::Pending);
+            assert_eq!(operation.accounting.unwrap().attempts, 0);
             repo.pool().close().await;
             f.cleanup().await;
         });
