@@ -171,7 +171,7 @@ fn compatibility_recursive_validation_rejects_nested_damage_and_external_refs() 
     let mut bad = page;
     bad["items"] = Value::Null;
     assert!(!check.is_valid(&bad));
-    for uri in ["https://example.invalid/schema", concat!("file:", "///synthetic/schema.json")] {
+    for uri in ["https://example.invalid/schema", "file:///etc/passwd"] {
         assert!(validator(&json!({"$ref":uri})).is_err());
     }
 }

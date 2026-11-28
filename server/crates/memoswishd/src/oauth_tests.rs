@@ -480,7 +480,7 @@ async fn registration_rejects_redirects_metadata_and_bounds() {
     for redirect in [
         "http://evil.example/cb",
         "javascript:alert(1)",
-        concat!("file:", "///cb"),
+        "file:///cb",
         "com.example:/cb",
         "https://client.example/*",
         "https://u:p@client.example/cb",

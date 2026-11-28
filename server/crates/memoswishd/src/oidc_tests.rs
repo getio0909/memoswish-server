@@ -1606,27 +1606,30 @@ async fn s21b_link_completion_profiles_obey_logout_ordering() {
                 continue;
             }
             for logout_first in [true, false] {
-                let email = format!("{legacy}-{profile}-{logout_first}@example.com");
-                let registered =
-                    f.st.services
-                        .auth
-                        .register(&RegisterRequest {
-                            email: email.clone(),
-                            password: "password123".into(),
-                            display_name: "Link ordering".into(),
-                            tenant_name: None,
-                        })
+                let auth = &f.st.services.auth;
+                let request = RegisterRequest {
+                    email: format!("{legacy}-{profile}-{logout_first}@example.com"),
+                    password: "password123".into(),
+                    display_name: "Link ordering".into(),
+                    tenant_name: None,
+                };
+                let (root, tenant, legacy_bearer) = if legacy {
+                    let registered = auth.register(&request).await.unwrap();
+                    let root = auth
+                        .login_session(&LoginRequest { email: request.email, password: request.password })
                         .await
                         .unwrap();
-                let root =
-                    f.st.services
-                        .auth
-                        .login_session(&LoginRequest { email, password: "password123".into() })
-                        .await
-                        .unwrap();
-                let tenant = &registered.user.tenant_id;
-                let workspace = f.st.services.auth.select_session_workspace(&root.access_token, tenant).await.unwrap();
-                let bearer = if legacy { &registered.access_token } else { &workspace.access_token };
+                    (root, registered.user.tenant_id, Some(registered.access_token))
+                } else {
+                    // 直接注册 opaque 会话，省去测试准备阶段的第二次 Argon2 运算。
+                    let root = auth.register_session(&request).await.unwrap();
+                    let memberships = auth.session_memberships(&root.access_token).await.unwrap();
+                    let tenant = memberships.into_iter().next().unwrap().tenant_id;
+                    (root, tenant, None)
+                };
+                let tenant = tenant.as_str();
+                let workspace = auth.select_session_workspace(&root.access_token, tenant).await.unwrap();
+                let bearer = legacy_bearer.as_deref().unwrap_or(&workspace.access_token);
                 let principal = f.st.services.auth.authenticate(Some(bearer)).await.unwrap();
                 let api =
                     f.st.services

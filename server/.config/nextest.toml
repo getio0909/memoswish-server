@@ -19,6 +19,17 @@ report-skipped = "all"
 path = "junit.xml"
 report-skipped = "all"
 
+[profile.ci]
+retries = 0
+flaky-result = "fail"
+test-threads = "num-cpus"
+slow-timeout = { period = "30s", terminate-after = 4, grace-period = "5s" }
+global-timeout = "30m"
+
+[profile.ci.junit]
+path = "junit.xml"
+report-skipped = "all"
+
 [profile.integration]
 slow-timeout = { period = "10s", terminate-after = 6, grace-period = "2s" }
 

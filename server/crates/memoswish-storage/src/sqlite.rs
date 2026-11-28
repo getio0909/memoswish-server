@@ -2607,7 +2607,7 @@ mod hf13_memory_tests {
         let path = root.join(":memory:");
         for url in [
             format!("sqlite://{}", path.display()),
-            format!(concat!("sqlite:file:", "//localhost{}"), path.display()),
+            format!("sqlite:file://localhost{}", path.display()),
             format!("sqlite:file:{}%3Fmode=rw?mode=memory", path.display()),
         ] {
             assert_eq!(SqliteRepository::default_max_connections(&url).unwrap(), 8);

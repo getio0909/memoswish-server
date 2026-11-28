@@ -79,7 +79,7 @@ jobs:
           echo '1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4  nextest.tar.gz' | sha256sum -c -
           tar -xzf nextest.tar.gz cargo-nextest
           install -m 755 cargo-nextest "$HOME/.cargo/bin/cargo-nextest"
-      - run: cargo nextest run --locked --workspace --partition "$PARTITION"
+      - run: cargo nextest run --locked --workspace --profile ci --partition "$PARTITION"
         working-directory: server
         env:
           PARTITION: slice:${{ matrix.shard }}/${{ strategy.job-total }}
