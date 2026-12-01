@@ -77,10 +77,14 @@ fn apkg_rejects_crc_collision_unicode_path_cloaking() {
     let extra = unicode(central, central);
     let bytes = fixture(0, local, central, &extra, &extra);
     let mut zip = ZipArchive::new(Cursor::new(&bytes)).unwrap();
-    zip.validate_header_consistency().unwrap();
-    assert_eq!(zip.by_index(0).unwrap().name().unwrap(), "collection.anki2");
-    let error = archive::read(bytes).err().expect("CRC collision cloaking unexpectedly accepted").to_string();
-    assert!(error.contains("header inconsistency") && error.contains("raw filename"), "{error}");
+    // 上游现已拒绝通过 UnicodePath 改变路径层级，导入仍须将其作为无效输入拒绝。
+    let upstream = zip.validate_header_consistency().unwrap_err();
+    assert!(matches!(upstream, zip::result::ZipError::InvalidArchive(message) if message.contains("UnicodePath")));
+    let error = archive::read(bytes).err().expect("CRC collision cloaking unexpectedly accepted");
+    assert!(
+        matches!(&error, CoreError::Invalid(message) if message.contains("header inconsistency") && message.contains("UnicodePath")),
+        "{error}"
+    );
 }
 
 #[test]
@@ -96,13 +100,14 @@ fn apkg_accepts_matching_unicode_path_for_every_entry() {
 #[test]
 fn apkg_rejects_unicode_path_substitution_even_when_raw_headers_match() {
     for (index, name) in NAMES.into_iter().enumerate() {
-        // 两份原始名称相同；即使两份扩展也相同，上游仍会替换名称并通过头一致性校验。
+        // 两份原始名称和扩展各自一致，仍须拒绝扩展中的替换名称。
         let extra = unicode(name, b"1");
         let bytes = fixture(index, name, name, &extra, &extra);
-        let mut zip = ZipArchive::new(Cursor::new(&bytes)).unwrap();
-        zip.validate_header_consistency().unwrap();
-        let error = archive::read(bytes).err().expect("UnicodePath substitution unexpectedly accepted").to_string();
-        assert!(error.contains("UnicodePath extra field"), "entry {index}: {error}");
+        let error = archive::read(bytes).err().expect("UnicodePath substitution unexpectedly accepted");
+        assert!(
+            matches!(&error, CoreError::Invalid(message) if message.contains("UnicodePath")),
+            "entry {index}: {error}"
+        );
     }
 }
 
@@ -115,6 +120,9 @@ fn apkg_rejects_ignored_and_duplicate_unicode_path_fields_in_either_header() {
         let invalid_utf8 = unicode(name, &[0xff]);
         let mut unknown_version = good.clone();
         unknown_version[4] = 2;
+        // 上游仍忽略版本字节，此用例同时验证 APKG 自身的扩展字段检查。
+        let bytes = fixture(index, name, name, &unknown_version, &unknown_version);
+        ZipArchive::new(Cursor::new(bytes)).unwrap().validate_header_consistency().unwrap();
         for extra in [
             bad_crc.clone(),
             invalid_utf8,
@@ -124,13 +132,11 @@ fn apkg_rejects_ignored_and_duplicate_unicode_path_fields_in_either_header() {
         ] {
             for (local, central) in [(&extra[..], &[][..]), (&[][..], &extra[..]), (&extra[..], &extra[..])] {
                 let bytes = fixture(index, name, name, local, central);
-                let mut zip = ZipArchive::new(Cursor::new(&bytes)).unwrap();
-                if !local.is_empty() && !central.is_empty() {
-                    zip.validate_header_consistency().unwrap();
-                }
-                let error =
-                    archive::read(bytes).err().expect("ambiguous extra field unexpectedly accepted").to_string();
-                assert!(error.contains("UnicodePath"), "entry {index}: {error}");
+                let error = archive::read(bytes).err().expect("ambiguous extra field unexpectedly accepted");
+                assert!(
+                    matches!(&error, CoreError::Invalid(message) if message.contains("UnicodePath")),
+                    "entry {index}: {error}"
+                );
             }
         }
     }

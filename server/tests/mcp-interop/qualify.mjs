@@ -156,7 +156,7 @@ try {
   const inspectorExit = await waitOwned(inspector);
   assert.equal(inspectorExit.code,0,'Inspector host smoke failed');
   assert.ok(inspectorHasStatus);
-  console.log('PASS Inspector 2.14.0 independent host smoke: tools/list');
+  console.log('PASS Inspector 2.17.0 independent host smoke: tools/list');
 } finally {
   try {
     const results = await Promise.allSettled([...children].map(c => stopOwned(c)));

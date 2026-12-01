@@ -38,11 +38,11 @@ memoswish-mcp = { path = "crates/memoswish-mcp" }
 
 # external crates
 prometheus = { version = "=0.14.0", default-features = false }
-rmcp = { version = "=3.9.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+rmcp = { version = "=3.12.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 futures = "0.3"
 tokio-util = { version = "0.7", features = ["codec"] }
 governor = { version = "=0.10.4", default-features = false, features = ["std"] }
-redis = { version = "=1.8.1", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
+redis = { version = "=1.8.3", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
 aes-gcm = "0.10"
 quick-xml = { version = "0.41", features = ["serialize"] }
 getrandom = "0.4"
