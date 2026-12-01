@@ -29,16 +29,16 @@
       "owner": "E4",
       "reason": "RustSec fixes private-key timing leakage in rsa 0.10.0, which supports Rust 1.87. Locked openidconnect 4.1.0 and sqlx-mysql 0.8.6 require rsa 0.9; there is no compatible openidconnect release that uses the fixed backend. The served OIDC path verifies with public keys. Private RSA operations are confined to local development tests.",
       "created_at": "2026-11-07T00:00:00Z",
-      "review_by": "2026-12-26",
-      "expires_at": "2026-12-26T00:00:00Z",
+      "review_by": "2026-12-31",
+      "expires_at": "2026-12-31T00:00:00Z",
       "review": {
-        "at": "2026-11-25T00:00:00Z",
-        "by": "DEP1 fix-round implementer",
-        "evidence": "RustSec 2026-11-25 lists >=0.10.0; crates.io manifests still restrict the locked OIDC and MySQL parents to 0.9. Reviewed private-key call sites, all locked direct parents and the open E4 plan row."
+        "at": "2026-12-01T09:25:17Z",
+        "by": "LAUNCH7 implementer",
+        "evidence": "Compared RustSec (patched >=0.10.0) with both GHSA aliases and the crates.io manifests (rsa 0.10.0 MSRV 1.87; openidconnect 4.1.0 requires ^0.9.2). Locked rsa 0.9.10 has memoswishd 1.0.0 (dev), openidconnect 4.1.0 and sqlx-mysql 0.8.6 as direct parents. Cargo tree confirms MySQL is disabled in all workspace features and targets. Rechecked oidc/verification.rs public-JWK verification, token.rs HS256 and oidc_tests.rs test-only private keys."
       },
       "upstream": "https://rustsec.org/advisories/RUSTSEC-2023-0071.html",
       "removal": "Adopt a verified Rust 1.88-compatible OIDC and SQLx graph without affected rsa 0.9, and update the daemon test dependency.",
-      "exposure": "memoswish-auth uses openidconnect for public-key RS256 verification. The locked sqlx-mysql driver uses only public-key encryption for password exchange, and the daemon accepts SQLite and PostgreSQL database URLs. Direct daemon RSA private-key generation and token signing are local OIDC test code.",
+      "exposure": "memoswish-auth uses openidconnect for public-key RS256 verification. No workspace feature enables MySQL; SQLx retains the optional sqlx-mysql lock entry, whose RSA path uses public-key encryption for password exchange. The daemon accepts SQLite and PostgreSQL URLs. Direct daemon RSA private-key generation and token signing are local OIDC tests.",
       "mitigation": "Retain bounded OIDC public-key verification. Production JWT signing uses the configured non-RSA signing path; no production handler exposes RSA private-key operations."
     },
     {
@@ -63,12 +63,12 @@
       "owner": "E4",
       "reason": "SQLx 0.8.6 constrains libsqlite3-sys to 0.30.x, below the 0.39.0 SQLite fix. SQLx 0.9.1 permits the fix and requires Rust 1.94. Untrusted APKG collections reject sidecar entries and WAL headers and are deserialized into private read-only immutable memory. Operator-managed databases and backup restores are trusted file inputs.",
       "created_at": "2026-11-11T00:00:00Z",
-      "review_by": "2026-12-26",
-      "expires_at": "2026-12-26T00:00:00Z",
+      "review_by": "2026-12-31",
+      "expires_at": "2026-12-31T00:00:00Z",
       "review": {
-        "at": "2026-11-25T00:00:00Z",
-        "by": "DEP1 fix-round implementer",
-        "evidence": "RustSec 2026-11-25 lists >=0.39.0. Crates.io lists SQLx SQLite 0.9.1 with the fixed range and Rust 1.94; 0.9.0-alpha.1 supports Rust 1.86 and excludes the fix. Reviewed the locked parent, APKG sidecar and WAL regressions, and the open E4 plan row."
+        "at": "2026-12-01T09:25:17Z",
+        "by": "LAUNCH7 implementer",
+        "evidence": "RustSec fixes bundled SQLite in libsqlite3-sys 0.39.0 (Rust 1.88); GHSA identifies SQLite 3.54.0. The locked 0.30.1 bundles 3.46.0 and has sole parent sqlx-sqlite 0.8.6 (^0.30.1). The 1.86-compatible 0.9.0-alpha.1 excludes >=0.36; 0.9.1 allows the fix on Rust 1.94. Rechecked apkg/archive.rs sidecar rejection, collection.rs WAL-header rejection and private read-only in-memory deserialization, and apkg/tests.rs regressions."
       },
       "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0459.html",
       "removal": "Adopt a verified Rust 1.88-compatible SQLx graph using patched bundled libsqlite3-sys >=0.39.0.",
@@ -109,12 +109,12 @@
       "owner": "E4",
       "reason": "RustSec classifies this advisory as informational (unmaintained) for all Chrono versions and identifies no vulnerable API. Keep the exact locked dependency graph pending review of UTC wire timestamps, both SQLx backends and upstream dependencies before replacing Chrono.",
       "created_at": "2026-11-25T00:00:00Z",
-      "review_by": "2026-12-26",
-      "expires_at": "2026-12-26T00:00:00Z",
+      "review_by": "2026-12-31",
+      "expires_at": "2026-12-31T00:00:00Z",
       "review": {
-        "at": "2026-11-25T00:00:00Z",
-        "by": "DEP1 fix-round implementer",
-        "evidence": "RustSec 2026-11-25 still marks all versions unmaintained without a patched version or affected API. Checked Rust UTC, SQLx, OAuth/OIDC, MCP and schema usage, the sixteen locked direct parents and the open E4 plan row."
+        "at": "2026-12-01T09:25:17Z",
+        "by": "LAUNCH7 implementer",
+        "evidence": "RustSec still marks all Chrono versions unmaintained and lists no patch or vulnerable function. Matched all 16 direct parents of locked 0.4.45 via Cargo metadata. Rechecked RFC 3339 wire fields, SQLite/PostgreSQL bindings and OIDC time checks. Switching first-party code to time or Jiff would leave at least oauth2 5.0.0 and openidconnect 4.1.0 with mandatory Chrono edges."
       },
       "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0543.html",
       "removal": "Remove Chrono from the all-features/all-targets graph after preserving timestamp contracts and storage compatibility, or remove the exception if RustSec withdraws the advisory.",
@@ -142,12 +142,12 @@
       "owner": "E4",
       "reason": "Redis 1.8.1 uses the 0.8 release line of xxhash-rust. The exact locked 0.8.19 and newer releases 0.8.20 and 0.8.21 retain BSL-1.0. Reviewed Boost text is included in the exact inventory; version changes require review.",
       "created_at": "2026-11-11T00:00:00Z",
-      "review_by": "2026-12-26",
-      "expires_at": "2026-12-26T00:00:00Z",
+      "review_by": "2026-12-31",
+      "expires_at": "2026-12-31T00:00:00Z",
       "review": {
-        "at": "2026-11-25T00:00:00Z",
-        "by": "DEP1 fix-round implementer",
-        "evidence": "Checked released Redis 1.8.1 and 1.8.3 manifests, BSL-1.0 in xxhash-rust 0.8.19 through 0.8.21, locked graph, Redis API usage, exact retained license and open E4 plan row."
+        "at": "2026-12-01T09:25:17Z",
+        "by": "LAUNCH7 implementer",
+        "evidence": "Cargo metadata shows redis 1.8.1 is the sole locked parent; the 1.8.3 manifest keeps the non-optional ^0.8 edge and 0.8.20/0.8.21 retain BSL-1.0. Matched the locked LICENSE SHA-256 c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566 to the inventory. In redis_limiter.rs the admission path uses Lua Script and SHA-256 keys; only redis calculate_value_digest calls XXH3. The current allowlist excludes BSL-1.0."
       },
       "upstream": "https://github.com/DoumanAsh/xxhash-rust",
       "removal": "Remove dependency or approve license globally after review",
@@ -175,15 +175,15 @@
       "owner": "E4",
       "reason": "Development-only cargo-fuzz runtime. Exact upstream package declares NCSA in addition to MIT OR Apache-2.0; LLVM source headers additionally retain Apache-2.0 WITH LLVM-exception.",
       "created_at": "2026-11-11T00:00:00Z",
-      "review_by": "2026-12-26",
-      "expires_at": "2026-12-26T00:00:00Z",
+      "review_by": "2026-12-31",
+      "expires_at": "2026-12-31T00:00:00Z",
       "review": {
-        "at": "2026-11-25T00:00:00Z",
-        "by": "DEP1 fix-round implementer",
-        "evidence": "Checked crates.io 0.4.13 as the latest release with NCSA still required, its exact Rust and LLVM notices, the locked fuzz-only graph and the open E4 plan row."
+        "at": "2026-12-01T09:25:17Z",
+        "by": "LAUNCH7 implementer",
+        "evidence": "Latest crates.io release 0.4.13 declares (MIT OR Apache-2.0) AND NCSA. Cargo metadata shows sole direct parent memoswish-fuzz 0.0.0; the all-feature daemon runtime graph excludes it. Rechecked fuzz_target! harnesses, Rust license files and the supplemental LLVM notice (a47b42eb9f9b302167b4fc413e6c92798d65dd0b), including NCSA. The current allowlist excludes NCSA."
       },
       "upstream": "https://github.com/rust-fuzz/libfuzzer/tree/719e4efb9b8857ebaa782ae59376c8cbb78fed0f",
-      "removal": "Re-review exact runtime/tool graph with E4 before expiry or version change",
+      "removal": "Adopt a compatible libFuzzer runtime with a license expression fully covered by policy, or qualify an alternate harness that preserves the existing fuzz coverage and CI budget. Re-review before any version or tool change.",
       "exposure": "The locked memoswish-fuzz harnesses invoke the development-only libFuzzer runtime; it is absent from the daemon runtime dependency closure.",
       "mitigation": "Retain Rust MIT/Apache and full LLVM Apache-with-exception and legacy NCSA texts, attribution, binary redistribution conditions and disclaimers. Restrict exception to libfuzzer-sys =0.4.13; other NCSA packages remain denied."
     }
