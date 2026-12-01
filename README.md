@@ -4,11 +4,15 @@
 
 [![CI](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml/badge.svg)](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
+> **Read-only mirror:** This repository is a read-only mirror of `server/` synced from the canonical repository [**getio0909/memoswish**](https://github.com/getio0909/memoswish). Open all issues, discussions of changes, pull requests, and security reports in [getio0909/memoswish](https://github.com/getio0909/memoswish)—direct changes here are overwritten on sync. [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) in this repository remain the download location for Linux server tarballs and container image release documentation.
+
 Website and docs: <https://getio0909.github.io/memoswish-website/>
 
-The Rust server for Memoswish (忆刷), a swipe-based microlearning app.
+The Rust server for Memoswish (忆刷), a swipe-based microlearning app, currently in its 1.0 release candidate phase. The server provides the app's HTTP API, generates review feeds with FSRS, and lets users import Anki decks and Memoswish DeckPacks. MCP clients can manage learning content over stdio or Streamable HTTP. By default, the server uses SQLite and local asset storage. Other deployments can use PostgreSQL and S3-compatible storage.
 
-The project is in pre-1.0 development. The server provides the app's HTTP API, generates review feeds with FSRS, and lets users import Anki decks and Memoswish DeckPacks. MCP clients can manage learning content over stdio or Streamable HTTP. By default, the server uses SQLite and local asset storage. Other deployments can use PostgreSQL and S3-compatible storage.
+## Downloads
+
+Prebuilt Linux tarballs (`x86_64` and `aarch64`), CycloneDX SBOMs, `SHA256SUMS` manifests, Sigstore bundles, and GHCR container image digests are published under [GitHub Releases](https://github.com/getio0909/memoswish-server/releases). See the [website download guide](https://getio0909.github.io/memoswish-website/download/) for verification commands.
 
 ## Requirements
 
@@ -28,7 +32,7 @@ The server listens on `127.0.0.1:8787` and seeds demo cards on first startup. Fr
 curl --fail http://127.0.0.1:8787/v1/server-info
 ```
 
-Connect with the [Memoswish app](https://github.com/getio0909/memoswish-app). To launch the server from a local MCP client, use `make mcp-stdio`.
+Connect with the [Memoswish app](https://github.com/getio0909/memoswish-app) (or build from the [full repository](https://github.com/getio0909/memoswish)). To launch the server from a local MCP client, use `make mcp-stdio`.
 
 ## Configuration
 
@@ -54,9 +58,9 @@ The default workspace tests use SQLite. Ignored integration tests have separate 
 - `brand/` provides shared build metadata. `scripts/` provides test and backup utilities.
 - `deploy/` contains single-instance service, reverse-proxy, and monitoring examples.
 
-## Contributing and security
+## Contributing, support, and security
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+Open issues and pull requests in the canonical repository [getio0909/memoswish](https://github.com/getio0909/memoswish). Read [CONTRIBUTING.md](CONTRIBUTING.md), [SUPPORT.md](SUPPORT.md), [MAINTAINERS.md](MAINTAINERS.md), and the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

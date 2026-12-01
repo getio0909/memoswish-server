@@ -1,0 +1,16 @@
+# Dependency manifests in this read-only mirror are synced from getio0909/memoswish.
+# Track only GitHub Actions here (including mirror-specific release workflows).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    groups:
+      github-actions-minor-patch:
+        update-types:
+          - minor
+          - patch

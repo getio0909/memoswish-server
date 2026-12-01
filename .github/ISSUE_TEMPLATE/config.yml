@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Open an issue in the canonical repository
+    url: https://github.com/getio0909/memoswish/issues
+    about: This repository is a read-only mirror synced from getio0909/memoswish. Open all bug reports and feature requests there.
+  - name: Security vulnerability report (private)
+    url: https://github.com/getio0909/memoswish/security/advisories/new
+    about: Report a security vulnerability privately on the canonical repository.
+  - name: Documentation and guides
+    url: https://getio0909.github.io/memoswish-website/
+    about: Read the Memoswish installation, self-hosting, and release guides.

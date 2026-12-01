@@ -4,11 +4,15 @@
 
 [![CI](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml/badge.svg)](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-官网与文档: <https://getio0909.github.io/memoswish-website/>
+> **只读镜像仓库：** 本仓库是从主仓库 [**getio0909/memoswish**](https://github.com/getio0909/memoswish) 同步的只读镜像。请将所有 Issue、变更讨论、Pull Request 和安全报告提交至 [getio0909/memoswish](https://github.com/getio0909/memoswish)，直接提交到本仓库的改动会在同步时被覆盖。本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 仍作为 Linux 服务端发行包和容器镜像文档的下载位置。
 
-忆刷（Memoswish）是一款靠滑动卡片来做碎片化学习的应用，本仓库是它的 Rust 服务端。
+官网与文档：<https://getio0909.github.io/memoswish-website/zh-cn/>
 
-项目还在 1.0 正式发布之前的开发阶段。服务端提供应用用到的 HTTP API，用 FSRS 生成复习信息流，也支持导入 Anki 卡组和忆刷 DeckPack。MCP 客户端可以通过 stdio 或 Streamable HTTP 管理学习内容。默认使用 SQLite 和本地资产存储；换一种部署方式，也可以用 PostgreSQL 和兼容 S3 的存储。
+忆刷（Memoswish）是一款靠滑动卡片来做碎片化学习的应用，目前处于 1.0 候选版阶段，本仓库是它的 Rust 服务端镜像。服务端提供应用用到的 HTTP API，用 FSRS 生成复习信息流，也支持导入 Anki 卡组和忆刷 DeckPack。MCP 客户端可以通过 stdio 或 Streamable HTTP 管理学习内容。默认使用 SQLite 和本地资产存储；换一种部署方式，也可以用 PostgreSQL 和兼容 S3 的存储。
+
+## 下载发行版
+
+预构建的 Linux 压缩包（`x86_64` 与 `aarch64`）、CycloneDX SBOM、`SHA256SUMS` 校验清单、Sigstore 签名包以及 GHCR 容器镜像摘要均发布在本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases)。验证命令见[官网下载页](https://getio0909.github.io/memoswish-website/zh-cn/download/)。
 
 ## 环境要求
 
@@ -28,7 +32,7 @@ make run-server
 curl --fail http://127.0.0.1:8787/v1/server-info
 ```
 
-用[忆刷客户端](https://github.com/getio0909/memoswish-app)连接服务端。如果要从本地 MCP 客户端启动服务端，可以用 `make mcp-stdio`。
+用[忆刷客户端](https://github.com/getio0909/memoswish-app)（或从[完整主仓库](https://github.com/getio0909/memoswish)构建）连接服务端。如果要从本地 MCP 客户端启动服务端，可以用 `make mcp-stdio`。
 
 ## 配置
 
@@ -54,9 +58,9 @@ make server-check
 - `brand/` 提供共享构建信息。`scripts/` 提供测试和备份工具。
 - `deploy/` 包含单实例服务、反向代理和监控配置示例。
 
-## 贡献与安全
+## 贡献、支持与安全
 
-请阅读[贡献指南](CONTRIBUTING.md)和[行为准则](CODE_OF_CONDUCT.md)。请按[安全政策](SECURITY.md)私下报告漏洞。
+请将 Issue 和 Pull Request 提交至主仓库 [getio0909/memoswish](https://github.com/getio0909/memoswish)。请阅读[贡献指南](CONTRIBUTING.md)、[支持说明](SUPPORT.md)、[维护者说明](MAINTAINERS.md)和[行为准则](CODE_OF_CONDUCT.md)（[官方简体中文译本](https://www.contributor-covenant.org/zh-cn/version/2/1/code_of_conduct/)）。请按[安全政策](SECURITY.md)私下报告漏洞。
 
 ## 许可证
 

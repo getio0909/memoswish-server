@@ -1,36 +1,80 @@
-# 社区行为准则（Code of Conduct）
+# Contributor Covenant Code of Conduct
 
-## 1. 我们的承诺
+## Our Pledge
 
-为了营造开放、友善、包容与高效的开源社区环境，忆刷（Memoswish）项目的维护者与贡献者承诺：无论年龄、体型、残障、族裔、性别认同与表达、经验水平、国籍、个人外貌、种族、宗教或性取向如何，所有参与本项目讨论、开发与使用的成员都将获得尊重、无骚扰的协作体验。
+We as members, contributors, and leaders pledge to make participation in our community a harassment-free experience for everyone, regardless of age, body size, visible or invisible disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socio-economic status, nationality, personal appearance, race, caste, color, religion, or sexual identity and orientation.
 
-## 2. 我们的标准
+We pledge to act and interact in ways that contribute to an open, welcoming, diverse, inclusive, and healthy community.
 
-有助于创造积极社区环境的行为包括：
+## Our Standards
 
-- 使用友好、包容且尊重他人的语言；
-- 尊重不同的技术观点、学科背景与经验水平；
-- 聚焦于问题本身与可验证的工程事实，建设性地提供与接受代码评审反馈；
-- 关注社区整体利益与学习者的真实体验。
+Examples of behavior that contributes to a positive environment for our community include:
 
-不可接受的行为包括：
+- Demonstrating empathy and kindness toward other people
+- Being respectful of differing opinions, viewpoints, and experiences
+- Giving and gracefully accepting constructive feedback
+- Accepting responsibility and apologizing to those affected by our mistakes, and learning from the experience
+- Focusing on what is best not just for us as individuals, but for the overall community
 
-- 任何形式的骚扰、人身攻击、贬损性言论或政治攻击；
-- 公开或私下骚扰他人，或未经许可发布他人的隐私信息（包括物理地址、电子邮箱或私有密钥）；
-- 在 Issue、Pull Request 或讨论区中进行恶意刷屏、引战或妨碍正常技术交流的行为。
+Examples of unacceptable behavior include:
 
-## 3. 维护者责任
+- The use of sexualized language or imagery, and sexual attention or advances of any kind
+- Trolling, insulting or derogatory comments, and personal or political attacks
+- Public or private harassment
+- Publishing others' private information, such as a physical or email address, without their explicit permission
+- Other conduct which could reasonably be considered inappropriate in a professional setting
 
-项目维护者有责任阐明并执行本行为准则，并对任何被认为不恰当、具有威胁性、冒犯性或有害的行为采取适当且公正的纠正措施（包括编辑或删除评论、关闭 Issue/PR、暂时或永久封禁违规账号）。
+## Enforcement Responsibilities
 
-## 4. 适用范围
+The project maintainer is responsible for clarifying and enforcing our standards of acceptable behavior and will take appropriate and fair corrective action in response to any behavior that they deem inappropriate, threatening, offensive, or harmful.
 
-本行为准则适用于所有项目空间（GitHub 仓库、Issue、Pull Request、Discussions、Release 发布说明）以及代表项目在公开场合发言的场景。
+The project maintainer has the right and responsibility to remove, edit, or reject comments, commits, code, wiki edits, issues, and other contributions that are not aligned to this Code of Conduct, and will communicate reasons for moderation decisions when appropriate.
 
-## 5. 举报与执行
+## Scope
 
-如遇到违反本行为准则的行为，请通过仓库 Issue 或维护者公开联系渠道进行反馈。所有投诉都将被及时、公正地审查与处理，并对举报者的身份严格保密。
+This Code of Conduct applies within all community spaces, and also applies when an individual is officially representing the community in public spaces. Examples of representing our community include posting via an official social media account, or acting as an appointed representative at an online or offline event.
 
----
+## Enforcement
 
-*本准则改编自 [Contributor Covenant](https://www.contributor-covenant.org/version/2/1/code_of_conduct.html) 2.1 版本。*
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported through the following routes:
+
+- **To the project maintainer (`@getio0909`) privately:** Open a private report via <https://github.com/getio0909/memoswish/security/advisories/new> with the title prefixed `Code of Conduct:`.
+- **To GitHub:** For abusive or harmful content hosted on GitHub, you can also use GitHub's **Report content** feature ([GitHub documentation](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam)). This is a separate GitHub route that may go to GitHub Support rather than directly to the maintainer.
+
+Do not post private Code of Conduct complaints in public issues. Reports sent to the maintainer are reviewed on a best-effort basis by the single maintainer (`@getio0909`), with no guaranteed response time, and are handled fairly while respecting the privacy and security of the reporter of any incident.
+
+## Enforcement Guidelines
+
+The project maintainer will follow these Community Impact Guidelines in determining the consequences for any action they deem in violation of this Code of Conduct:
+
+### 1. Correction
+
+**Community Impact**: Use of inappropriate language or other behavior deemed unprofessional or unwelcome in the community.
+
+**Consequence**: A private, written warning from the maintainer, providing clarity around the nature of the violation and an explanation of why the behavior was inappropriate. A public apology may be requested.
+
+### 2. Warning
+
+**Community Impact**: A violation through a single incident or series of actions.
+
+**Consequence**: A warning with consequences for continued behavior. No interaction with the people involved, including unsolicited interaction with those enforcing the Code of Conduct, for a specified period of time. This includes avoiding interactions in community spaces as well as external channels like social media. Violating these terms may lead to a temporary or permanent ban.
+
+### 3. Temporary Ban
+
+**Community Impact**: A serious violation of community standards, including sustained inappropriate behavior.
+
+**Consequence**: A temporary ban from any sort of interaction or public communication with the community for a specified period of time. No public or private interaction with the people involved, including unsolicited interaction with those enforcing the Code of Conduct, is allowed during this period. Violating these terms may lead to a permanent ban.
+
+### 4. Permanent Ban
+
+**Community Impact**: Demonstrating a pattern of violation of community standards, including sustained inappropriate behavior, harassment of an individual, or aggression toward or disparagement of classes of individuals.
+
+**Consequence**: A permanent ban from any sort of public interaction within the community.
+
+## Attribution
+
+This Code of Conduct is adapted from the [Contributor Covenant](https://www.contributor-covenant.org/), version 2.1, available at <https://www.contributor-covenant.org/version/2/1/code_of_conduct.html> (official Simplified Chinese translation: <https://www.contributor-covenant.org/zh-cn/version/2/1/code_of_conduct/>).
+
+Community Impact Guidelines were inspired by [Mozilla's code of conduct enforcement ladder](https://github.com/mozilla/inclusion).
+
+For answers to common questions about this code of conduct, see the FAQ at <https://www.contributor-covenant.org/faq>. Translations are available at <https://www.contributor-covenant.org/translations>.
