@@ -4,7 +4,7 @@
 
 - [`@getio0909`](https://github.com/getio0909) — solo maintainer
 
-Memoswish is maintained by a single maintainer (`@getio0909`) on a best-effort basis, with no guaranteed response time and no staffed backup. The supported release line is the latest `1.0.x` release (until `1.0.0` is final, the latest pre-release).
+The maintainer provides best-effort support for the latest `1.0.x` release (until `1.0.0` is final, the latest pre-release). There is no guaranteed response time or support period and no staffed backup. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
 ## Repository responsibilities
 

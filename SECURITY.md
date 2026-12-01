@@ -7,17 +7,13 @@
 | Latest `1.0.x` release (until `1.0.0` is final, the latest pre-release) | Yes |
 | Older releases | No |
 
-Memoswish is maintained by a single maintainer (`@getio0909`) on a best-effort basis, with no guaranteed response time and no staffed backup. The supported release line is the latest `1.0.x` release (until `1.0.0` is final, the latest pre-release).
+Memoswish has one maintainer (`@getio0909`) who handles security and serious data integrity issues on a best-effort basis. There is no guaranteed response time or support period and no staffed backup.
 
 ## Reporting a vulnerability
 
-Report product vulnerabilities privately through GitHub private vulnerability reporting on the canonical repository:
+Use [private vulnerability reporting in the canonical repository](https://github.com/getio0909/memoswish/security/advisories/new) for product vulnerabilities. You can also report privately in the affected server or app mirror under **Security → Report a vulnerability**.
 
-- <https://github.com/getio0909/memoswish/security/advisories/new>
-
-For vulnerabilities affecting only the project website, you may use the website repository's private advisory form:
-
-- <https://github.com/getio0909/memoswish-website/security/advisories/new>
+Use the [website repository's private advisory form](https://github.com/getio0909/memoswish-website/security/advisories/new) for website-only vulnerabilities.
 
 **Do not** post vulnerability details, exploit payloads, or unpatched security issues in public issues, pull requests, or discussions.
 
@@ -29,3 +25,5 @@ When submitting a report, include:
 - Impact and a minimal reproduction
 
 Remove real credentials, tokens, user data, and private deployment addresses before submitting. If GitHub private vulnerability reporting is unavailable, open a brief issue on <https://github.com/getio0909/memoswish/issues> noting only that the private reporting form is unavailable, and keep all vulnerability details out of the public issue.
+
+The maintainer coordinates disclosure after assessing impact and verifying the fix. Release notes describe affected versions and any upgrade and recovery steps.
