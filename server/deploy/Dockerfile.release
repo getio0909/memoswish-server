@@ -18,7 +18,8 @@ LABEL org.opencontainers.image.source="https://github.com/getio0909/memoswish-se
       org.opencontainers.image.version="$VERSION" \
       org.memoswish.tarball.sha256="$TARBALL_SHA256" \
       org.opencontainers.image.licenses="Apache-2.0"
-ENV MEMOSWISH_BIND=0.0.0.0:8787 \
+ENV PATH=/usr/local/bin:/usr/bin:/bin \
+    MEMOSWISH_BIND=0.0.0.0:8787 \
     MEMOSWISH_DATA_DIR=/var/lib/memoswish \
     RUST_LOG=info
 USER memoswish
@@ -26,5 +27,5 @@ VOLUME ["/var/lib/memoswish"]
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s \
   CMD curl -fsS http://127.0.0.1:8787/readyz || exit 1
-ENTRYPOINT ["memoswishd"]
+ENTRYPOINT ["/usr/local/bin/memoswishd"]
 CMD ["serve"]

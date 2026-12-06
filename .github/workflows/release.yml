@@ -31,12 +31,11 @@ jobs:
   version:
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     outputs:
       version: ${{ steps.tag.outputs.version }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
       full: ${{ steps.pin.outputs.full }}
-      existing: ${{ steps.release.outputs.existing }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,19 +58,35 @@ jobs:
           persist-credentials: false
       - id: pin
         run: echo "full=$(git -C full rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  recover:
+    needs: version
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      existing: ${{ steps.release.outputs.existing }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check for a release or draft for this tag
         id: release
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.tag.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           record=$(.github/scripts/release-record "$VERSION")
           echo "existing=$(jq -r '. != null' <<< "$record")" >> "$GITHUB_OUTPUT"
 
   build:
-    needs: version
-    if: needs.version.outputs.existing != 'true'
+    needs: [version, recover]
+    if: >-
+      ${{ !cancelled() && needs.version.result == 'success' &&
+          ((github.event_name == 'workflow_dispatch' && needs.recover.result == 'skipped') ||
+           (github.event_name == 'push' && github.ref_type == 'tag' &&
+            needs.recover.result == 'success' && needs.recover.outputs.existing == 'false')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     permissions:
@@ -175,6 +190,7 @@ jobs:
 
   image:
     needs: [version, build]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -255,6 +271,7 @@ jobs:
 
   provenance:
     needs: [version, build]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -293,6 +310,7 @@ jobs:
 
   verify:
     needs: [version, provenance]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.provenance.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -322,11 +340,14 @@ jobs:
         run: SERVER_SHA=$(git rev-parse HEAD) .github/scripts/verify-server-assets dist
 
   release:
-    needs: [version, image, verify]
+    needs: [version, recover, image, verify]
     if: >-
       ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
-          needs.version.result == 'success' && (needs.version.outputs.existing == 'true' ||
-          (needs.image.result == 'success' && needs.verify.result == 'success')) }}
+          needs.version.result == 'success' && needs.recover.result == 'success' &&
+          ((needs.recover.outputs.existing == 'true' &&
+            needs.image.result == 'skipped' && needs.verify.result == 'skipped') ||
+           (needs.recover.outputs.existing == 'false' &&
+            needs.image.result == 'success' && needs.verify.result == 'success')) }}
     runs-on: ubuntu-24.04
     concurrency:
       group: server-release-publication
@@ -356,7 +377,7 @@ jobs:
           path: full
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.version.outputs.existing != 'true'
+        if: needs.recover.outputs.existing != 'true'
         with:
           name: signed-server
           path: dist

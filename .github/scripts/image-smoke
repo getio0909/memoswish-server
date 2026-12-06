@@ -23,6 +23,8 @@ start
 # shellcheck disable=SC2016
 "$engine" exec "$cid" sh -ec '
   test "$(id -u)" -ne 0
+  test "$PATH" = "/usr/local/bin:/usr/bin:/bin"
+  test "$(command -v memoswishd)" = "/usr/local/bin/memoswishd"
   cd /usr/share/memoswish/materials
   sha256sum -c --quiet --strict SHA256SUMS
   test -s sources/espeak-ng/dsc.sha256
