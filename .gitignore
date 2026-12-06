@@ -14,6 +14,7 @@ memoswishd.*.toml
 **/node_modules/
 .env
 .env.*
+!/deploy/compose/.env.example
 *.local.toml
 *.key
 *.db

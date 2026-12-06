@@ -1,0 +1,51 @@
+x-database: &database
+  MEMOSWISH_DATABASE_URL: postgres://postgres:5432/memoswish
+  PGUSER: memoswish
+  PGPASSFILE: /run/memoswish-db/pgpass
+
+services:
+  postgres:
+    profiles: [postgres]
+    image: docker.io/library/postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: memoswish
+      POSTGRES_USER: memoswish
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - pgpass:/run/memoswish-db
+      - ./config/postgres.sh:/etc/memoswish/postgres.sh:ro,z
+    entrypoint: ["/bin/sh", "/etc/memoswish/postgres.sh"]
+    command: ["postgres"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "memoswish", "-d", "memoswish"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  memoswishd:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: *database
+    volumes:
+      - pgpass:/run/memoswish-db:ro
+
+  bootstrap:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: *database
+    volumes:
+      - pgpass:/run/memoswish-db:ro
+
+volumes:
+  pgdata:
+  pgpass:
+
+secrets:
+  postgres_password:
+    file: ./.env.postgres-password
+    x-podman.relabel: z

@@ -1,0 +1,4 @@
+services:
+  caddy:
+    # 保留公网配置使用的网络命名空间，维护期间不转发请求。
+    command: ["caddy", "respond", "--listen", ":80", "--status", "503", "--body", "Maintenance"]

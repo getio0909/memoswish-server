@@ -1,0 +1,24 @@
+# 本机试用也要求登录。只有一次性引导进程在自己的回环上开放注册。
+profile = "embedded"
+role = "all_in_one"
+mode = "multi_tenant"
+bind = "0.0.0.0:8787"
+health_bind = "127.0.0.1:8788"
+data_dir = "/var/lib/memoswish"
+seed_demo = false
+registration_open = false
+password_profile = "legacy"
+
+[proxy_trust]
+# 直连按 socket 对端计来源，不要求或信任客户端转发头。
+trusted_peers = []
+# normalized_header 保持未设置，与空 trusted_peers 配套。
+
+[oauth]
+enabled = false
+
+[tts]
+auto_detect_espeak = false
+
+[object_store]
+put_shutdown_timeout_secs = 65

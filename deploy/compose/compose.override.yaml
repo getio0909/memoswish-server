@@ -1,0 +1,4 @@
+services:
+  memoswishd:
+    ports:
+      - "127.0.0.1:${MEMOSWISH_LOCAL_PORT:-8787}:8787"

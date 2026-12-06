@@ -1,0 +1,29 @@
+services:
+  memoswishd:
+    network_mode: service:caddy
+    depends_on:
+      caddy:
+        condition: service_started
+    environment:
+      MEMOSWISH_BIND: 127.0.0.1:8787
+      PUBLIC_HOST: ${MEMOSWISH_DOMAIN:?Set MEMOSWISH_DOMAIN in .env}
+    entrypoint: ["/bin/sh", "/etc/memoswish/public.sh"]
+    command: ["serve"]
+
+  caddy:
+    image: docker.io/library/caddy:2.11.9-alpine
+    restart: unless-stopped
+    environment:
+      MEMOSWISH_DOMAIN: ${MEMOSWISH_DOMAIN:?Set MEMOSWISH_DOMAIN in .env}
+    ports:
+      - "${MEMOSWISH_HTTP_PUBLISH:-80}:80"
+      - "${MEMOSWISH_HTTPS_PUBLISH:-443}:443"
+    volumes:
+      - ./config:/etc/memoswish:ro,z
+      - caddy_data:/data
+      - caddy_config:/config
+    command: ["caddy", "run", "--config", "/etc/memoswish/Caddyfile", "--adapter", "caddyfile"]
+
+volumes:
+  caddy_data:
+  caddy_config:
