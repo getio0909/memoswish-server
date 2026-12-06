@@ -4,10 +4,10 @@
 
 | Version | Supported |
 | --- | --- |
-| Latest `1.0.x` release (until `1.0.0` is final, the latest pre-release) | Yes |
-| Older releases | No |
+| Latest `1.x` release (until `1.0.0` is final, the latest pre-release) | Yes |
+| Older releases (no backport commitment to older minors) | No |
 
-Memoswish has one maintainer (`@getio0909`) who handles security and serious data integrity issues on a best-effort basis. There is no guaranteed response time or support period and no staffed backup.
+Memoswish is maintained as one Apache-2.0 open-source product (with no separate commercial security tier) by a single maintainer (`@getio0909`), who handles security and serious data integrity issues on a best-effort basis. Support moves forward with the latest `1.x` minor release, with no guaranteed response time or support period and no staffed backup.
 
 ## Reporting a vulnerability
 
@@ -19,7 +19,7 @@ Use the [website repository's private advisory form](https://github.com/getio090
 
 When submitting a report, include:
 
-- Whether the issue affects the server, the app, or an edition host
+- Whether the issue affects the server, the app, or both
 - The affected version or commit
 - Platform, deployment profile (SQLite or PostgreSQL), or relevant feature flags
 - Impact and a minimal reproduction

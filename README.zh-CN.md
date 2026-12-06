@@ -4,19 +4,19 @@
 
 [![CI](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml/badge.svg)](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **只读镜像仓库：** 本仓库是从主仓库 [**getio0909/memoswish**](https://github.com/getio0909/memoswish) 同步的只读镜像。请将所有 Issue、变更讨论、Pull Request 和安全报告提交至 [getio0909/memoswish](https://github.com/getio0909/memoswish)，直接提交到本仓库的改动会在同步时被覆盖。本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 仍作为 Linux 服务端发行包和容器镜像文档的下载位置。
+> **只读镜像仓库：** 本仓库是服务端的只读镜像。完整公开源码见 [**getio0909/memoswish**](https://github.com/getio0909/memoswish)。请通过下方的 Issues 和 Discussions 链接提交反馈，漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。在完成单一公开上游切换（OPEN7）前，代码变更经由唯一可写上游合入，公开仓库暂不接收直接的 Pull Request。本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 当前提供 `v1.0.0-rc.1`；最终 `1.0.0` Linux 服务端发行包和 GHCR 容器镜像文档将在资格验证并推广后在此发布。
 
 官网与文档：<https://getio0909.github.io/memoswish-website/zh-cn/>
 
-忆刷（Memoswish）是一款靠滑动卡片来做碎片化学习的应用，目前处于 1.0 候选版阶段，本仓库是它的 Rust 服务端镜像。服务端提供应用用到的 HTTP API，用 FSRS 生成复习信息流，也支持导入 Anki 卡组和忆刷 DeckPack。MCP 客户端可以通过 stdio 或 Streamable HTTP 管理学习内容。默认使用 SQLite 和本地资产存储；换一种部署方式，也可以用 PostgreSQL 和兼容 S3 的存储。
+忆刷（Memoswish）是一款单一的 Apache-2.0 开源滑动闪卡微学习应用，目前处于 1.0 候选版阶段，并将持续公开开发，本仓库是它的 Rust 服务端镜像。服务端提供应用用到的 HTTP API，用 FSRS 生成复习信息流，也支持导入 Anki 卡组和忆刷 DeckPack。MCP 客户端可以通过 stdio 或 Streamable HTTP 管理学习内容。默认使用 SQLite 和本地资产存储；换一种部署方式，也可以用 PostgreSQL 和兼容 S3 的存储。
 
 ## 下载发行版
 
-预构建的 Linux 压缩包（`x86_64` 与 `aarch64`）、CycloneDX SBOM、`SHA256SUMS` 校验清单、Sigstore 签名包以及 GHCR 容器镜像摘要均发布在本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases)。验证命令见[官网下载页](https://getio0909.github.io/memoswish-website/zh-cn/download/)。
+当前公开的服务端下载为本仓库 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 中的 `v1.0.0-rc.1`。最终 `1.0.0` 预构建 Linux 压缩包（`x86_64` 与 `aarch64`）、CycloneDX SBOM、`SHA256SUMS` 校验清单、Sigstore 签名包以及 GHCR 容器镜像摘要将在资格验证并推广后仅通过 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 和 GHCR 发布（不上架应用商店）。当前 `v1.0.0-rc.1` 的校验命令与文件清单见[官网下载页](https://getio0909.github.io/memoswish-website/zh-cn/download/)。
 
-1.0.0 的 x86_64 是 Tier 1 认定目标，覆盖单实例 SQLite 或 PostgreSQL 和本地磁盘。aarch64 tarball 和两种 OCI 架构均为 Tier 2，提供 CI 冒烟与尽力支持。实际认定以该版本说明为准。
+对于 `1.0.0`，`x86_64` 为 Tier 1（资格待验），覆盖单实例 SQLite 或 PostgreSQL 和本地磁盘。`aarch64` 压缩包和两种 OCI 架构均为 Tier 2（尽力支持），提供 CI 冒烟与尽力支持。由单维护者对最新 `1.x` 版本提供尽力维护。实际认定以对应版本说明为准。
 
-将 `tag` 设为下载的版本标签。将七个附件下载到空目录，验证后再解开对应架构的 tarball 和 `memoswish-deployment-helpers.tar.gz`。
+`1.0.0` 推广后，将 `tag` 设为下载的版本标签，把七个附件下载到空目录，验证后再解开对应架构的压缩包和 `memoswish-deployment-helpers.tar.gz`（当前 `v1.0.0-rc.1` 请按[官网下载页](https://getio0909.github.io/memoswish-website/zh-cn/download/)的步骤验证）：
 
 ```sh
 tag=v1.0.0
@@ -71,7 +71,7 @@ make server-check
 
 ## 贡献、支持与安全
 
-请将 Issue 和 Pull Request 提交至主仓库 [getio0909/memoswish](https://github.com/getio0909/memoswish)。请阅读[贡献指南](CONTRIBUTING.md)、[支持说明](SUPPORT.md)、[维护者说明](MAINTAINERS.md)和[行为准则](CODE_OF_CONDUCT.md)（[官方简体中文译本](https://www.contributor-covenant.org/zh-cn/version/2/1/code_of_conduct/)）。请按[安全政策](SECURITY.md)私下报告漏洞。
+请在公开主仓库 [getio0909/memoswish](https://github.com/getio0909/memoswish) 提交 [Issue](https://github.com/getio0909/memoswish/issues) 或参与 [Discussions](https://github.com/getio0909/memoswish/discussions)；在完成单一公开上游切换（OPEN7）前，代码变更经由唯一可写上游合入，公开仓库暂不接收直接的 Pull Request。请阅读[贡献指南](CONTRIBUTING.md)、[支持说明](SUPPORT.md)、[维护者说明](MAINTAINERS.md)和[行为准则](CODE_OF_CONDUCT.md)（[官方简体中文译本](https://www.contributor-covenant.org/zh-cn/version/2/1/code_of_conduct/)）。请按[安全政策](SECURITY.md)私下报告漏洞。
 
 ## 许可证
 

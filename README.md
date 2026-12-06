@@ -4,19 +4,19 @@
 
 [![CI](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml/badge.svg)](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Read-only mirror:** This repository is a read-only mirror of `server/` synced from the canonical repository [**getio0909/memoswish**](https://github.com/getio0909/memoswish). Open all issues, discussions of changes, pull requests, and security reports in [getio0909/memoswish](https://github.com/getio0909/memoswish)—direct changes here are overwritten on sync. [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) in this repository remain the download location for Linux server tarballs and container image release documentation.
+> **Read-only mirror:** This repository is a read-only mirror of `server/`. For the full public source, see [**getio0909/memoswish**](https://github.com/getio0909/memoswish). Use the Issues and Discussions links below for feedback and [SECURITY.md](SECURITY.md) for private vulnerability reports. Until the single public-upstream cutover (OPEN7), code changes land through the single writable upstream rather than direct pull requests on the public repositories. [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) in this repository currently publish `v1.0.0-rc.1`; final `1.0.0` Linux server tarballs and GHCR container image release documentation will be published here after qualification and promotion.
 
 Website and docs: <https://getio0909.github.io/memoswish-website/>
 
-The Rust server for Memoswish (忆刷), a swipe-based microlearning app, currently in its 1.0 release candidate phase. The server provides the app's HTTP API, generates review feeds with FSRS, and lets users import Anki decks and Memoswish DeckPacks. MCP clients can manage learning content over stdio or Streamable HTTP. By default, the server uses SQLite and local asset storage. Other deployments can use PostgreSQL and S3-compatible storage.
+The Rust server for Memoswish (忆刷), a single Apache-2.0 open-source swipe-based microlearning app currently in its 1.0 release candidate phase and under continuous public development. The server provides the app's HTTP API, generates review feeds with FSRS, and lets users import Anki decks and Memoswish DeckPacks. MCP clients can manage learning content over stdio or Streamable HTTP. By default, the server uses SQLite and local asset storage. Other deployments can use PostgreSQL and S3-compatible storage.
 
 ## Downloads
 
-Prebuilt Linux tarballs (`x86_64` and `aarch64`), CycloneDX SBOMs, `SHA256SUMS` manifests, Sigstore bundles, and GHCR container image digests are published under [GitHub Releases](https://github.com/getio0909/memoswish-server/releases). See the [website download guide](https://getio0909.github.io/memoswish-website/download/) for verification commands.
+The current public server download is `v1.0.0-rc.1` under [GitHub Releases](https://github.com/getio0909/memoswish-server/releases). Final `1.0.0` prebuilt Linux tarballs (`x86_64` and `aarch64`), CycloneDX SBOMs, `SHA256SUMS` manifests, Sigstore bundles, and GHCR container image digests will be published only through [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) and GHCR after qualification and promotion (no app stores). See the [website download guide](https://getio0909.github.io/memoswish-website/download/) for current `v1.0.0-rc.1` verification commands and inventory.
 
-For 1.0.0, x86_64 is the Tier 1 qualification target for a single instance with SQLite or PostgreSQL and local disk. The aarch64 tarball and both OCI architectures are Tier 2, with CI smoke tests and best-effort support. Check the version's release notes for qualification results.
+For `1.0.0`, `x86_64` is Tier 1 (qualification pending) for a single instance with SQLite or PostgreSQL and local disk. The `aarch64` tarball and both OCI architectures are Tier 2 (best effort), with CI smoke tests and best-effort support. Maintenance is best-effort by a single maintainer for the latest `1.x` release. Check each release's notes for qualification results.
 
-Set `tag` to the version you downloaded. Download all seven assets into an empty directory, then run the following commands before extracting your architecture's tarball and `memoswish-deployment-helpers.tar.gz`.
+After `1.0.0` promotion, set `tag` to the version you downloaded, download all seven assets into an empty directory, and run the following commands before extracting your architecture's tarball and `memoswish-deployment-helpers.tar.gz` (for `v1.0.0-rc.1`, follow the [website download guide](https://getio0909.github.io/memoswish-website/download/)):
 
 ```sh
 tag=v1.0.0
@@ -71,7 +71,7 @@ The default workspace tests use SQLite. Ignored integration tests have separate 
 
 ## Contributing, support, and security
 
-Open issues and pull requests in the canonical repository [getio0909/memoswish](https://github.com/getio0909/memoswish). Read [CONTRIBUTING.md](CONTRIBUTING.md), [SUPPORT.md](SUPPORT.md), [MAINTAINERS.md](MAINTAINERS.md), and the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+Open [Issues](https://github.com/getio0909/memoswish/issues) or [Discussions](https://github.com/getio0909/memoswish/discussions) in the canonical public repository [getio0909/memoswish](https://github.com/getio0909/memoswish); until the single public-upstream cutover (OPEN7), code changes land through the single writable upstream rather than direct pull requests on the public repositories. Read [CONTRIBUTING.md](CONTRIBUTING.md), [SUPPORT.md](SUPPORT.md), [MAINTAINERS.md](MAINTAINERS.md), and the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

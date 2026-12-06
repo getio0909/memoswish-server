@@ -1,3 +1,3 @@
 > **Read-only mirror:** `getio0909/memoswish-server` is a read-only mirror synced from <https://github.com/getio0909/memoswish>.
 >
-> Do not open pull requests in this repository—changes made directly here are overwritten on sync. Please open your pull request against <https://github.com/getio0909/memoswish> after reading its [CONTRIBUTING.md](https://github.com/getio0909/memoswish/blob/main/CONTRIBUTING.md).
+> Do not open pull requests in this repository—changes made directly here are overwritten on sync. Until the single public-upstream cutover (OPEN7), code changes land through the single writable upstream and direct pull requests are not accepted on the public code repositories. Please use [Issues](https://github.com/getio0909/memoswish/issues) or [Discussions](https://github.com/getio0909/memoswish/discussions) in <https://github.com/getio0909/memoswish> after reading [CONTRIBUTING.md](https://github.com/getio0909/memoswish/blob/main/CONTRIBUTING.md).
