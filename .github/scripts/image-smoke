@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+image=${1:?Pass the native image}
+engine=${CONTAINER_ENGINE:-docker}
+volume=$("$engine" volume create)
+cid=
+cleanup() {
+  if [[ -n $cid ]]; then "$engine" rm -f "$cid" >/dev/null; fi
+  "$engine" volume rm "$volume" >/dev/null
+}
+trap cleanup EXIT
+start() {
+  cid=$("$engine" run -d -v "$volume:/var/lib/memoswish" "$image")
+  for _ in {1..60}; do
+    if "$engine" exec "$cid" curl -fsS http://127.0.0.1:8787/readyz; then return; fi
+    sleep 1
+  done
+  "$engine" logs "$cid" >&2
+  return 1
+}
+start
+"$engine" exec -i "$cid" sh -s < "$(dirname -- "$0")/verify-package-files"
+# shellcheck disable=SC2016
+"$engine" exec "$cid" sh -ec '
+  test "$(id -u)" -ne 0
+  cd /usr/share/memoswish/materials
+  sha256sum -c --quiet --strict SHA256SUMS
+  test -s sources/espeak-ng/dsc.sha256
+  for p in espeak-ng espeak-ng-data libespeak-ng1; do test -s licenses/$p.copyright || test -s licenses/$p:$(dpkg --print-architecture).copyright; done
+  dpkg-query -W -f="\${db:Status-Status}\t\${binary:Package}\t\${Version}\t\${source:Package}\t\${source:Version}\n" |
+    sed -n "s/^installed\t//p" | LC_ALL=C sort | cmp - packages.tsv
+  cd /var/lib/memoswish
+  espeak-ng -w probe.wav "Memoswish local synthesis"
+  test "$(head -c4 probe.wav)" = RIFF
+  test "$(wc -c < probe.wav)" -gt 44
+  sha256sum probe.wav > probe.sha256
+'
+"$engine" rm -f "$cid" >/dev/null
+cid=
+start
+# shellcheck disable=SC2016
+"$engine" exec "$cid" sh -ec 'cd /var/lib/memoswish && sha256sum -c probe.sha256'

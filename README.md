@@ -14,6 +14,17 @@ The Rust server for Memoswish (忆刷), a swipe-based microlearning app, current
 
 Prebuilt Linux tarballs (`x86_64` and `aarch64`), CycloneDX SBOMs, `SHA256SUMS` manifests, Sigstore bundles, and GHCR container image digests are published under [GitHub Releases](https://github.com/getio0909/memoswish-server/releases). See the [website download guide](https://getio0909.github.io/memoswish-website/download/) for verification commands.
 
+For 1.0.0, x86_64 is the Tier 1 qualification target for a single instance with SQLite or PostgreSQL and local disk. The aarch64 tarball and both OCI architectures are Tier 2, with CI smoke tests and best-effort support. Check the version's release notes for qualification results.
+
+Set `tag` to the version you downloaded. Download all seven assets into an empty directory, then run the following commands before extracting your architecture's tarball and `memoswish-deployment-helpers.tar.gz`.
+
+```sh
+tag=v1.0.0
+gh attestation verify SHA256SUMS --bundle provenance.sigstore.json --repo getio0909/memoswish-server \
+  --cert-identity "https://github.com/getio0909/memoswish-server/.github/workflows/release.yml@refs/tags/$tag" --source-ref "refs/tags/$tag"
+sha256sum --strict -c SHA256SUMS
+```
+
 ## Requirements
 
 You need stable Rust with Cargo, rustfmt, and Clippy. The verified toolchain is Rust 1.100.0. The build also needs a C/C++ toolchain and CMake. The commands below use GNU Make and curl.

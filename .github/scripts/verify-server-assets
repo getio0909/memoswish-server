@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+dir=$(realpath -- "${1:?Pass the release directory}")
+version=${VERSION:?}
+: "${SOURCE_REF:?}" "${SERVER_SHA:?}" "${FULL_SHA:?}" "${GITHUB_REPOSITORY:?}"
+server=$(realpath -- "${SERVER_TREE:?}")
+full=$(realpath -- "${FULL_TREE:?}")
+scripts=$(cd -- "$(dirname -- "$0")" && pwd -P)
+cd -- "$dir"
+mapfile -t names < <("$scripts/server-asset-names" "$version")
+diff -u <(printf '%s\n' "${names[@]}" | LC_ALL=C sort) <(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
+for name in "${names[@]}"; do [[ -s $name && -f $name && ! -L $name ]]; done
+payloads=("${names[@]:0:5}")
+sha256sum -- "${payloads[@]}" | cmp - SHA256SUMS
+subjects=$(sha256sum -- "${payloads[@]}" SHA256SUMS | jq -Rsn '
+  [inputs | split("\n")[] | select(length>0) | split("  ") | {name:.[1], digest:{sha256:.[0]}}] | sort_by(.name)')
+for name in "${payloads[@]}" SHA256SUMS; do
+  gh attestation verify "$name" --repo "$GITHUB_REPOSITORY" --source-ref "$SOURCE_REF" --source-digest "$SERVER_SHA" \
+    --cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$SOURCE_REF" \
+    --bundle provenance.sigstore.json --format json |
+    jq -e --slurpfile bundle provenance.sigstore.json --argjson subjects "$subjects" '
+      length==1 and .[0].attestation.bundle==$bundle[0] and
+      (.[0].verificationResult.statement.subject | sort_by(.name))==$subjects' >/dev/null
+done
+for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+  node "$full/scripts/release-server-delivery.mjs" verify "$server" "$SERVER_SHA" "$full" "$FULL_SHA" "$version" "$target" "$dir"
+done
+node "$full/scripts/release-server-delivery.mjs" verify-helpers "$server" "$SERVER_SHA" "$full" "$FULL_SHA" "$version" x86_64-unknown-linux-gnu "$dir"

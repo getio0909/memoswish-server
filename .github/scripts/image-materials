@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+dest=/usr/share/memoswish/materials
+mkdir -p "$dest"/{sources,licenses}
+
+# 从固定镜像借用 TLS 根证书，所有软件包和源码均由快照的 Debian 签名索引认证。
+apt=(apt-get -o Acquire::Retries=3 -o Acquire::https::CaInfo=/tmp/bootstrap-ca.crt)
+rm -f /etc/apt/sources.list.d/debian.sources
+snapshot=20261128T000000Z
+options='[check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg]'
+for type in deb deb-src; do
+  for suite in bookworm bookworm-updates; do
+    echo "$type $options https://snapshot.debian.org/archive/debian/$snapshot/ $suite main"
+  done
+  echo "$type $options https://snapshot.debian.org/archive/debian-security/$snapshot/ bookworm-security main"
+done > /etc/apt/sources.list
+"${apt[@]}" --error-on=any update
+"${apt[@]}" dist-upgrade -y --no-install-recommends
+"${apt[@]}" install -y --no-install-recommends ca-certificates curl espeak-ng
+cp /etc/apt/sources.list "$dest/repositories.list"
+dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' |
+  awk -F '\t' '$1=="installed"{print $2 "\t" $3 "\t" $4 "\t" $5}' | sort > "$dest/packages.tsv"
+test -s "$dest/packages.tsv"
+while IFS=$'\t' read -r package version _; do
+  license="/usr/share/doc/${package%:*}/copyright"
+  test -s "$license"
+  cp -L "$license" "$dest/licenses/$package.copyright"
+  # download 的 URI、SHA256 均取自通过签名检查的 Packages 索引。
+  uri=$(apt-get --print-uris download "$package=$version")
+  [[ $uri =~ ^\'([^\']+)\'\ [^[:space:]]+\ [0-9]+\ SHA256:([a-f0-9]{64})$ ]]
+  printf '%s\t%s\t%s\t%s\n' "$package" "$version" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+done < "$dest/packages.tsv" > "$dest/binary-sources.tsv"
+cp -L /usr/share/common-licenses/* "$dest/licenses/"
+cut -f3,4 "$dest/packages.tsv" | sort -u > "$dest/source-packages.tsv"
+while IFS=$'\t' read -r source version; do
+  dir="$dest/sources/$source"
+  mkdir "$dir"
+  (
+    cd "$dir"
+    apt-get -o Acquire::Retries=3 --only-source source --download-only "$source=$version"
+    dsc=( *.dsc )
+    [[ ${#dsc[@]} == 1 && -s ${dsc[0]} ]]
+    awk '/^Checksums-Sha256:/{body=1;next} /^[^ ]/{body=0} body{print $1 "  " $3}' "${dsc[0]}" > dsc.sha256
+    sha256sum -c --strict dsc.sha256
+  )
+done < "$dest/source-packages.tsv"
+cat > "$dest/README.txt" <<'TXT'
+packages.tsv maps each installed Debian binary and version to its exact source package and version.
+binary-sources.tsv gives the authenticated binary URI and SHA-256. repositories.list pins both archives.
+sources/<source>/ contains the unmodified source descriptor, upstream tarball(s), Debian patches and packaging.
+Use dpkg-source -x <file.dsc> on a build host. licenses/ contains package copyrights and common license texts.
+The Memoswish release tarball alongside this directory contains the executable's source, crate archives and notices.
+TXT
+(cd "$dest" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > ../debian.sha256)
+mv "$dest/../debian.sha256" "$dest/SHA256SUMS"
+rm -rf /var/lib/apt/lists/*
+# 仅发布当前包数据库，清除升级事务留下的旧状态和下载缓存。
+apt-get clean
+rm -f /var/lib/dpkg/status-old /var/lib/dpkg/available-old /var/backups/dpkg.status.*

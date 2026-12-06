@@ -1,0 +1,72 @@
+name: Promote server release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Protected final version tag
+        required: true
+        type: string
+      release_id:
+        description: Approved draft release ID
+        type: string
+        required: true
+      snapshot_sha256:
+        description: SHA-256 of the approved draft snapshot from staging
+        type: string
+        required: true
+
+permissions: {}
+concurrency:
+  group: server-release-refs/tags/${{ inputs.tag }}
+  cancel-in-progress: false
+  queue: max
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: server-release-publication
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+      packages: write
+      attestations: read
+    env:
+      IMAGE: ghcr.io/getio0909/memoswish-server
+      TAG: ${{ inputs.tag }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      SNAPSHOT_SHA256: ${{ inputs.snapshot_sha256 }}
+      SERVER_TREE: candidate
+      FULL_TREE: full
+    steps:
+      - name: Require the default branch and approved draft identity
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" && $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ $RELEASE_ID =~ ^[1-9][0-9]*$ && $SNAPSHOT_SHA256 =~ ^[0-9a-f]{64}$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: getio0909/memoswish
+          ref: refs/tags/${{ inputs.tag }}
+          path: full
+          persist-credentials: false
+      - name: Verify original bytes and promote by ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          VERSION=${TAG#v} SERVER_SHA=$(git -C candidate rev-parse HEAD) FULL_SHA=$(git -C full rev-parse HEAD) .github/scripts/server-release promote

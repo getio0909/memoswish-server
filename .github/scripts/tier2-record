@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+slot=$1
+bytes=$2
+prefix=${RUNNER_TEMP:?}/tier2/$slot
+test -s "$bytes" && test -s "$prefix.materials" || exit 1
+hash=$(sha256sum < "$bytes")
+materials=$(sha256sum < "$prefix.materials")
+commit=$(git rev-parse HEAD)
+tree=$(git rev-parse 'HEAD^{tree}')
+jq -n --arg artifact "$slot" --arg sha256 "${hash%% *}" --arg materials_sha256 "${materials%% *}" \
+  --arg repo "${GITHUB_REPOSITORY:?}" --arg commit "$commit" --arg tree "$tree" --arg tag "${GITHUB_REF_NAME:?}" \
+  '{$artifact,$sha256,$materials_sha256,$repo,$commit,$tree,$tag,status:"PASS"}' > "$prefix.json"

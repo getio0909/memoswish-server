@@ -1,14 +1,23 @@
-FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-ARG VERSION
-LABEL org.opencontainers.image.source="https://github.com/getio0909/memoswish-server" \
-      org.opencontainers.image.version="$VERSION" \
-      org.opencontainers.image.licenses="Apache-2.0"
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl espeak-ng \
- && rm -rf /var/lib/apt/lists/* \
+FROM docker.io/library/rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS trust
+FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS inventoried
+ARG TARBALL_SHA256
+COPY image-materials /usr/local/libexec/image-materials
+RUN --mount=type=bind,from=trust,source=/etc/ssl/certs/ca-certificates.crt,target=/tmp/bootstrap-ca.crt \
+    /usr/local/libexec/image-materials \
  && useradd --system --uid 10001 --home /var/lib/memoswish memoswish \
  && install -d -o memoswish -g memoswish /var/lib/memoswish
-COPY memoswishd /usr/local/bin/memoswishd
+COPY server.tar.gz /usr/share/memoswish/server.tar.gz
+RUN echo "$TARBALL_SHA256  /usr/share/memoswish/server.tar.gz" | sha256sum -c - \
+ && tar -xzOf /usr/share/memoswish/server.tar.gz memoswishd > /usr/local/bin/memoswishd && chmod 0755 /usr/local/bin/memoswishd
+
+FROM scratch
+COPY --from=inventoried / /
+ARG VERSION
+ARG TARBALL_SHA256
+LABEL org.opencontainers.image.source="https://github.com/getio0909/memoswish-server" \
+      org.opencontainers.image.version="$VERSION" \
+      org.memoswish.tarball.sha256="$TARBALL_SHA256" \
+      org.opencontainers.image.licenses="Apache-2.0"
 ENV MEMOSWISH_BIND=0.0.0.0:8787 \
     MEMOSWISH_DATA_DIR=/var/lib/memoswish \
     RUST_LOG=info

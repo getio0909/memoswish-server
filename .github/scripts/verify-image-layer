@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+blobs=$(realpath "$1/blobs/sha256")
+manifest=$2
+out=$(realpath -m "$3")
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$scratch"
+blob() {
+  local digest=$1
+  [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  local file="$blobs/${digest#sha256:}"
+  echo "${digest#sha256:}  $file" | sha256sum --strict --status -c - || return 1
+  printf '%s\n' "$file"
+}
+# 最终阶段从 scratch 复制一次；有额外层即可能分发被覆盖的软件包。
+file=$(blob "$manifest")
+layer_digest=$(jq -er 'if .schemaVersion==2 and (.layers|length)==1 then .layers[0].digest else error("Expected one inventoried filesystem layer") end' "$file")
+layer=$(blob "$layer_digest")
+tar -tf "$layer" > members
+sed 's|^\./||' members > paths
+db=var/lib/dpkg
+materials=usr/share/memoswish/materials
+if grep -Eq '^var/(lib/dpkg/status-old|backups/dpkg\.status\..+)$' paths; then
+  echo 'Obsolete package database in distributed layer.' >&2; exit 1
+fi
+for name in "$db/status" "$materials/packages.tsv" "$materials/SHA256SUMS"; do
+  [[ $(grep -Fxc "$name" paths) == 1 ]]
+  awk -v name="$name" '$0==name || $0=="./"name' members >> selected
+done
+tar --no-same-owner --no-same-permissions -xf "$layer" --verbatim-files-from -T selected
+for name in "$db/status" "$materials/packages.tsv" "$materials/SHA256SUMS"; do [[ -s $name && -f $name && ! -L $name ]]; done
+dpkg-query --admindir="$scratch/$db" -W -f='${db:Status-Status}\t${Package}\t${Multi-Arch}\t${Architecture}\t${Version}\t${source:Package}\t${source:Version}\n' |
+  awk -F '\t' '$1=="installed"{print $2 ($3=="same" ? ":"$4 : "") "\t" $5 "\t" $6 "\t" $7}' |
+  sort > installed
+test -s installed
+diff -u installed "$materials/packages.tsv"
+sed -n 's|^var/lib/dpkg/info/\([^/]*\)\.list$|\1|p' paths | sort > file_owners
+cut -f1 installed | diff -u - file_owners
+# 同一层及其校验清单都须包含每个二进制包的版权、对应版本的源码描述符。
+awk -F '\t' '{
+  print "licenses/" $1 ".copyright"
+  sub(/^[0-9]+:/, "", $4)
+  print "sources/" $3 "/" $3 "_" $4 ".dsc"
+}' installed | sort -u > expected
+sed -n "s|^$materials/||p" paths > shipped
+awk '{sub(/^\.\//, "", $2); print $2}' "$materials/SHA256SUMS" > inventoried
+for list in shipped inventoried; do
+  grep -E '^(licenses/[^/]+\.copyright|sources/[^/]+/[^/]+\.dsc)$' "$list" | sort | diff -u expected -
+done
+(cd "$materials" && awk '$2=="./packages.tsv" || $2=="packages.tsv"' SHA256SUMS | sha256sum --strict --status -c -)
+cp "$file" "$out.bytes"
+cp "$materials/SHA256SUMS" "$out.materials"

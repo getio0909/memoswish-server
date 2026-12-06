@@ -14,6 +14,17 @@
 
 预构建的 Linux 压缩包（`x86_64` 与 `aarch64`）、CycloneDX SBOM、`SHA256SUMS` 校验清单、Sigstore 签名包以及 GHCR 容器镜像摘要均发布在本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases)。验证命令见[官网下载页](https://getio0909.github.io/memoswish-website/zh-cn/download/)。
 
+1.0.0 的 x86_64 是 Tier 1 认定目标，覆盖单实例 SQLite 或 PostgreSQL 和本地磁盘。aarch64 tarball 和两种 OCI 架构均为 Tier 2，提供 CI 冒烟与尽力支持。实际认定以该版本说明为准。
+
+将 `tag` 设为下载的版本标签。将七个附件下载到空目录，验证后再解开对应架构的 tarball 和 `memoswish-deployment-helpers.tar.gz`。
+
+```sh
+tag=v1.0.0
+gh attestation verify SHA256SUMS --bundle provenance.sigstore.json --repo getio0909/memoswish-server \
+  --cert-identity "https://github.com/getio0909/memoswish-server/.github/workflows/release.yml@refs/tags/$tag" --source-ref "refs/tags/$tag"
+sha256sum --strict -c SHA256SUMS
+```
+
 ## 环境要求
 
 需要带有 Cargo、rustfmt 和 Clippy 的稳定版 Rust。本次验证用的是 Rust 1.100.0。构建需要 C/C++ 工具链和 CMake，下面的命令还要用到 GNU Make 和 curl。

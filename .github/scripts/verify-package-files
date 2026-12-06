@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+# slim 镜像省略部分文档和翻译；所有实际分发的包文件仍须通过 dpkg 的内容校验。
+report=$(LC_ALL=C dpkg --root="${1:-/}" --verify)
+printf '%s\n' "$report" | awk 'NF && $1 != "missing" { print > "/dev/stderr"; failed=1 } END { exit failed }'

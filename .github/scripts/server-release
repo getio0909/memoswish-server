@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+mode=${1:?Pass stage or promote}
+: "${VERSION:?}" "${SERVER_SHA:?}" "${FULL_SHA:?}" "${IMAGE:?}" "${GITHUB_REPOSITORY:?}" "${RUNNER_TEMP:?}"
+scripts=$(cd -- "$(dirname -- "$0")" && pwd -P)
+tag="v$VERSION"
+export SOURCE_REF="refs/tags/$tag"
+scratch=$(mktemp -d "$RUNNER_TEMP/server-release.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+endpoint="repos/$GITHUB_REPOSITORY/releases"
+snapshot() {
+  jq -cS '{id,tag_name,draft,prerelease,body,assets:(.assets|map({id,name,state,size,digest})|sort_by(.id))}'
+}
+case $mode in
+  promote)
+    : "${RELEASE_ID:?}" "${SNAPSHOT_SHA256:?}"
+    [[ $VERSION != *-* && $RELEASE_ID =~ ^[1-9][0-9]*$ && $SNAPSHOT_SHA256 =~ ^[0-9a-f]{64}$ ]]
+    gh api "$endpoint/$RELEASE_ID" > "$scratch/record"
+    ;;
+  stage)
+    "$scripts/release-record" "$VERSION" > "$scratch/record"
+    ;;
+  *) exit 2 ;;
+esac
+mapfile -t names < <("$scripts/server-asset-names" "$VERSION")
+[[ ${#names[@]} == 7 ]]
+if jq -e '. == null' "$scratch/record" >/dev/null; then
+  [[ $mode == stage && ${CANDIDATE:-} =~ ^sha256:[0-9a-f]{64}$ ]]
+  [[ ${AMD64_DIGEST:-} =~ ^sha256:[0-9a-f]{64}$ && ${ARM64_DIGEST:-} =~ ^sha256:[0-9a-f]{64}$ && $AMD64_DIGEST != "$ARM64_DIGEST" ]]
+  "$scripts/verify-server-assets" dist
+  flags=(--draft --verify-tag)
+  if [[ $VERSION == *-* ]]; then flags+=(--prerelease --latest=false); fi
+  cat > "$scratch/notes" <<NOTES
+Linux x86_64 is the Tier 1 native package. Linux aarch64 and the multi-platform OCI image are Tier 2 (CI smoke, best effort).
+Verify the Sigstore bundle and SHA256SUMS before extracting the native package and matching deployment helpers.
+Each tarball includes its own SBOM, source archives, licenses and native build receipt.
+Each image includes Debian package inventories, copyright texts and exact source packages under /usr/share/memoswish/materials.
+Full public source: $FULL_SHA
+linux/amd64: $AMD64_DIGEST
+linux/arm64: $ARM64_DIGEST
+
+~~~sh
+gh attestation verify SHA256SUMS --bundle provenance.sigstore.json --repo $GITHUB_REPOSITORY --cert-identity https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$SOURCE_REF --source-ref $SOURCE_REF
+sha256sum --strict -c SHA256SUMS
+docker pull $IMAGE@$CANDIDATE
+~~~
+NOTES
+  gh release create "$tag" "${names[@]/#/dist/}" --repo "$GITHUB_REPOSITORY" "${flags[@]}" --title "Memoswish Server $VERSION" --notes-file "$scratch/notes"
+  "$scripts/release-record" "$VERSION" > "$scratch/record"
+fi
+record="$scratch/record"
+prerelease=false
+if [[ $VERSION == *-* ]]; then prerelease=true; fi
+jq -e --arg tag "$tag" --argjson pre "$prerelease" --args '
+  def id: type=="number" and .>0 and .==floor;
+  (.id|id) and .tag_name==$tag and (.draft|type=="boolean") and .prerelease==$pre and
+  (.assets|map(.name)|sort)==($ARGS.positional|sort) and (.assets|map(.id)|unique|length)==7 and
+  all(.assets[]; (.id|id) and (.size|id) and .state=="uploaded" and (.digest|test("^sha256:[0-9a-f]{64}$")))
+' -- "${names[@]}" < "$record" > /dev/null
+id=$(jq -r .id "$record")
+approved=$(snapshot < "$record")
+# 已公开重试仍需与原草稿快照比较，只有 draft 状态允许变化。
+jq -cS --arg repo "$GITHUB_REPOSITORY" --arg source "$SERVER_SHA" --arg full "$FULL_SHA" --arg workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml@$SOURCE_REF" \
+  '.draft=true | . + {$repo,source_sha:$source,full_sha:$full,$workflow}' <<< "$approved" > "$scratch/approval.json"
+hash=$(sha256sum < "$scratch/approval.json" | cut -d' ' -f1)
+if [[ $mode == promote ]]; then [[ $id == "$RELEASE_ID" && $hash == "$SNAPSHOT_SHA256" ]]; fi
+digest=$(jq -er --arg prefix "docker pull $IMAGE@" '[.body|split("\n")[]|select(startswith($prefix))|ltrimstr($prefix)]|select(length==1)|.[0]' "$record")
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ && ( -z ${CANDIDATE:-} || $digest == "$CANDIDATE" ) ]]
+jq -e --arg full "Full public source: $FULL_SHA" '(.body|split("\n")|map(select(startswith("Full public source: "))))==[$full]' "$record" >/dev/null
+mkdir "$scratch/assets"
+jq -r '.assets[] | [.id,.name,.size,.digest]|@tsv' "$record" >"$scratch/list"
+while IFS=$'\t' read -r asset name size expected; do
+  file="$scratch/assets/$name"
+  gh api "$endpoint/assets/$asset" -H 'Accept: application/octet-stream' >"$file"
+  actual=$(sha256sum -- "$file")
+  [[ $(stat -c %s "$file") == "$size" && sha256:${actual%% *} == "$expected" ]]
+done < "$scratch/list"
+"$scripts/verify-server-assets" "$scratch/assets"
+"$scripts/server-image" verify "$digest" "$scratch/assets" "$record"
+current=$(gh api "$endpoint/$id" | snapshot)
+[[ $current == "$approved" ]] || { echo 'Release changed after verification.' >&2; exit 1; }
+if jq -e .draft "$record" >/dev/null; then
+  cp "$scratch/approval.json" "$RUNNER_TEMP/server-release.json"
+else
+  jq -cS '.draft=false' "$scratch/approval.json" > "$RUNNER_TEMP/server-release.json"
+fi
+printf 'Release ID %s, draft snapshot SHA-256 %s, image %s\n' "$id" "$hash" "$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+if [[ $mode == stage && $prerelease == false ]]; then exit 0; fi
+if [[ $(jq -r .draft "$record") == true ]]; then
+  latest=false
+  if [[ $mode == promote ]]; then latest=true; fi
+  gh api --method PATCH "$endpoint/$id" -F draft=false -F "prerelease=$prerelease" -f "make_latest=$latest" --silent
+fi
+"$scripts/server-image" version "$digest"
+if [[ $mode == promote ]]; then "$scripts/server-image" latest "$digest"; fi

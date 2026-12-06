@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+mode=${1:?Pass verify, version or latest}
+digest=${2:?Pass the approved index digest}
+: "${IMAGE:?}" "${VERSION:?}" "${GITHUB_REPOSITORY:?}" "${SOURCE_REF:?}" "${SERVER_SHA:?}"
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+layout="$RUNNER_TEMP/verified-image"
+auth="$HOME/.docker/config.json"
+read_tag() {
+  local tag=$1
+  if skopeo inspect --authfile "$auth" --raw "docker://$IMAGE:$tag" > "$RUNNER_TEMP/tag-index" 2>"$RUNNER_TEMP/tag-error"; then
+    printf 'sha256:%s\n' "$(sha256sum < "$RUNNER_TEMP/tag-index" | cut -d' ' -f1)"
+  elif grep -qi 'manifest unknown' "$RUNNER_TEMP/tag-error"; then
+    echo absent
+  else
+    cat "$RUNNER_TEMP/tag-error" >&2
+    return 1
+  fi
+}
+case $mode in
+  verify)
+    skopeo copy --authfile "$auth" --all --preserve-digests "docker://$IMAGE@$digest" "oci:$layout:release"
+    "$(dirname -- "$0")/verify-image-attestations" "$layout" "$digest"
+    assets=${3:?Pass the downloaded native assets}
+    record=${4:?Pass the staged release metadata}
+    for arch in amd64 arm64; do
+      native=$(jq -er --arg arch "$arch" '[.manifests[]|select(.platform.os=="linux" and .platform.architecture==$arch)|.digest]|select(length==1)|.[0]' "$layout/blobs/sha256/${digest#sha256:}")
+      jq -e --arg prefix "linux/$arch: " --arg native "$native" '[.body|split("\n")[]|select(startswith($prefix))|ltrimstr($prefix)]==[$native]' "$record" >/dev/null
+      target=x86_64
+      if [[ $arch == arm64 ]]; then target=aarch64; fi
+      hash=$(sha256sum < "$assets/memoswishd-$VERSION-$target-unknown-linux-gnu.tar.gz" | cut -d' ' -f1)
+      skopeo --override-os linux --override-arch "$arch" inspect --config "oci:$layout:release" |
+        jq -e --arg hash "$hash" '.config.Labels["org.memoswish.tarball.sha256"]==$hash' >/dev/null
+    done
+    gh attestation verify "oci://$IMAGE@$digest" --repo "$GITHUB_REPOSITORY" --bundle-from-oci \
+      --cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$SOURCE_REF" \
+      --source-ref "$SOURCE_REF" --source-digest "$SERVER_SHA"
+    if [[ $VERSION != *-* ]]; then
+      skopeo copy --src-no-creds --all --preserve-digests "docker://$IMAGE@$digest" "oci:$RUNNER_TEMP/anonymous:release"
+    fi
+    current=$(read_tag "$VERSION")
+    [[ $current == absent || $current == "$digest" ]] || { echo 'Version tag digest conflict.' >&2; exit 1; }
+    ;;
+  version|latest)
+    alias=$VERSION
+    if [[ $mode == latest ]]; then
+      [[ $VERSION != *-* ]]
+      latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
+      [[ $latest == "v$VERSION" ]] || exit 0
+      alias=latest
+    fi
+    current=$(read_tag "$alias")
+    if [[ $current == "$digest" ]]; then exit 0; fi
+    [[ $mode == latest || $current == absent ]] || { echo 'Version tag digest conflict.' >&2; exit 1; }
+    skopeo copy --authfile "$auth" --all --preserve-digests "oci:$layout:release" "docker://$IMAGE:$alias"
+    actual=$(skopeo inspect --authfile "$auth" --raw "docker://$IMAGE:$alias" | sha256sum)
+    [[ sha256:${actual%% *} == "$digest" ]]
+    ;;
+  *) exit 2 ;;
+esac

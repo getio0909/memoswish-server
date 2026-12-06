@@ -26,10 +26,16 @@ GitHub Releases on `getio0909/memoswish-server` remain the download location for
 
 ### Verifying a downloaded release
 
-Download both archives, the daemon SBOM, and `SHA256SUMS` from the same GitHub Release. Run `gh attestation verify SHA256SUMS --repo getio0909/memoswish-server`, then `sha256sum -c SHA256SUMS`. You can verify either tarball directly with the same `gh attestation verify` command. The release notes give the exact image digest for `gh attestation verify oci://ghcr.io/getio0909/memoswish-server@sha256:… --repo getio0909/memoswish-server` and for pulling the verified index. Its native images carry BuildKit SBOM and provenance attestations. The downloadable CycloneDX document covers the daemon's Cargo dependencies across targets.
+Download all seven assets from the same release. Verify the checksum signature and all five payloads using the workflow identity and tag in the [download instructions](README.md#downloads). Each tarball has its own CycloneDX SBOM.
 
-The Sigstore provenance bundle is attached to the release. To verify a downloaded file against that bundle, add `--bundle memoswishd-<version>.sigstore.json` to the file's verification command.
+For the OCI index, set `tag` to the release tag and `digest` to the full `sha256:…` index digest in its release notes.
+
+```sh
+repo=getio0909/memoswish-server
+gh attestation verify "oci://ghcr.io/$repo@$digest" --bundle-from-oci --repo "$repo" \
+  --cert-identity "https://github.com/getio0909/memoswish-server/.github/workflows/release.yml@refs/tags/$tag" --source-ref "refs/tags/$tag"
+```
 
 ### Maintainer release workflow
 
-Run the **Server release** workflow manually to build both native Linux archives, the CycloneDX SBOM, and both container images without uploading or publishing. Tag the tested public commit with the workspace version in `server/Cargo.toml` (for example `v1.0.0-rc.1` for a release candidate, or `v1.0.0` for a final release) and push the tag explicitly. Each tag builds on Debian 12 with Rust 1.100.0, tests the daemon on `x86_64` and `aarch64`, and checks that both binaries load on Ubuntu 22.04. The container uses the version without the leading `v`. Only a final release updates `latest`.
+Dispatch **Server release** from the default branch with `dry_run=true` and the full public source commit to rehearse. Push matching version tags to the public full and server repositories, with the full tag available before the server build starts. Each server tag builds on Debian 12 with Rust 1.100.0, tests the daemon on `x86_64` and `aarch64`, and checks that both binaries load on Ubuntu 22.04. An RC tag publishes a prerelease. A final tag stages a draft. **Promote server release** publishes the approved draft and tags its verified index.
