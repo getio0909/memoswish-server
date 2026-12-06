@@ -5,7 +5,46 @@ dest=/usr/share/memoswish/materials
 mkdir -p "$dest"/{sources,licenses}
 
 # 从固定镜像借用 TLS 根证书，所有软件包和源码均由快照的 Debian 签名索引认证。
-apt=(apt-get -o Acquire::Retries=3 -o Acquire::https::CaInfo=/tmp/bootstrap-ca.crt)
+apt=(apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=true
+  -o Acquire::https::CaInfo=/tmp/bootstrap-ca.crt -o Acquire::https::Timeout=30 -o Acquire::http::Timeout=30)
+
+retry_fetch() {
+  local label=$1 partials=$2 attempt_timeout=$3 attempt delay=2 attempts=6
+  shift 3
+  for ((attempt = 1; attempt <= attempts; attempt++)); do
+    # 最多六次，每次最多额外等待 5 秒后强制退出，五次重试间隔共 62 秒。
+    if timeout --kill-after=5s "$attempt_timeout" "${apt[@]}" "$@"; then return 0; fi
+    if [[ -d $partials ]]; then find "$partials" -mindepth 1 -delete; fi
+    if ((attempt < attempts)); then
+      printf 'Failed to fetch %s (attempt %d/%d). Retrying in %ds.\n' "$label" "$attempt" "$attempts" "$delay" >&2
+      sleep "$delay"
+      delay=$((delay * 2))
+    fi
+  done
+  printf 'Failed to fetch %s after %d attempts.\n' "$label" "$attempts" >&2
+  return 1
+}
+
+install_packages() {
+  local plan line package version entry='^Inst ([^ ]+) (\[[^]]+\] )?\(([^ ]+) '
+  plan=$("${apt[@]}" --simulate "$@")
+  # 按 APT 的安装计划下载精确版本，依赖解析和安装仍由原命令完成。
+  while IFS= read -r line; do
+    [[ $line == 'Inst '* ]] || continue
+    if [[ ! $line =~ $entry ]]; then
+      printf 'Could not read APT install plan entry: %s\n' "$line" >&2
+      return 1
+    fi
+    package=${BASH_REMATCH[1]} version=${BASH_REMATCH[3]}
+    (
+      cd "$binary_dir/download"
+      retry_fetch "Debian binary package $package=$version" . 80s download "$package=$version"
+      mv -- ./*.deb "$binary_dir/archives/"
+    )
+  done <<< "$plan"
+  "${apt[@]}" -o Dir::Cache::archives="$binary_dir/archives" --no-download "$@"
+}
+
 rm -f /etc/apt/sources.list.d/debian.sources
 snapshot=20261128T000000Z
 options='[check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg]'
@@ -15,9 +54,17 @@ for type in deb deb-src; do
   done
   echo "$type $options https://snapshot.debian.org/archive/debian-security/$snapshot/ bookworm-security main"
 done > /etc/apt/sources.list
-"${apt[@]}" --error-on=any update
-"${apt[@]}" dist-upgrade -y --no-install-recommends
-"${apt[@]}" install -y --no-install-recommends ca-certificates curl espeak-ng
+retry_fetch 'Debian package indexes' /var/lib/apt/lists/partial 80s --error-on=any update
+(
+  binary_dir=$(mktemp -d)
+  trap 'rm -rf -- "$binary_dir"' EXIT
+  # 让 APT 以 _apt 下载，同时保持临时目录和缓存由 root 控制。
+  chmod 0711 "$binary_dir"
+  install -d -m 0755 -o _apt "$binary_dir/download"
+  mkdir "$binary_dir/archives"
+  install_packages dist-upgrade -y --no-install-recommends
+  install_packages install -y --no-install-recommends ca-certificates curl espeak-ng
+)
 cp /etc/apt/sources.list "$dest/repositories.list"
 dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' |
   awk -F '\t' '$1=="installed"{print $2 "\t" $3 "\t" $4 "\t" $5}' | sort > "$dest/packages.tsv"
@@ -27,7 +74,7 @@ while IFS=$'\t' read -r package version _; do
   test -s "$license"
   cp -L "$license" "$dest/licenses/$package.copyright"
   # download 的 URI、SHA256 均取自通过签名检查的 Packages 索引。
-  uri=$(apt-get --print-uris download "$package=$version")
+  uri=$("${apt[@]}" --print-uris download "$package=$version")
   [[ $uri =~ ^\'([^\']+)\'\ [^[:space:]]+\ [0-9]+\ SHA256:([a-f0-9]{64})$ ]]
   printf '%s\t%s\t%s\t%s\n' "$package" "$version" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
 done < "$dest/packages.tsv" > "$dest/binary-sources.tsv"
@@ -38,10 +85,11 @@ while IFS=$'\t' read -r source version; do
   mkdir "$dir"
   (
     cd "$dir"
-    apt-get -o Acquire::Retries=3 --only-source source --download-only "$source=$version"
+    # 让 APT 检测连接停滞，并为仍在传输的大型源码归档留出时间。
+    retry_fetch "Debian source package $source=$version" . 300s --only-source source --download-only "$source=$version"
     dsc=( *.dsc )
     [[ ${#dsc[@]} == 1 && -s ${dsc[0]} ]]
-    awk '/^Checksums-Sha256:/{body=1;next} /^[^ ]/{body=0} body{print $1 "  " $3}' "${dsc[0]}" > dsc.sha256
+    awk '/^Checksums-Sha256:/{body=1;next} /^[^ ]|^$/{body=0} body{print $1 "  " $3}' "${dsc[0]}" > dsc.sha256
     sha256sum -c --strict dsc.sha256
   )
 done < "$dest/source-packages.tsv"

@@ -125,6 +125,8 @@ jobs:
             docker.io/library/ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb /memoswishd --version
           cp .github/scripts/image-materials runtime/
       - name: Build native OCI image with SBOM and provenance
+        # 限制整次镜像构建及所有 APT 重试的总耗时。
+        timeout-minutes: 60
         run: |
           docker buildx create --driver docker-container --use
           docker buildx build --platform "linux/$ARCH" --build-arg "VERSION=$VERSION" \
