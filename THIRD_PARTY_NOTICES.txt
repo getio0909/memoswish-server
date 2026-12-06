@@ -52141,8 +52141,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
 ==============================================================================
-cargo: pin-project-lite 0.2.17
-Source: https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.17.crate
+cargo: pin-project-lite 0.2.19
+Source: https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.19.crate
 Upstream: https://github.com/taiki-e/pin-project-lite
 License expression: Apache-2.0 OR MIT
 --- LICENSE-APACHE ---
