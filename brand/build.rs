@@ -19,26 +19,17 @@ fn main() {
         serde_json::from_slice(&fs::read(source).expect("Brand data is required"))
             .expect("Brand data must be valid JSON");
     for locale in ["en", "zh"] {
-        for field in ["product", "commercial"] {
-            let value = names[locale][field]
-                .as_str()
-                .expect("Brand names must be strings");
-            assert!(
-                !value.trim().is_empty() && !value.contains(['\n', '\r']),
-                "Brand names must be nonempty single lines"
-            );
-            if field == "commercial" {
-                assert!(
-                    value.matches("{name}").count() == 1,
-                    "Commercial name must contain one name placeholder"
-                );
-            }
-            println!(
-                "cargo::rustc-env=BRAND_{}_{}={value}",
-                locale.to_uppercase(),
-                field.to_uppercase()
-            );
-        }
+        let value = names[locale]["product"]
+            .as_str()
+            .expect("Brand names must be strings");
+        assert!(
+            !value.trim().is_empty() && !value.contains(['\n', '\r']),
+            "Brand names must be nonempty single lines"
+        );
+        println!(
+            "cargo::rustc-env=BRAND_{}_PRODUCT={value}",
+            locale.to_uppercase()
+        );
     }
     let admin = manifest.join("src/admin.html");
     if admin.exists() {
