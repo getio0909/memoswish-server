@@ -1,6 +1,40 @@
 //! 补充 SQLx 的规范历史完整性检查，未知版本仍交由 SQLx 拒绝。
 use memoswish_core::{CoreError, CoreResult};
-use sqlx::migrate::Migrator;
+use sqlx::migrate::{Migrate, MigrateError, Migrator};
+use std::{future::Future, pin::Pin};
+
+const RETIRE_TENANT_PLANS: i64 = 43;
+
+/// 在升级提交 0043 之前写入并核验横向部署的共享资源策略。
+pub type PersistResourcePolicy<'a> = Pin<Box<dyn Future<Output = CoreResult<()>> + Send + 'a>>;
+
+pub(crate) fn pending_plan_retirement(applied: &[i64]) -> bool {
+    applied.last().is_some_and(|version| (1..RETIRE_TENANT_PLANS).contains(version))
+}
+
+pub(crate) fn migration_failed(error: sqlx::migrate::MigrateError) -> CoreError {
+    CoreError::internal(format!(
+        "migration failed: {error}; use the canonical main migration history; restore a supported backup for unpublished WIP databases"
+    ))
+}
+
+// 在发布永久标记前校验历史前缀，保留 SQLx 对脏记录与校验和冲突的诊断。
+pub(crate) async fn validate_marker_history(connection: &mut impl Migrate, migrator: &Migrator) -> CoreResult<()> {
+    if let Some(version) = connection.dirty_version().await.map_err(migration_failed)? {
+        return Err(migration_failed(MigrateError::Dirty(version)));
+    }
+    for applied in connection.list_applied_migrations().await.map_err(migration_failed)? {
+        let version = applied.version;
+        let migration = migrator
+            .iter()
+            .find(|migration| migration.version == version)
+            .ok_or_else(|| migration_failed(MigrateError::VersionMissing(version)))?;
+        if applied.checksum != migration.checksum {
+            return Err(migration_failed(MigrateError::VersionMismatch(version)));
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn validate_history(migrator: &Migrator, applied: &[i64]) -> CoreResult<()> {
     if applied.iter().any(|version| !migrator.version_exists(*version)) {

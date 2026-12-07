@@ -226,7 +226,6 @@ mod tests {
                 jwt_secret: "s".repeat(32),
                 jwt_ttl_secs: 3600,
                 registration_open: true,
-                default_plan: "free".into(),
             },
         )
         .unwrap();
@@ -331,7 +330,6 @@ mod prerequisite_tests {
                 jwt_secret: "s".repeat(32),
                 jwt_ttl_secs: 3600,
                 registration_open: true,
-                default_plan: "free".into(),
             },
         )
         .unwrap();

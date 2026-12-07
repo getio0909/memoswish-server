@@ -20,8 +20,6 @@ pub struct AuthConfig {
     pub jwt_ttl_secs: u64,
     /// 是否允许自助注册（仅多租户模式有效）。
     pub registration_open: bool,
-    /// 新注册租户的默认套餐。
-    pub default_plan: String,
 }
 
 /// 新建 API Token 的结果（明文仅此一次可见）。
@@ -240,7 +238,7 @@ impl AuthService {
         let tenant = TenantRecord {
             id: new_id(),
             name: req.tenant_name.clone().unwrap_or_else(|| req.display_name.clone()),
-            plan: self.cfg.default_plan.clone(),
+            plan: "self_hosted".into(),
             created_at: Utc::now(),
         };
         let user = UserRecord {
@@ -749,13 +747,7 @@ mod tests {
         let repo: Arc<dyn Repository> = Arc::new(SqliteRepository::in_memory().await.unwrap());
         AuthService::new(
             repo,
-            AuthConfig {
-                mode,
-                jwt_secret: "x".repeat(32),
-                jwt_ttl_secs: 3600,
-                registration_open: true,
-                default_plan: "free".into(),
-            },
+            AuthConfig { mode, jwt_secret: "x".repeat(32), jwt_ttl_secs: 3600, registration_open: true },
         )
         .unwrap()
     }
@@ -823,7 +815,6 @@ mod credential_boundary_tests {
                 jwt_secret: "x".repeat(32),
                 jwt_ttl_secs: 3600,
                 registration_open: false,
-                default_plan: "free".into(),
             },
         )
         .unwrap();
@@ -874,7 +865,6 @@ mod membership_tests {
                 jwt_secret: "x".repeat(32),
                 jwt_ttl_secs: 3600,
                 registration_open: true,
-                default_plan: "free".into(),
             },
         )
         .unwrap();
@@ -940,7 +930,6 @@ mod membership_tests {
                 jwt_secret: "x".repeat(32),
                 jwt_ttl_secs: 3600,
                 registration_open: true,
-                default_plan: "free".into(),
             },
         )
         .unwrap();
@@ -1020,7 +1009,6 @@ mod import_evidence_tests {
                 jwt_secret: "x".repeat(32),
                 jwt_ttl_secs: 3600,
                 registration_open: false,
-                default_plan: "self_hosted".into(),
             },
         )
         .unwrap();

@@ -43,12 +43,13 @@ async fn fixture_with_database(database_url: Option<String>) -> Fixture {
     fixture_with_oauth(database_url, oauth).await
 }
 async fn fixture_with_oauth(database_url: Option<String>, oauth: OAuthConfig) -> Fixture {
-    fixture_with_community(database_url, oauth, None).await
+    fixture_with_community(database_url, oauth, None, Default::default()).await
 }
 async fn fixture_with_community(
     database_url: Option<String>,
     oauth: OAuthConfig,
     community_base: Option<&str>,
+    resource_policy: memoswish_auth::quota::ResourceLimits,
 ) -> Fixture {
     let dir = std::env::temp_dir().join(format!("memoswish-oauth-{}", memoswish_core::ids::new_id()));
     let config = Config {
@@ -58,6 +59,7 @@ async fn fixture_with_community(
         registration_open: true,
         seed_demo: false,
         oauth,
+        resource_policy,
         community: crate::community::CommunityConfig {
             enabled: community_base.is_some(),
             public_base_url: community_base.map(String::from),

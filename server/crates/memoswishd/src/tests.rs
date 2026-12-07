@@ -25,7 +25,7 @@ async fn app_state(mode: DeploymentMode) -> (AppState, std::path::PathBuf) {
         mode,
         data_dir: dir.clone(),
         registration_open: true,
-        default_plan: "free".into(),
+
         seed_demo: true,
         tts: crate::config::TtsConfig { default_engine: "placeholder".into(), ..Default::default() },
         ..Config::default()
@@ -1668,7 +1668,7 @@ async fn explanation_current_billing_authority_reconciles_old_generation_via_res
     let mut st = AppState::build(Config {
         mode: DeploymentMode::SingleUser,
         data_dir: dir.clone(),
-        default_plan: "self_hosted".into(),
+
         seed_demo: true,
         tts: crate::config::TtsConfig { default_engine: "placeholder".into(), ..Default::default() },
         privacy: memoswish_protocol::PrivacyPolicy {

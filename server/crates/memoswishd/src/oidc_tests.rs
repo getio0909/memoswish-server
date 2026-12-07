@@ -696,7 +696,7 @@ async fn oidc_jwks_timeout_expiry_and_private_network_policy() {
     p.discovery_url = "https://localhost/discovery".into();
     p.allowed_hosts = vec!["localhost".into()];
     p.allow_private_network = false;
-    let svc = OidcService::new(cfg, f.st.repo.clone(), f.st.services.auth.clone(), "free".into()).unwrap();
+    let svc = OidcService::new(cfg, f.st.repo.clone(), f.st.services.auth.clone()).unwrap();
     assert!(svc.validate_id_token("test", &token, "n", "browser-client").await.is_err());
     assert_eq!(f.m.fetches.load(Ordering::SeqCst), 2);
     f.cleanup().await;
@@ -900,11 +900,10 @@ async fn oidc_concurrent_provisioning_is_unique_and_closed_registration_keeps_li
             jwt_secret: "s".repeat(32),
             jwt_ttl_secs: 3600,
             registration_open: false,
-            default_plan: "free".into(),
         },
     )
     .unwrap();
-    let closed = OidcService::new(f.st.config.oidc.clone(), f.st.repo.clone(), auth, "free".into()).unwrap();
+    let closed = OidcService::new(f.st.config.oidc.clone(), f.st.repo.clone(), auth).unwrap();
     for (sub, success) in [("same-subject", true), ("new-subject", false)] {
         let a = closed.start("test", &request, None).await.unwrap();
         let mut c = claims(&f.m.issuer, a.nonce.as_ref().unwrap(), sub);
@@ -1642,10 +1641,10 @@ fn feature_matrix_postgres_http_authorization_and_restart() {
 
 #[cfg(feature = "mcp-oauth")]
 #[tokio::test]
-async fn both_auth_capabilities_work_for_free_tenant_without_selecting_paid_policy() {
+async fn both_auth_capabilities_preserve_default_resource_policy() {
     let mut f = fixture("generic").await;
     let mut cfg = f.st.config.as_ref().clone();
-    cfg.default_plan = "free".into();
+
     cfg.oauth = memoswish_auth::oauth_config::OAuthConfig {
         enabled: true,
         issuer: "https://learn.example".into(),
@@ -1661,22 +1660,16 @@ async fn both_auth_capabilities_work_for_free_tenant_without_selecting_paid_poli
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     let b = begin(&f, None).await;
-    let auth = finish_browser(&f, &b, "free-tenant", json!({}), None).await;
+    let auth = finish_browser(&f, &b, "oidc-tenant", json!({}), None).await;
     let p = f.st.services.auth.authenticate(auth["access_token"].as_str()).await.unwrap();
     let before = f.st.services.quota.snapshot(&p).await.unwrap();
-    assert_eq!(before.plan, "free");
+    assert_eq!(before.plan, "self_hosted");
     let result = f.st.services.quota.consume(&p, memoswish_auth::Metric::McpCalls, 1_001).await;
     let after = f.st.services.quota.snapshot(&p).await.unwrap();
     let calls = after.metrics.iter().find(|m| m.metric == "mcp_calls").unwrap();
-    if cfg!(feature = "commercial-quota") {
-        assert!(matches!(result, Err(memoswish_core::CoreError::QuotaExceeded(_))));
-        assert_eq!(calls.limit, Some(1_000));
-        assert_eq!(calls.used, 0);
-    } else {
-        result.unwrap();
-        assert_eq!(calls.limit, None);
-        assert_eq!(calls.used, 1_001);
-    }
+    result.unwrap();
+    assert_eq!(calls.limit, None);
+    assert_eq!(calls.used, 1_001);
     f.cleanup().await;
 }
 
@@ -1696,13 +1689,9 @@ async fn oidc_opaque_completion_and_resumable_key_rotation() {
         .encryption_keys
         .insert("next".into(), VerificationKey { secret: URL_SAFE_NO_PAD.encode([9; 32]), verify_until: None });
     config.oidc.encryption_key_id = "next".into();
-    let service = memoswish_auth::oidc::OidcService::new(
-        config.oidc.clone(),
-        f.st.repo.clone(),
-        f.st.services.auth.clone(),
-        "free".into(),
-    )
-    .unwrap();
+    let service =
+        memoswish_auth::oidc::OidcService::new(config.oidc.clone(), f.st.repo.clone(), f.st.services.auth.clone())
+            .unwrap();
     assert!(service.reencrypt().await.unwrap() > 0);
     assert_eq!(service.reencrypt().await.unwrap(), 0);
     // 新服务实例只保留新 key，证明旧 attempt 已被实际迁移。

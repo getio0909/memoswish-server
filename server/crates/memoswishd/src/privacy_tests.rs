@@ -40,7 +40,6 @@ async fn privacy_routes_and_delegated_enforcement() {
             jwt_secret: "privacy-fixture-signing-key-32-bytes".into(),
             jwt_ttl_secs: 3600,
             registration_open: true,
-            default_plan: "free".into(),
         },
     )
     .unwrap();
@@ -465,7 +464,6 @@ async fn registration_disclosure_follows_the_register_route() {
                 jwt_secret: "synthetic-registration-signing-key".into(),
                 jwt_ttl_secs: st.config.jwt_ttl_secs,
                 registration_open: configured,
-                default_plan: st.config.default_plan.clone(),
             },
         )
         .unwrap()
@@ -567,7 +565,6 @@ async fn hosted_legacy_export_filters_members_and_full_export_preserves_standalo
             jwt_secret: "privacy-fixture-signing-key-32-bytes".into(),
             jwt_ttl_secs: 3600,
             registration_open: true,
-            default_plan: "free".into(),
         },
     )
     .unwrap();

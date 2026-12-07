@@ -66,8 +66,11 @@ async fn suite(
         membership_generation: Some(generation),
         ..author.clone()
     };
-    assert!(matches!(repo.propose(source, &editor, &request, base).await, Err(CoreError::Forbidden(_))));
-    let p = repo.propose(source, &author, &request, base).await.unwrap();
+    assert!(matches!(
+        repo.propose(source, &editor, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await,
+        Err(CoreError::Forbidden(_))
+    ));
+    let p = repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap();
     assert!(p.omitted_items.iter().any(|s| s == "image"));
     let data = serde_json::to_string(&p.snapshot).unwrap();
     for private in ["secret", "private", "/assets/", "tenants/", &author.user_id, &author.tenant_id] {
@@ -85,7 +88,7 @@ async fn suite(
         snapshot_digest: p.receipt.snapshot_digest.clone(),
         license: CommunityLicense::CcBySa40,
     };
-    let legacy = repo.propose(source, &author, &request, base).await.unwrap();
+    let legacy = repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap();
     let mut legacy_approval = approval(&legacy);
     let mut unsafe_snapshot = legacy.snapshot;
     unsafe_snapshot.cards[0].back = vec![PublicBlock::Quote { text: format!("From {}", editor.user_id), source: None }];
@@ -104,7 +107,8 @@ async fn suite(
         "https://example.com/path#access_token=example",
         "https://example.com/study/v1/auth/reset/request",
     ] {
-        let legacy = repo.propose(source, &author, &request, base).await.unwrap();
+        let legacy =
+            repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap();
         let mut command = approval(&legacy);
         let mut snapshot = legacy.snapshot;
         snapshot.attribution.sources.push(format!("Source ({reference})"));
@@ -118,7 +122,8 @@ async fn suite(
     let invalid = CommunityApproval { snapshot_digest: "a".repeat(64).try_into().unwrap(), ..q.clone() };
     assert!(repo.approve(source, &author, &invalid, base).await.is_err());
     assert!(repo.approve(&learner.tenant_id, &learner, &q, base).await.is_err());
-    let disposable = repo.propose(source, &author, &request, base).await.unwrap();
+    let disposable =
+        repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap();
     repo.reject(source, &author, &disposable.receipt.proposal_id).await.unwrap();
     assert!(repo.approve(source, &author, &approval(&disposable), base).await.is_err());
     let mut delegated = author.clone();
@@ -190,8 +195,10 @@ async fn suite(
     let copy = replacement;
     request.target = PublicationTarget::Update { public_deck_id: id.clone(), expected_version: 1 };
     request.pseudonym = "New name".into();
-    let q1 = approval(&repo.propose(source, &author, &request, base).await.unwrap());
-    let q2 = approval(&repo.propose(source, &author, &request, base).await.unwrap());
+    let q1 =
+        approval(&repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap());
+    let q2 =
+        approval(&repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap());
     let second = repo.approve(source, &author, &q1, base).await.unwrap();
     assert_eq!((second.public_version, second.added_by_count), (2, 1));
     let operator =
@@ -237,7 +244,8 @@ async fn suite(
     assert!(repo.fork(&learner.tenant_id, &learner, &cmd, Some(1), None).await.is_err());
     assert!(repo.subscriptions(&reader, &list).await.unwrap().items.is_empty());
     request.target = PublicationTarget::Publish {};
-    let q = approval(&repo.propose(source, &author, &request, base).await.unwrap());
+    let q =
+        approval(&repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap());
     let other = repo.approve(source, &author, &q, base).await.unwrap();
     for deck_id in [id, &other.public_deck_id] {
         repo.hide(&reader, &CommunityHide { public_deck_id: deck_id.clone(), hidden: true }).await.unwrap();
@@ -258,14 +266,15 @@ async fn suite(
             .is_some()
     );
     repo.hide(&reader, &CommunityHide { public_deck_id: other.public_deck_id.clone(), hidden: false }).await.unwrap();
-    let pending = approval(&repo.propose(source, &author, &request, base).await.unwrap());
+    let pending =
+        approval(&repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap());
     for action in [
         ModerationAction::BanPublication { user_id: author.user_id.clone() },
         ModerationAction::BanAccount { user_id: author.user_id.clone() },
     ] {
         repo.moderate(&operator, &action, "review author").await.unwrap();
         assert!(repo.detail(CatalogViewer::Anonymous, &other.public_deck_id, None).await.unwrap().is_none());
-        assert!(repo.propose(source, &author, &request, base).await.is_err());
+        assert!(repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.is_err());
         assert!(repo.approve(source, &author, &pending, base).await.is_err());
         assert!(
             repo.fork(
@@ -282,7 +291,8 @@ async fn suite(
     repo.moderate(&operator, &ModerationAction::LiftBan { user_id: author.user_id.clone() }, "appeal").await.unwrap();
     assert!(repo.approve(source, &author, &pending, base).await.is_err());
     assert!(repo.detail(CatalogViewer::Anonymous, &other.public_deck_id, None).await.unwrap().is_some());
-    let old = approval(&repo.propose(source, &author, &request, base).await.unwrap());
+    let old =
+        approval(&repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap());
     let renamed = DeckEdit {
         expected_revision: request.source_deck_revision,
         title: "Revised source".into(),
@@ -300,9 +310,15 @@ async fn suite(
     let mut reissue = request.clone();
     reissue.source_deck_id = copy.deck_id.clone();
     reissue.cards = vec![CommunitySourceCard { card_id: copied[0].id.clone(), revision: 1 }];
-    let remixed = repo.propose(&learner.tenant_id, &learner, &reissue, base).await.unwrap();
+    let remixed = repo
+        .propose(&learner.tenant_id, &learner, &reissue, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES)
+        .await
+        .unwrap();
     assert!(remixed.snapshot.attribution.credits.contains(&remembered.public_author_id));
-    let incomplete = repo.propose(&learner.tenant_id, &learner, &reissue, base).await.unwrap();
+    let incomplete = repo
+        .propose(&learner.tenant_id, &learner, &reissue, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES)
+        .await
+        .unwrap();
     let mut incomplete_approval = approval(&incomplete);
     let mut incomplete_snapshot = incomplete.snapshot;
     incomplete_snapshot.attribution.modification_note.clear();

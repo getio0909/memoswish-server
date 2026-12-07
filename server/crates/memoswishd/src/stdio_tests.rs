@@ -351,7 +351,6 @@ async fn eof_retains_import(pause_publication: bool) {
                 jwt_secret: "s".repeat(32),
                 jwt_ttl_secs: 3600,
                 registration_open: false,
-                default_plan: "self_hosted".into(),
             },
         )
         .unwrap()

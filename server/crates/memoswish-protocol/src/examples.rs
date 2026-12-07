@@ -299,11 +299,11 @@ pub fn sample_server_info() -> ServerInfo {
     }
 }
 
-/// 商业服务端的第三方登录能力示例。
+/// 启用第三方登录的服务端示例。
 pub fn sample_server_info_oidc() -> ServerInfo {
     ServerInfo {
         mode: DeploymentMode::MultiTenant,
-        features: vec!["commercial-saas".into()],
+        features: vec!["oidc".into(), "postgres".into()],
         registration_open: true,
         oidc_providers: vec![
             OidcProviderInfo { id: "google".into(), name: "Google".into(), native: true },

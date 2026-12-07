@@ -11,7 +11,7 @@ async fn tool(f: &Fixture, token: &str, name: &str, args: &Value) -> Value {
     serde_json::from_str::<Value>(&body).unwrap()["result"].clone()
 }
 
-async fn publication_case(database: Option<String>) {
+async fn publication_case(database: Option<String>, limit: u32) {
     let base = "https://example.com/study";
     let oauth = OAuthConfig {
         enabled: true,
@@ -20,7 +20,9 @@ async fn publication_case(database: Option<String>) {
         mcp_resource: format!("{base}/mcp"),
         ..Default::default()
     };
-    let f = fixture_with_community(database, oauth, Some(base)).await;
+    let resource_policy =
+        memoswish_auth::quota::ResourceLimits { agent_proposals_per_15_minutes: limit, ..Default::default() };
+    let f = fixture_with_community(database, oauth, Some(base), resource_policy).await;
     let jwt = f.st.services.auth.authenticate(Some(&f.jwt)).await.unwrap();
     let api = f.st.services.auth.create_api_token(&jwt, "Wildcard", vec!["*".into()], None).await.unwrap();
     for credential in [&f.jwt, &api.plaintext] {
@@ -192,13 +194,13 @@ async fn publication_case(database: Option<String>) {
     let state = tool(&f, &token, STATUS, &json!({"proposal_id":expired_id})).await;
     assert_eq!(state["structuredContent"]["status"], "expired");
     assert_eq!(approve(&session, command(&expired)).await.0, StatusCode::CONFLICT);
-    for _ in 4..9 {
+    for _ in 4..limit - 1 {
         let r = propose(&token, &args).await;
         f.st.repo.reject(&f.tenant, &human, r["proposal_id"].as_str().unwrap()).await.unwrap();
         let lookup = tool(&f, &token, STATUS, &json!({"proposal_id":r["proposal_id"]})).await;
         assert_eq!(lookup["structuredContent"]["status"], "rejected");
     }
-    // 第十份提案属于另一个工作区。删除该工作区应擦除正文，但保留账户用量。
+    // 窗口内最后一份提案属于另一个工作区。删除该工作区应擦除正文，但保留账户用量。
     let mut other = f.st.repo.get_tenant(&f.tenant).await.unwrap().unwrap();
     other.id = memoswish_core::ids::new_id();
     f.st.repo.upsert_tenant(&other).await.unwrap();
@@ -221,7 +223,7 @@ async fn publication_case(database: Option<String>) {
     let limited = tool(&f, &token, PROPOSE, &args).await;
     assert_eq!(limited["isError"], true);
     assert!(limited["content"][0]["text"].as_str().unwrap().contains("quota_exceeded"));
-    // 模拟一个名额到期，验证余下九个名额继续占用窗口。
+    // 模拟一个名额到期，验证其余名额继续占用窗口。
     macro_rules! expire_usage {
         ($pool:expr) => {{
             let pool = $pool;
@@ -248,7 +250,7 @@ async fn publication_case(database: Option<String>) {
 #[tokio::test]
 async fn sqlite_agent_community_publication() {
     let id = memoswish_core::ids::new_id();
-    publication_case(Some(format!("sqlite:file:community-{id}?mode=memory&cache=shared"))).await;
+    publication_case(Some(format!("sqlite:file:community-{id}?mode=memory&cache=shared")), 10).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -257,7 +259,7 @@ async fn sqlite_agent_community_publication() {
 fn postgres_agent_community_publication() {
     memoswish_storage::pg_test_support::run_pg_test(|owner| async move {
         let (database, url) = crate::feature_tests::postgres_database(&owner).await;
-        publication_case(Some(url)).await;
+        publication_case(Some(url), 6).await;
         database.cleanup().await;
     });
 }

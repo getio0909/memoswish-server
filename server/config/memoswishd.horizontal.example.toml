@@ -10,8 +10,8 @@ database_url = "postgres://user@db.example.invalid/memoswish"
 db_max_connections = 10
 # 通过 MEMOSWISH_JWT_SECRET 注入各副本共享的随机密钥（至少 32 字节）。
 seed_demo = false
-default_plan = "self_hosted"
 registration_open = false
+# 升级现有安装时，保留其原有 default_plan 值以核对安装身份。
 
 [tts]
 default_engine = "unconfigured"

@@ -123,6 +123,23 @@ macro_rules! imports_impl {
                     Ok(charged)
                 }
 
+                // 已结算用量、在途预留、新增用量在同一写事务内校验。
+                pub(crate) async fn usage_fits_tx(
+                    tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, metric: &str, period: &str,
+                    amount: i64, limit: Option<i64>,
+                ) -> CoreResult<bool> {
+                    let used: i64 = sqlx::query_scalar(
+                        "SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM usage_counters
+                         WHERE tenant_id=$1 AND metric=$2 AND period=$3"
+                    ).bind(tenant).bind(metric).bind(period).fetch_one(&mut **tx).await.map_err(db_error)?;
+                    let held: i64 = sqlx::query_scalar(
+                        "SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM quota_operations
+                         WHERE tenant_id=$1 AND metric=$2 AND period=$3 AND state='reserved'"
+                    ).bind(tenant).bind(metric).bind(period).fetch_one(&mut **tx).await.map_err(db_error)?;
+                    Ok(used.checked_add(held).and_then(|value| value.checked_add(amount))
+                        .is_some_and(|total| limit.is_none_or(|limit| total <= limit)))
+                }
+
                 // 调用方持有注册锁，未结算的导入预留与普通写入共享同一额度。
                 pub(crate) async fn try_usage_tx(
                     tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, metric: &str, period: &str,
@@ -131,18 +148,8 @@ macro_rules! imports_impl {
                     if amount < 0 || limit.is_some_and(|l| l < 0) {
                         return Err(CoreError::invalid("usage amount and limit must be nonnegative"));
                     }
-                    if let Some(limit) = limit {
-                        let used: i64 = sqlx::query_scalar(
-                            "SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM usage_counters
-                             WHERE tenant_id=$1 AND metric=$2 AND period=$3"
-                        ).bind(tenant).bind(metric).bind(period).fetch_one(&mut **tx).await.map_err(db_error)?;
-                        let held: i64 = sqlx::query_scalar(
-                            "SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM quota_operations
-                             WHERE tenant_id=$1 AND metric=$2 AND period=$3 AND state='reserved'"
-                        ).bind(tenant).bind(metric).bind(period).fetch_one(&mut **tx).await.map_err(db_error)?;
-                        if used > limit || held > limit - used || amount > limit - used - held {
-                            return Ok(None);
-                        }
+                    if limit.is_some() && !Self::usage_fits_tx(tx, tenant, metric, period, amount, limit).await? {
+                        return Ok(None);
                     }
                     sqlx::query_scalar(
                         "INSERT INTO usage_counters(tenant_id,metric,period,amount) VALUES($1,$2,$3,$4)
@@ -251,10 +258,10 @@ macro_rules! imports_impl {
                     if outstanding>=staging_limit {return Err(CoreError::QuotaExceeded("outstanding import staging limit reached; retry later".into()));}
                     let now=Self::asset_now(&mut tx).await?;
                     let period=chrono::DateTime::from_timestamp_millis(now).ok_or_else(||CoreError::internal("invalid database clock"))?.format("%Y-%m").to_string();
-                    let used:i64=sqlx::query_scalar("SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM usage_counters WHERE tenant_id=$1 AND metric='card_writes' AND period=$2").bind(&p.tenant_id).bind(&period).fetch_one(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
-                    let held:i64=sqlx::query_scalar("SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM quota_operations WHERE tenant_id=$1 AND metric='card_writes' AND period=$2 AND state='reserved'").bind(&p.tenant_id).bind(&period).fetch_one(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
                     let amount=work.cards.len() as i64;
-                    if limit.is_some_and(|l| used>l || held>l-used || amount>l-used-held) {return Err(CoreError::QuotaExceeded("card_writes monthly limit reached".into()));}
+                    if !Self::usage_fits_tx(&mut tx, &p.tenant_id, "card_writes", &period, amount, limit).await? {
+                        return Err(CoreError::QuotaExceeded("card_writes monthly limit reached".into()));
+                    }
                     sqlx::query("INSERT INTO background_jobs(tenant_id,id,kind,idempotency_key,payload,user_id,requester_generation,max_attempts,available_at_ms) VALUES($1,$2,'content_import',$3,$4,$5,$6,5,$7)").bind(&p.tenant_id).bind(&id).bind(key).bind(Json(serde_json::json!({}))).bind(&p.user_id).bind(p.membership_generation).bind(now).execute(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
                     sqlx::query("INSERT INTO content_imports(tenant_id,id,fingerprint,authority_id,authority,work,user_id) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(&p.tenant_id).bind(&id).bind(fingerprint).bind(authority_id).bind(authority).bind(serialized).bind(&p.user_id).execute(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
                     sqlx::query("INSERT INTO quota_operations(tenant_id,operation_id,metric,period,amount,state) VALUES($1,$2,'card_writes',$3,$4,'reserved')").bind(&p.tenant_id).bind(&id).bind(&period).bind(amount).execute(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;

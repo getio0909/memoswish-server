@@ -267,7 +267,13 @@ async fn propose(
     let q = s
         .services
         .community()
-        .propose(&p.tenant_id, &p, &body(q)?, s.config.community.public_base_url.as_deref())
+        .propose(
+            &p.tenant_id,
+            &p,
+            &body(q)?,
+            s.config.community.public_base_url.as_deref(),
+            s.services.quota.agent_proposals_per_15_minutes(),
+        )
         .await?;
     Ok((StatusCode::CREATED, Json(s.config.community.confirmation(q))))
 }

@@ -558,7 +558,9 @@ pub(crate) async fn call_configured(
                     repo.publication_status(&p.tenant_id, p, &parse::<ProposalRef>(args)?.proposal_id).await?,
                 );
             }
-            let preview = repo.propose(&p.tenant_id, p, &parse(args)?, Some(base)).await?;
+            let preview = repo
+                .propose(&p.tenant_id, p, &parse(args)?, Some(base), s.quota.agent_proposals_per_15_minutes())
+                .await?;
             let mut receipt = preview.receipt;
             receipt.confirmation_url = format!("{}/{}", base.trim_end_matches('/'), receipt.confirmation_url);
             let mut result = to_value(receipt)?;

@@ -11,7 +11,7 @@
       ]
     },
     "features": {
-      "description": "编译期启用的特性，例如 `self-hosted`、`commercial-saas`。",
+      "description": "编译期启用的特性，例如 `self-hosted`、`oidc`。",
       "type": "array",
       "items": {
         "type": "string"

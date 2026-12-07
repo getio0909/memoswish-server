@@ -41,7 +41,6 @@ async fn cli_suite(dir: &Path, url: &str, repo: Arc<dyn Repository>) -> (String,
             jwt_secret: secret.clone(),
             jwt_ttl_secs: 3600,
             registration_open: true,
-            default_plan: "free".into(),
         },
     )
     .unwrap();

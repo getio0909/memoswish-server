@@ -23,6 +23,10 @@ mod explanation_tests;
 #[serde(default)]
 pub struct Config {
     pub community: crate::community::CommunityConfig,
+    pub resource_policy: memoswish_auth::quota::ResourceLimits,
+    /// 仅显式迁移命令可以覆盖共享资源策略。
+    #[serde(skip)]
+    pub update_shared_resource_policy: bool,
     /// 每租户可同时保留的未完成导入数量。
     pub import_staging_limit: i64,
     /// 每个租户本地对象的逻辑字节上限，零表示不限。
@@ -60,7 +64,7 @@ pub struct Config {
     pub sessions: memoswish_auth::sessions::SessionConfig,
     /// 多租户模式下是否开放注册。
     pub registration_open: bool,
-    /// 新租户默认套餐（`free` / `pro` / `team` / `self_hosted`）。
+    /// 旧安装的标识兼容键。资源上限由 resource_policy 设置。
     pub default_plan: String,
     /// 首次启动时写入演示卡组。
     pub seed_demo: bool,
@@ -93,7 +97,7 @@ pub struct ObjectStoreConfig {
     pub put_admission_timeout_ms: u64,
     /// 关闭时等待后台写入及补偿的最长秒数。
     pub put_shutdown_timeout_secs: u64,
-    /// 参考条件：feature s3（commercial-saas 已包含），object_store.backend = s3。
+    /// 参考条件：feature s3，object_store.backend = s3。
     pub s3: memoswish_storage::S3Config,
 }
 impl Default for ObjectStoreConfig {
@@ -142,6 +146,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             community: Default::default(),
+            resource_policy: Default::default(),
+            update_shared_resource_policy: false,
             import_staging_limit: 2,
             tenant_asset_quota_bytes: 0,
             tenant_import_quota_bytes: 0,

@@ -107,6 +107,11 @@ const ALIASES: &[(&str, &str, &str)] = &[
     ("MEMOSWISH_SMTP_FROM", "smtp.from", "str"),
     ("MEMOSWISH_PROFILE", "profile", "str"),
     ("MEMOSWISH_ROLE", "role", "str"),
+    ("MEMOSWISH_MONTHLY_TTS_CHARS", "resource_policy.monthly_tts_chars", "i64"),
+    ("MEMOSWISH_MONTHLY_MCP_CALLS", "resource_policy.monthly_mcp_calls", "i64"),
+    ("MEMOSWISH_MONTHLY_CARD_WRITES", "resource_policy.monthly_card_writes", "i64"),
+    ("MEMOSWISH_ACKNOWLEDGE_UNLIMITED", "resource_policy.acknowledge_unlimited", "bool"),
+    ("MEMOSWISH_AGENT_PROPOSALS_PER_15_MINUTES", "resource_policy.agent_proposals_per_15_minutes", "u64"),
     ("MEMOSWISH_IMPORT_STAGING_LIMIT", "import_staging_limit", "i64"),
     ("MEMOSWISH_TENANT_ASSET_QUOTA_BYTES", "tenant_asset_quota_bytes", "u64"),
     ("MEMOSWISH_TENANT_IMPORT_QUOTA_BYTES", "tenant_import_quota_bytes", "i64"),
@@ -192,6 +197,36 @@ mod tests {
             "[admission]\npassword_source_refill_secs=0",
         ] {
             assert!(Config::parse(input).unwrap().validate().is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn resource_policy_rejects_unknown_keys_and_validates_typed_overrides() {
+        let cfg =
+            Config::parse_with_env("[resource_policy]\nmonthly_tts_chars=50\nmonthly_mcp_calls=12", &|key| match key {
+                "MEMOSWISH_MONTHLY_CARD_WRITES" => Some("0".into()),
+                "MEMOSWISH_MONTHLY_MCP_CALLS" => Some(i64::MAX.to_string()),
+                "MEMOSWISH_AGENT_PROPOSALS_PER_15_MINUTES" => Some("4".into()),
+                _ => None,
+            })
+            .unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.resource_policy.monthly_tts_chars, Some(50));
+        assert_eq!(cfg.resource_policy.monthly_mcp_calls, Some(i64::MAX));
+        assert_eq!(cfg.resource_policy.monthly_card_writes, Some(0));
+        assert_eq!(cfg.resource_policy.agent_proposals_per_15_minutes, 4);
+        assert!(Config::parse("[resource_policy]\nmonthly_card_write=2").is_err());
+        for input in [
+            "monthly_tts_chars=-1",
+            "monthly_mcp_calls=-1",
+            "monthly_mcp_calls=10\nacknowledge_unlimited=true",
+            "monthly_card_writes=-1",
+            "agent_proposals_per_15_minutes=11",
+        ] {
+            assert!(Config::parse(&format!("[resource_policy]\n{input}")).unwrap().validate().is_err());
+        }
+        for value in ["", "unset", "9223372036854775808"] {
+            assert!(merge(&cfg, &|key| (key == "MEMOSWISH_MONTHLY_MCP_CALLS").then(|| value.into())).is_err());
         }
     }
 

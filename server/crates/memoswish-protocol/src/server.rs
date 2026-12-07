@@ -30,7 +30,7 @@ pub struct ServerInfo {
     pub version: String,
     pub protocol_version: String,
     pub mode: DeploymentMode,
-    /// 编译期启用的特性，例如 `self-hosted`、`commercial-saas`。
+    /// 编译期启用的特性，例如 `self-hosted`、`oidc`。
     pub features: Vec<String>,
     /// 是否允许自助注册。
     pub registration_open: bool,

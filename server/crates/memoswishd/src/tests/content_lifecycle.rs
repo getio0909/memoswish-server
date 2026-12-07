@@ -62,7 +62,11 @@ async fn p31_fresh_account_authors_publishes_reports_and_restarts() {
     let dir = std::env::temp_dir().join(format!("memoswish-p31-{}", memoswish_core::ids::new_id()));
     let cfg = Config {
         mode: DeploymentMode::MultiTenant,
-        default_plan: "free".into(),
+        resource_policy: memoswish_auth::quota::ResourceLimits {
+            monthly_card_writes: Some(2000),
+            ..Default::default()
+        },
+
         data_dir: dir.clone(),
         registration_open: true,
         seed_demo: false,
@@ -126,15 +130,12 @@ async fn p31_fresh_account_authors_publishes_reports_and_restarts() {
     assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["back"]["title"], "Corrected answer");
     let replay = command(&app, install_path, json!({"idempotency_key":"starter-first"}), token).await;
     assert_eq!(first, replay);
-    #[cfg(feature = "commercial-quota")]
     {
         let p = restarted.services.auth.authenticate(Some(token)).await.unwrap();
         assert_eq!(restarted.services.quota.card_write_limit(&p.tenant_id).await.unwrap(), Some(2000));
-        restarted
-            .repo
-            .add_usage(&p.tenant_id, "card_writes", &memoswish_auth::quota::current_period(), 2000)
-            .await
-            .unwrap();
+        let period = memoswish_auth::quota::current_period();
+        let used = restarted.repo.get_usage(&p.tenant_id, "card_writes", &period).await.unwrap();
+        restarted.repo.add_usage(&p.tenant_id, "card_writes", &period, 2000 - used).await.unwrap();
         assert!(matches!(
             restarted
                 .services

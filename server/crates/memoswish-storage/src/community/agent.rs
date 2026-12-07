@@ -32,7 +32,7 @@ impl Repo {
         Ok(PublicAuthor { public_author_id: id, pseudonym: name.into() })
     }
 
-    pub(super) async fn check_proposal_budget(tx: &mut Tx<'_>, user: &str) -> CoreResult<()> {
+    pub(super) async fn check_proposal_budget(tx: &mut Tx<'_>, user: &str, limit: u32) -> CoreResult<()> {
         // 同一生命周期锁串行化不同工作区的提案；批准或拒绝均不提前归还十五分钟窗口内的名额。
         let now = Self::asset_now(tx).await?;
         let count: i64 = sqlx::query_scalar(
@@ -43,7 +43,7 @@ impl Repo {
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
-        if count >= 10 {
+        if count >= i64::from(limit) {
             return Err(CoreError::QuotaExceeded("community proposal rate limit reached".into()));
         }
         Ok(())

@@ -1,7 +1,8 @@
 {
   "content_lifecycle": true,
   "features": [
-    "commercial-saas"
+    "oidc",
+    "postgres"
   ],
   "mode": "multi_tenant",
   "name": "memoswishd",

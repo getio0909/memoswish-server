@@ -80,7 +80,10 @@ enum Command {
     /// 启动 HTTP 服务（默认）。
     Serve,
     /// 使用直连管理凭据迁移并初始化共享安装，然后退出。
-    Migrate,
+    Migrate {
+        #[arg(long, help = "Replace the shared resource policy after stopping all replicas")]
+        update_resource_policy: bool,
+    },
     /// 通过 stdin/stdout 提供 MCP 服务。
     McpStdio {
         /// 以该 API Token 的身份运行；缺省为本地所有者（仅限本机使用）。
@@ -272,7 +275,10 @@ async fn run(cfg: Config, command: Command) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Serve => serve(cfg).await,
-        Command::Migrate => memoswishd::migrate_until(cfg, shutdown_signal()).await,
+        Command::Migrate { update_resource_policy } => {
+            let cfg = Config { update_shared_resource_policy: update_resource_policy, ..cfg };
+            memoswishd::migrate_until(cfg, shutdown_signal()).await
+        }
         Command::McpStdio { token } => mcp_stdio(cfg, token).await,
         Command::Token { action: TokenAction::Create { name, scopes, ttl_days, email } } => {
             let st = Daemon::start(Config { seed_demo: false, ..cfg }).await?;

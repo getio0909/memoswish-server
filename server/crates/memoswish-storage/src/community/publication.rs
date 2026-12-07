@@ -574,13 +574,14 @@ impl CommunityPublicationRepo for Repo {
         p: &Principal,
         q: &CommunityProposalRequest,
         base: Option<&str>,
+        agent_proposal_limit: u32,
     ) -> CoreResult<CommunityProposalPreview> {
         let delegated = p.via == "mcp_oauth";
         let access = if delegated { Access::AgentProposal } else { Access::Publication };
         let mut tx = self.community_workspace(tenant, p, access).await?;
         let binding = if delegated {
             let binding = Self::proposal_binding(&mut tx, tenant, p).await?;
-            Self::check_proposal_budget(&mut tx, &p.user_id).await?;
+            Self::check_proposal_budget(&mut tx, &p.user_id, agent_proposal_limit).await?;
             Some(binding)
         } else {
             None

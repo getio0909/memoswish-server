@@ -45,6 +45,7 @@ mod lifecycle_conformance;
 pub mod local_disk;
 mod membership;
 mod migrations;
+pub use migrations::PersistResourcePolicy;
 pub mod ownership;
 mod recovery;
 #[cfg(feature = "redis")]
@@ -252,11 +253,22 @@ pub async fn connect_observed(
     migrate: bool,
     observer: Arc<dyn memoswish_core::observability::Observer>,
 ) -> CoreResult<Arc<dyn Repository>> {
+    connect_observed_with_policy(url, max, migrate, None, observer).await
+}
+
+/// 迁移 0043 提交前，可先写入并核验共享资源策略。
+pub async fn connect_observed_with_policy(
+    url: &str,
+    max: u32,
+    migrate: bool,
+    persist_policy: Option<crate::PersistResourcePolicy<'_>>,
+    observer: Arc<dyn memoswish_core::observability::Observer>,
+) -> CoreResult<Arc<dyn Repository>> {
     match DatabaseKind::from_url(url)? {
         #[cfg(feature = "sqlite")]
         DatabaseKind::Sqlite => {
             let repo = if migrate {
-                sqlite::SqliteRepository::connect_with_max_connections(url, max).await?
+                sqlite::SqliteRepository::connect_for_upgrade(url, max, persist_policy).await?
             } else {
                 sqlite::SqliteRepository::open_runtime_with_max_connections(url, max).await?
             };
@@ -265,7 +277,7 @@ pub async fn connect_observed(
         #[cfg(feature = "postgres")]
         DatabaseKind::Postgres => {
             let repo = if migrate {
-                postgres::PostgresRepository::connect(url, max).await?
+                postgres::PostgresRepository::connect_for_upgrade(url, max, persist_policy).await?
             } else {
                 postgres::PostgresRepository::open_runtime(url, max).await?
             };
@@ -273,7 +285,7 @@ pub async fn connect_observed(
         }
         #[allow(unreachable_patterns)]
         _ => {
-            let _ = (max, migrate, observer);
+            let _ = (max, migrate, persist_policy, observer);
             Err(CoreError::Unsupported("database backend is unavailable".into()))
         }
     }

@@ -115,6 +115,9 @@ pub struct CommunityPublicationStatus {
     pub publication: Option<CommunityFork>,
 }
 
+/// 每账户滚动十五分钟内的默认 MCP 提案上限。
+pub const DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES: u32 = 10;
+
 #[async_trait]
 pub trait CommunityPublicationRepo: Send + Sync {
     /// 只读取该工作区卡组保存的署名，供普通内容包导出。
@@ -125,6 +128,7 @@ pub trait CommunityPublicationRepo: Send + Sync {
         actor: &Principal,
         request: &CommunityProposalRequest,
         public_base_url: Option<&str>,
+        agent_proposal_limit: u32,
     ) -> CoreResult<CommunityProposalPreview>;
     async fn publication_status(
         &self,

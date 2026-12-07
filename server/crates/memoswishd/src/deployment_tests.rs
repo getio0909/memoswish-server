@@ -23,6 +23,8 @@ use tower::ServiceExt;
 
 use crate::tests::apkg_support as import_support;
 
+const POLICY_KEY: &str = "/learntok/shared/deployment-v4.resource-policy.sha256";
+
 #[derive(Clone, Default)]
 struct Objects {
     objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
@@ -153,6 +155,70 @@ async fn object(
     .into_response()
 }
 
+async fn interrupt_legacy_upgrade_after_commit(cfg: &Config, objects: &Objects) -> Config {
+    use crate::app::{build_object_store, build_repository};
+    use memoswish_core::observability::noop;
+
+    let mut upgrade = cfg.clone();
+    upgrade.role = Role::Migrator;
+    upgrade.resource_policy.monthly_tts_chars = Some(50);
+    upgrade.resource_policy.monthly_mcp_calls = Some(5);
+
+    *objects.fail_put.lock().unwrap() = Some(POLICY_KEY.into());
+    let error = build_repository(&upgrade, true, noop()).await.err().unwrap();
+    assert!(error.to_string().contains("cannot persist shared resource policy"));
+    assert!(build_repository(cfg, false, noop()).await.is_err(), "failed marker write must leave 0043 pending");
+    assert!(!objects.objects.lock().unwrap().contains_key(POLICY_KEY));
+    *objects.fail_put.lock().unwrap() = None;
+
+    // 模拟提交完成后、共享部署引导开始前退出，使用新连接观察结果。
+    drop(build_repository(&upgrade, true, noop()).await.unwrap());
+    let repo = build_repository(cfg, false, noop()).await.unwrap();
+    assert_eq!(repo.get_tenant("legacy-upgrade").await.unwrap().unwrap().plan, "self_hosted");
+
+    let store = build_object_store(cfg).unwrap();
+    let error = crate::bootstrap::bind_resource_policy(cfg, store.as_ref()).await.unwrap_err();
+    assert!(error.to_string().contains("shared resource policy is missing or mismatched"));
+    crate::bootstrap::bind_resource_policy(&upgrade, store.as_ref()).await.unwrap();
+    upgrade
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_legacy_upgrade_publishes_policy_before_commit() {
+    let dir = std::env::temp_dir().join(format!("memoswish-legacy-upgrade-{}", memoswish_core::ids::new_id()));
+    std::fs::create_dir(&dir).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let objects = Objects::default();
+    let app = axum::Router::new().fallback(object).with_state(objects.clone());
+    let mock = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // 横向生产部署仅支持 PostgreSQL。这里用相同的组装入口验证 SQLite 的提交边界。
+    let mut cfg = Config {
+        profile: Profile::Horizontal,
+        role: Role::Api,
+        database_url: Some(format!("sqlite://{}/legacy.db", dir.display())),
+        ..Default::default()
+    };
+    cfg.object_store.backend = "s3".into();
+    cfg.object_store.s3.endpoint = endpoint;
+    cfg.object_store.s3.access_key_id = "test".into();
+    cfg.object_store.s3.secret_access_key = "test".into();
+    let repo = memoswish_storage::sqlite::SqliteRepository::connect(&cfg.database_url()).await.unwrap();
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version=43").execute(repo.pool()).await.unwrap();
+    sqlx::query(
+        "INSERT INTO tenants (id, name, plan, created_at) VALUES ('legacy-upgrade','Legacy','self_hosted','2000-01-01T00:00:00Z')",
+    )
+    .execute(repo.pool())
+    .await
+    .unwrap();
+    repo.pool().close().await;
+    interrupt_legacy_upgrade_after_commit(&cfg, &objects).await;
+    mock.abort();
+    let _ = mock.await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 #[ignore = "integration: requires isolated PostgreSQL, disposable Redis, psql"]
 fn horizontal_bootstrap_and_role_isolation() {
@@ -212,6 +278,54 @@ fn horizontal_bootstrap_and_role_isolation() {
         assert!(Daemon::start(cfg.clone()).await.is_err(), "runtime cannot initialize an empty schema");
         crate::migrate(cfg.clone()).await.unwrap();
         let original = objects.objects.lock().unwrap().get("/learntok/shared/deployment-v1.sha256").unwrap().clone();
+        // 0043 只改数据，恢复 0042 的账本边界和旧套餐行以模拟旧横向安装。
+        let legacy = fixture.repository(1).await.unwrap();
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=43").execute(legacy.pool()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO tenants (id, name, plan, created_at) VALUES ('legacy-upgrade','Legacy','pro','2000-01-01T00:00:00Z')",
+        )
+        .execute(legacy.pool())
+        .await
+        .unwrap();
+        legacy.pool().close().await;
+        objects.objects.lock().unwrap().remove(POLICY_KEY).unwrap();
+        let mut upgrade = interrupt_legacy_upgrade_after_commit(&cfg, &objects).await;
+        let error = Daemon::start(cfg.clone()).await.err().expect("replica cannot claim the interrupted upgrade");
+        assert!(error.to_string().contains("shared resource policy is missing or mismatched"));
+        crate::migrate(upgrade.clone()).await.unwrap();
+        upgrade.role = Role::Api;
+        Daemon::start(upgrade).await.unwrap().shutdown().await;
+
+        // 模拟升级前的共享对象。两个首次启动的副本只能有一个策略胜出。
+        objects.objects.lock().unwrap().remove(POLICY_KEY).unwrap();
+        let mut limited = cfg.clone();
+        limited.resource_policy.monthly_mcp_calls = Some(5);
+        let (default_start, limited_start) = tokio::join!(Daemon::start(cfg.clone()), Daemon::start(limited.clone()));
+        let (accepted, refused, rejected) = match (default_start, limited_start) {
+            (Ok(daemon), Err(error)) => (daemon, limited.clone(), error),
+            (Err(error), Ok(daemon)) => (daemon, cfg.clone(), error),
+            _ => panic!("exactly one policy must win initial registration"),
+        };
+        assert!(rejected.to_string().contains("shared resource policy is missing or mismatched"));
+        accepted.shutdown().await;
+        assert!(crate::migrate(refused).await.unwrap_err().to_string().contains("shared resource policy"));
+
+        let mut update = limited.clone();
+        update.update_shared_resource_policy = true;
+        assert!(Daemon::start(update.clone()).await.is_err(), "runtime roles cannot replace the policy");
+        crate::migrate(update).await.unwrap();
+        Daemon::start(limited).await.unwrap().shutdown().await;
+        let error = Daemon::start(cfg.clone()).await.err().expect("replica omitted the recorded limit");
+        assert!(error.to_string().contains("migrate --update-resource-policy"));
+
+        let mut reset = cfg.clone();
+        reset.update_shared_resource_policy = true;
+        let error = crate::migrate(reset.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("acknowledge_unlimited = true"));
+        reset.resource_policy.acknowledge_unlimited = true;
+        crate::migrate(reset).await.unwrap();
+        Daemon::start(cfg.clone()).await.unwrap().shutdown().await;
+        assert_eq!(objects.objects.lock().unwrap().get("/learntok/shared/deployment-v1.sha256"), Some(&original));
         let mut changed = cfg.clone();
         changed.smtp.host = "smtp.example.com".into();
         changed.smtp.from = "sender@example.com".into();

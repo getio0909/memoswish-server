@@ -40,9 +40,8 @@ data_dir = "data"
 # 自行管理签名密钥时，通过 MEMOSWISH_JWT_SECRET 注入随机值。
 jwt_ttl_secs = 604800
 
-# 多租户模式下是否开放自助注册，以及新租户默认套餐。
+# 多租户模式下是否开放自助注册。
 registration_open = false
-default_plan = "self_hosted"
 
 # 首次启动且没有任何卡组时写入演示内容。
 seed_demo = true
@@ -178,7 +177,7 @@ return_uris = ["com.memoswish.app:/auth/callback"]
 # allow_private_network = false
 
 # 对象存储：默认 local，文件在 <data_dir>/assets。
-# s3 需要 --features s3 或 commercial-saas；不支持时启动失败，不静默回退。
+# s3 需要 --features s3；不支持时启动失败，不静默回退。
 [object_store]
 # 后台 PUT 的共享上限，包含补偿阶段；创建任务前最多等待 250 毫秒，饱和返回 503。
 max_concurrent_puts = 32
@@ -198,6 +197,18 @@ presign_ttl_secs = 3600
 # public_base_url = "https://cdn.example.com"
 # 环境覆盖：MEMOSWISH_OBJECT_STORE / MEMOSWISH_S3_ENDPOINT / MEMOSWISH_S3_BUCKET /
 # MEMOSWISH_S3_REGION / MEMOSWISH_S3_PUBLIC_BASE_URL / MEMOSWISH_S3_PRESIGN_TTL_SECS
+
+# 月度用量上限按租户计算，使用 UTC 自然月。省略表示不限，显式 0 禁止新增用量。
+# 字节配额仍使用本文件顶部的 tenant_asset_quota_bytes 和 tenant_import_quota_bytes。
+[resource_policy]
+# monthly_tts_chars = 20000
+# monthly_mcp_calls = 1000
+# monthly_card_writes = 2000
+# 仅在主动更新横向策略并移除全部月度上限时设置。
+# acknowledge_unlimited = true
+# 环境覆盖：MEMOSWISH_ACKNOWLEDGE_UNLIMITED
+# MCP 提案按账户计数，跨工作区共享滚动十五分钟窗口；允许 0 至 10。
+agent_proposals_per_15_minutes = 10
 
 # 默认保持进程内准入；多副本显式启用 redis 编译特性并共享前缀和配额。
 # URL 可通过 MEMOSWISH_REDIS_URL 注入，backend 可通过 MEMOSWISH_ADMISSION_BACKEND 覆盖。

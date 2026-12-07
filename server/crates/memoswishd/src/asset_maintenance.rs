@@ -31,7 +31,6 @@ pub async fn verify_asset(
             jwt_secret: secret,
             jwt_ttl_secs: config.jwt_ttl_secs,
             registration_open: config.registration_open,
-            default_plan: config.default_plan.clone(),
         },
     )?
     .with_privacy_policy(config.effective_privacy_policy())?

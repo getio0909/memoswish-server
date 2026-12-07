@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use memoswish_application::Services;
-use memoswish_auth::{AuthConfig, AuthService, QuotaPolicy, Unlimited};
+use memoswish_auth::{AuthConfig, AuthService, quota::ResourcePolicy};
 use memoswish_content::ContentService;
 use memoswish_core::repo::Repository;
 use memoswish_core::store::ObjectStore;
@@ -49,14 +49,7 @@ pub fn compiled_features() -> Vec<String> {
     if cfg!(feature = "self-hosted") {
         f.push("self-hosted".to_string());
     }
-    if cfg!(feature = "commercial-saas") {
-        f.push("commercial-saas".to_string());
-    }
-    for (enabled, name) in [
-        (cfg!(feature = "mcp-oauth"), "mcp-oauth"),
-        (cfg!(feature = "oidc"), "oidc"),
-        (cfg!(feature = "commercial-quota"), "commercial-quota"),
-    ] {
+    for (enabled, name) in [(cfg!(feature = "mcp-oauth"), "mcp-oauth"), (cfg!(feature = "oidc"), "oidc")] {
         if enabled {
             f.push(name.to_string());
         }
@@ -74,15 +67,6 @@ pub fn compiled_features() -> Vec<String> {
         f.push("postgres".to_string());
     }
     f
-}
-
-fn build_quota(cfg: &Config, repo: Arc<dyn Repository>) -> Arc<dyn QuotaPolicy> {
-    #[cfg(feature = "commercial-quota")]
-    if cfg.mode == DeploymentMode::MultiTenant {
-        return Arc::new(memoswish_auth::quota::PlanQuota::new(repo));
-    }
-    let _ = cfg;
-    Arc::new(Unlimited::metered(repo))
 }
 
 pub(crate) fn build_object_store(cfg: &Config) -> anyhow::Result<Arc<dyn ObjectStore>> {
@@ -110,9 +94,29 @@ pub(crate) async fn build_repository(
     migrate: bool,
     observer: Arc<dyn memoswish_core::observability::Observer>,
 ) -> anyhow::Result<Arc<dyn Repository>> {
-    memoswish_storage::connect_observed(&cfg.database_url(), cfg.database_max_connections()?, migrate, observer)
-        .await
-        .map_err(|_| anyhow::anyhow!("database connection or schema validation failed"))
+    const POLICY_PERSIST_FAILED: &str = "cannot persist shared resource policy before retiring legacy tenant plans";
+    let persist_policy: Option<memoswish_storage::PersistResourcePolicy<'_>> =
+        if migrate && cfg.profile == crate::deployment::Profile::Horizontal {
+            Some(Box::pin(async {
+                let failure = |_| memoswish_core::CoreError::Unavailable(POLICY_PERSIST_FAILED.into());
+                let store = build_object_store(cfg).map_err(failure)?;
+                crate::bootstrap::bind_resource_policy(cfg, store.as_ref()).await.map_err(failure)
+            }))
+        } else {
+            None
+        };
+    memoswish_storage::connect_observed_with_policy(
+        &cfg.database_url(),
+        cfg.database_max_connections()?,
+        migrate,
+        persist_policy,
+        observer,
+    )
+    .await
+    .map_err(|error| match error {
+        memoswish_core::CoreError::Unavailable(message) if message == POLICY_PERSIST_FAILED => anyhow::anyhow!(message),
+        _ => anyhow::anyhow!("database connection or schema validation failed"),
+    })
 }
 
 impl AppState {
@@ -199,7 +203,7 @@ impl AppState {
         let store = build_object_store(&cfg)?;
         let store: Arc<dyn ObjectStore> =
             Arc::new(crate::account::TenantStore { inner: store, repo: repo.clone(), tasks: put_tasks.clone() });
-        let quota = build_quota(&cfg, repo.clone());
+        let quota = Arc::new(ResourcePolicy::configured(repo.clone(), cfg.resource_policy.clone())?);
 
         let privacy = cfg.effective_privacy_policy();
         if cfg.profile == crate::deployment::Profile::Embedded {
@@ -226,7 +230,6 @@ impl AppState {
                 jwt_secret,
                 jwt_ttl_secs: cfg.jwt_ttl_secs,
                 registration_open: cfg.registration_open,
-                default_plan: cfg.default_plan.clone(),
             },
         )?;
         let auth = auth.with_password_lifecycle(
@@ -304,13 +307,8 @@ impl AppState {
         #[cfg(feature = "oidc")]
         let oidc = if cfg.oidc.enabled {
             Some(Arc::new(
-                memoswish_auth::oidc::OidcService::new(
-                    cfg.oidc.clone(),
-                    repo.clone(),
-                    services.auth.clone(),
-                    cfg.default_plan.clone(),
-                )?
-                .with_limiter(oidc_limiter),
+                memoswish_auth::oidc::OidcService::new(cfg.oidc.clone(), repo.clone(), services.auth.clone())?
+                    .with_limiter(oidc_limiter),
             ))
         } else {
             None

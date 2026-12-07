@@ -251,7 +251,6 @@ async fn stdio_shutdown_cancels_blocked_authentication_before_the_shared_deadlin
             jwt_secret: "synthetic-stdio-authentication-secret-with-32-bytes".into(),
             jwt_ttl_secs: 3600,
             registration_open: false,
-            default_plan: "self_hosted".into(),
         },
     )
     .unwrap();

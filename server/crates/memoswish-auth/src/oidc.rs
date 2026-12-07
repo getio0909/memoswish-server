@@ -55,7 +55,6 @@ pub struct OidcService {
     key: crate::keys::EnvelopeKeys,
     caches: Arc<HashMap<String, Mutex<Cache>>>,
     limiter: Arc<dyn memoswish_core::rate_limit::RateLimiter>,
-    default_plan: String,
 }
 
 impl OidcService {
@@ -103,12 +102,7 @@ impl OidcService {
             )
             .await
     }
-    pub fn new(
-        config: OidcConfig,
-        repo: Arc<dyn Repository>,
-        auth: AuthService,
-        default_plan: String,
-    ) -> CoreResult<Self> {
+    pub fn new(config: OidcConfig, repo: Arc<dyn Repository>, auth: AuthService) -> CoreResult<Self> {
         config.validate()?;
         for provider in &config.providers {
             if provider.kind == "apple" {
@@ -130,15 +124,7 @@ impl OidcService {
             config.legacy_encryption_until,
         )?;
         let caches = config.providers.iter().map(|p| (p.id.clone(), Mutex::new(Cache::default()))).collect();
-        Ok(Self {
-            config,
-            repo,
-            auth,
-            key,
-            caches: Arc::new(caches),
-            limiter: Arc::new(RateLimiter::new(60, 1.0)),
-            default_plan,
-        })
+        Ok(Self { config, repo, auth, key, caches: Arc::new(caches), limiter: Arc::new(RateLimiter::new(60, 1.0)) })
     }
     pub async fn reencrypt(&self) -> CoreResult<u64> {
         let service = self.clone();
@@ -708,7 +694,7 @@ impl OidcService {
         let t = TenantRecord {
             id: tenant.clone(),
             name: display.clone(),
-            plan: self.default_plan.clone(),
+            plan: "self_hosted".into(),
             created_at: Utc::now(),
         };
         // 仅验证邮箱写入密码登录索引；无邮箱/未验证邮箱不参与查找或合并。

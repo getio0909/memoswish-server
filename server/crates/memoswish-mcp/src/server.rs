@@ -645,13 +645,7 @@ pub(crate) mod tests {
         let quota: Arc<dyn QuotaPolicy> = Arc::new(Unlimited::new());
         let auth = AuthService::new(
             repo.clone(),
-            AuthConfig {
-                mode,
-                jwt_secret: "k".repeat(32),
-                jwt_ttl_secs: 3600,
-                registration_open: true,
-                default_plan: "self_hosted".into(),
-            },
+            AuthConfig { mode, jwt_secret: "k".repeat(32), jwt_ttl_secs: 3600, registration_open: true },
         )
         .unwrap();
         auth.bootstrap_local().await.unwrap();

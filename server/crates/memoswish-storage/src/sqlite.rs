@@ -111,12 +111,20 @@ impl SqliteRepository {
 
     /// 使用显式连接上限执行迁移。
     pub async fn connect_with_max_connections(url: &str, max: u32) -> CoreResult<Self> {
-        Self::connect_options(true, Self::options(url, true)?, max).await
+        Self::connect_for_upgrade(url, max, None).await
+    }
+
+    pub(crate) async fn connect_for_upgrade(
+        url: &str,
+        max: u32,
+        persist_policy: Option<crate::PersistResourcePolicy<'_>>,
+    ) -> CoreResult<Self> {
+        Self::connect_options(true, Self::options(url, true)?, max, persist_policy).await
     }
 
     /// 运行期只读校验 schema，并使用相同的连接上限规则。
     pub async fn open_runtime_with_max_connections(url: &str, max: u32) -> CoreResult<Self> {
-        Self::connect_options(false, Self::options(url, false)?, max).await
+        Self::connect_options(false, Self::options(url, false)?, max, None).await
     }
 
     fn options(url: &str, migrate: bool) -> CoreResult<SqliteConnectOptions> {
@@ -145,7 +153,7 @@ impl SqliteRepository {
         let opts = Self::options(url, true)?
             .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
             .pragma("wal_autocheckpoint", "0");
-        Self::connect_options(true, opts, 8).await
+        Self::connect_options(true, opts, 8, None).await
     }
 
     async fn memory_keeper(opts: &mut SqliteConnectOptions) -> CoreResult<Option<sqlx::SqliteConnection>> {
@@ -197,7 +205,12 @@ impl SqliteRepository {
         Ok(Some(keeper))
     }
 
-    async fn connect_options(migrate: bool, mut opts: SqliteConnectOptions, max: u32) -> CoreResult<Self> {
+    async fn connect_options(
+        migrate: bool,
+        mut opts: SqliteConnectOptions,
+        max: u32,
+        persist_policy: Option<crate::PersistResourcePolicy<'_>>,
+    ) -> CoreResult<Self> {
         if max == 0 {
             return Err(CoreError::invalid("db_max_connections must be positive"));
         }
@@ -221,7 +234,7 @@ impl SqliteRepository {
             });
         }
         if migrate {
-            Self::migrate(&pool).await?;
+            Self::migrate(&pool, persist_policy).await?;
         } else {
             let mut connection = pool.acquire().await.map_err(db_err)?;
             crate::migrations::validate_runtime(&mut *connection, &sqlx::migrate!("./migrations/sqlite")).await?;
@@ -245,24 +258,42 @@ impl SqliteRepository {
         Self::connect("sqlite::memory:").await
     }
 
-    async fn migrate(pool: &SqlitePool) -> CoreResult<()> {
+    async fn migrate(
+        pool: &SqlitePool,
+        mut persist_policy: Option<crate::PersistResourcePolicy<'_>>,
+    ) -> CoreResult<()> {
+        use crate::migrations::*;
+
         let migrator = sqlx::migrate!("./migrations/sqlite");
-        let history_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations')",
-        )
-        .fetch_one(pool)
-        .await
-        .map_err(db_err)?;
-        if history_exists {
-            let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-                .fetch_all(pool)
-                .await
-                .map_err(db_err)?;
-            crate::migrations::validate_history(&migrator, &applied)?;
-        }
-        migrator.run(pool)
+        loop {
+            // 在写事务中校验历史；共享策略的网络操作在事务外执行。
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+            let history_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations')",
+            )
+            .fetch_one(&mut *tx)
             .await
-            .map_err(|e| CoreError::internal(format!("migration failed: {e}; use the canonical main migration history; restore a supported backup for unpublished WIP databases")))
+            .map_err(db_err)?;
+            if history_exists {
+                let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                validate_history(&migrator, &applied)?;
+                if pending_plan_retirement(&applied) {
+                    if let Some(persist) = persist_policy.take() {
+                        validate_marker_history(&mut *tx, &migrator).await?;
+                        tx.rollback().await.map_err(db_err)?;
+                        persist.await?;
+                        continue;
+                    }
+                    migrator.run_direct(&mut *tx).await.map_err(migration_failed)?;
+                    return tx.commit().await.map_err(db_err);
+                }
+            }
+            tx.commit().await.map_err(db_err)?;
+            return migrator.run(pool).await.map_err(migration_failed);
+        }
     }
 
     pub fn pool(&self) -> &SqlitePool {
@@ -1152,7 +1183,7 @@ mod oauth_migration_tests {
             .await
             .unwrap();
         sqlx::migrate::Migrator::new(migrations.as_path()).await.unwrap().run(&pool).await.unwrap();
-        sqlx::raw_sql("INSERT INTO tenants VALUES('legacy','Legacy','free','2026-11-01T00:00:00Z'); INSERT INTO users VALUES('legacy-user','legacy','legacy@example.com','Legacy','legacy-password-hash','owner','2026-11-01T00:00:00Z'); INSERT INTO api_tokens(id,tenant_id,user_id,name,token_hash,scopes,created_at) VALUES('legacy-token','legacy','legacy-user','Legacy','legacy-token-hash','[\"content:read\"]','2026-11-01T00:00:00Z');").execute(&pool).await.unwrap();
+        sqlx::raw_sql("INSERT INTO tenants VALUES('legacy','Legacy','self_hosted','2026-11-01T00:00:00Z'); INSERT INTO users VALUES('legacy-user','legacy','legacy@example.com','Legacy','legacy-password-hash','owner','2026-11-01T00:00:00Z'); INSERT INTO api_tokens(id,tenant_id,user_id,name,token_hash,scopes,created_at) VALUES('legacy-token','legacy','legacy-user','Legacy','legacy-token-hash','[\"content:read\"]','2026-11-01T00:00:00Z');").execute(&pool).await.unwrap();
         pool.close().await;
         let repo = SqliteRepository::connect_test(&url).await.unwrap();
         assert_eq!(

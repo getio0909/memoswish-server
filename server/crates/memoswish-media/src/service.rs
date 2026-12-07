@@ -629,7 +629,6 @@ mod tests {
                 jwt_secret: "k".repeat(32),
                 jwt_ttl_secs: 3600,
                 registration_open: false,
-                default_plan: "self_hosted".into(),
             },
         )
         .unwrap()

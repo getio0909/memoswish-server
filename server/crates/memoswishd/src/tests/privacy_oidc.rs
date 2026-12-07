@@ -21,8 +21,7 @@ async fn oidc_privacy_link_start_and_completion_enforce_hosted_eligibility() {
     f.st.repo.privacy_install_policy(&policy).await.unwrap();
     f.st.services.auth = f.st.services.auth.clone().with_privacy_policy(policy).unwrap();
     f.st.oidc = Some(Arc::new(
-        OidcService::new(f.st.config.oidc.clone(), f.st.repo.clone(), f.st.services.auth.clone(), "free".into())
-            .unwrap(),
+        OidcService::new(f.st.config.oidc.clone(), f.st.repo.clone(), f.st.services.auth.clone()).unwrap(),
     ));
     f.app = super::super::api::router(f.st.clone());
     for age in ["unknown", "underage"] {

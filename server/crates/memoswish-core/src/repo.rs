@@ -1,4 +1,4 @@
-//! 持久化抽象。默认实现见 `memoswish-storage`（SQLite），云原生实现（PostgreSQL）在 `commercial-saas` 路线中补齐。
+//! 持久化抽象。默认实现见 `memoswish-storage`（SQLite），也支持 PostgreSQL。
 //!
 //! 业务方法显式接收 `tenant_id`；认证前全局索引的窄例外见 `oauth::OAuthIndex` 与 ADR 0010。
 
@@ -15,7 +15,7 @@ use crate::principal::Role;
 pub struct TenantRecord {
     pub id: String,
     pub name: String,
-    /// 套餐：`self_hosted` | `free` | `pro` | `team`。
+    /// 兼容旧数据的工作区标识。新工作区使用 `self_hosted`。
     pub plan: String,
     pub created_at: DateTime<Utc>,
 }

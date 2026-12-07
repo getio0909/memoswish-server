@@ -1,4 +1,4 @@
-//! PostgreSQL 实现：商业 SaaS 必选、自托管可选后端。
+//! PostgreSQL 实现：横向部署必选、单实例可选后端。
 //!
 //! 与 SQLite 实现保持行为一致，二者共享 `conformance` 测试套件。
 
@@ -55,11 +55,29 @@ impl PostgresRepository {
     }
 
     pub(crate) async fn connect_mode(opts: PgConnectOptions, max_connections: u32, migrate: bool) -> CoreResult<Self> {
+        Self::connect_options(opts, max_connections, migrate, None).await
+    }
+
+    pub(crate) async fn connect_for_upgrade(
+        url: &str,
+        max_connections: u32,
+        persist_policy: Option<crate::PersistResourcePolicy<'_>>,
+    ) -> CoreResult<Self> {
+        let opts = PgConnectOptions::from_str(url).map_err(db_err)?;
+        Self::connect_options(opts, max_connections, true, persist_policy).await
+    }
+
+    async fn connect_options(
+        opts: PgConnectOptions,
+        max_connections: u32,
+        migrate: bool,
+        persist_policy: Option<crate::PersistResourcePolicy<'_>>,
+    ) -> CoreResult<Self> {
         memoswish_core::outbound_tls::ensure_default_provider();
         let pool =
             PgPoolOptions::new().max_connections(max_connections.max(1)).connect_with(opts).await.map_err(db_err)?;
         if migrate {
-            Self::migrate(&pool).await?;
+            Self::migrate(&pool, persist_policy).await?;
         } else {
             let mut connection = pool.acquire().await.map_err(db_err)?;
             crate::migrations::validate_runtime(&mut *connection, &sqlx::migrate!("./migrations/postgres")).await?;
@@ -100,22 +118,36 @@ impl PostgresRepository {
         Ok(tx)
     }
 
-    async fn migrate(pool: &PgPool) -> CoreResult<()> {
-        let migrator = sqlx::migrate!("./migrations/postgres");
+    async fn migrate(pool: &PgPool, persist_policy: Option<crate::PersistResourcePolicy<'_>>) -> CoreResult<()> {
+        use crate::migrations::*;
+        use sqlx::migrate::Migrate;
+
+        let mut migrator = sqlx::migrate!("./migrations/postgres");
+        let mut connection = pool.acquire().await.map_err(db_err)?;
+        // 与 SQLx 使用同一迁移锁；失败或取消时丢弃持锁连接。
+        connection.close_on_drop();
+        connection.lock().await.map_err(migration_failed)?;
+        migrator.set_locking(false);
         let history_exists: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
-            .fetch_one(pool)
+            .fetch_one(&mut *connection)
             .await
             .map_err(db_err)?;
         if history_exists {
             let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-                .fetch_all(pool)
+                .fetch_all(&mut *connection)
                 .await
                 .map_err(db_err)?;
-            crate::migrations::validate_history(&migrator, &applied)?;
+            validate_history(&migrator, &applied)?;
+            if pending_plan_retirement(&applied)
+                && let Some(persist) = persist_policy
+            {
+                // 保留会话迁移锁，在提交 0043 前固定并核验共享策略。
+                validate_marker_history(&mut *connection, &migrator).await?;
+                persist.await?;
+            }
         }
-        migrator.run(pool)
-            .await
-            .map_err(|e| CoreError::internal(format!("migration failed: {e}; use the canonical main migration history; restore a supported backup for unpublished WIP databases")))
+        migrator.run_direct(&mut *connection).await.map_err(migration_failed)?;
+        connection.unlock().await.map_err(migration_failed)
     }
 
     pub fn pool(&self) -> &PgPool {

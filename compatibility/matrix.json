@@ -4519,7 +4519,7 @@
     {
       "id": "current",
       "protocol_version": "2.25.0",
-      "migration_head": 42
+      "migration_head": 43
     }
   ]
 }

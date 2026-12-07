@@ -115,7 +115,6 @@ async fn asset_verify_accepts_hosted_policy_with_derived_urls() {
             jwt_secret: cfg.jwt_secret.clone().unwrap(),
             jwt_ttl_secs: cfg.jwt_ttl_secs,
             registration_open: true,
-            default_plan: cfg.default_plan.clone(),
         },
     )
     .unwrap();
@@ -804,7 +803,6 @@ async fn signup_account_delete_cli_revokes_only_target_and_leaves_durable_erasur
             jwt_secret: "synthetic-operator-account-test-key".into(),
             jwt_ttl_secs: 3600,
             registration_open: true,
-            default_plan: "self_hosted".into(),
         },
     )
     .unwrap();

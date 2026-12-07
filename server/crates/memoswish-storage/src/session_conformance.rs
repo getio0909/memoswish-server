@@ -8,7 +8,7 @@ use memoswish_core::{
 };
 
 pub(crate) async fn setup(repo: &dyn Repository) -> (SessionFamily, SessionCredential) {
-    let t = TenantRecord { id: new_id(), name: "Sessions".into(), plan: "free".into(), created_at: Utc::now() };
+    let t = TenantRecord { id: new_id(), name: "Sessions".into(), plan: "self_hosted".into(), created_at: Utc::now() };
     repo.upsert_tenant(&t).await.unwrap();
     let u = UserRecord {
         id: new_id(),
@@ -557,8 +557,12 @@ async fn prerequisites<R: Repository>(repo: &R) {
     assert!(repo.session_select(&root.access_hash, &c).await.is_err());
     let current = repo.session_memberships(&root.access_hash).await.unwrap();
     assert_eq!(current[0].role, "learner");
-    let extra =
-        TenantRecord { id: new_id(), name: "Second workspace".into(), plan: "free".into(), created_at: Utc::now() };
+    let extra = TenantRecord {
+        id: new_id(),
+        name: "Second workspace".into(),
+        plan: "self_hosted".into(),
+        created_at: Utc::now(),
+    };
     repo.upsert_tenant(&extra).await.unwrap();
     repo.membership_join(&extra.id, &f.user_id, Role::Editor).await.unwrap();
     let summaries = repo.session_memberships(&root.access_hash).await.unwrap();

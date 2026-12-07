@@ -82,10 +82,14 @@ async fn publication_and_fork(database_url: Option<String>, independent_url: Opt
     let cfg = Config {
         data_dir: dir.clone(),
         mode: DeploymentMode::MultiTenant,
+        resource_policy: memoswish_auth::quota::ResourceLimits {
+            monthly_card_writes: Some(2000),
+            ..Default::default()
+        },
         registration_open: true,
         database_url,
         seed_demo: false,
-        default_plan: "free".into(),
+
         community: crate::community::CommunityConfig {
             enabled: true,
             seed_starters: false,
@@ -427,7 +431,6 @@ async fn publication_and_fork(database_url: Option<String>, independent_url: Opt
     for starter in ["starter-paper-folds", "starter-grid-walk"] {
         starter_round_trip(&state, &app, tenant, &workspace.access_token, starter).await;
     }
-    #[cfg(feature = "commercial-quota")]
     {
         let limit = state.services.quota.card_write_limit(tenant).await.unwrap().unwrap();
         let period = memoswish_auth::quota::current_period();

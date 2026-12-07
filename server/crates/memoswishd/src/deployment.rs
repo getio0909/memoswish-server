@@ -49,10 +49,22 @@ impl Config {
             !privacy.hosted || self.mode == DeploymentMode::MultiTenant,
             "hosted privacy enforcement requires authenticated multi-tenant mode"
         );
+        // 旧横向安装的身份摘要包含该值。允许已发布的值通过校验，新工作区统一使用兼容标识。
         anyhow::ensure!(
-            matches!(self.default_plan.as_str(), "free" | "pro" | "team" | "self_hosted"),
-            "unknown default plan"
+            matches!(self.default_plan.as_str(), "self_hosted" | "free" | "pro" | "team"),
+            "invalid legacy default_plan; configure resource_policy for limits"
         );
+        self.resource_policy.validate()?;
+        if self.update_shared_resource_policy {
+            anyhow::ensure!(
+                self.profile == Profile::Horizontal && self.role == Role::Migrator,
+                "--update-resource-policy requires the horizontal migrator"
+            );
+            anyhow::ensure!(
+                self.resource_policy.has_monthly_limits() || self.resource_policy.acknowledge_unlimited,
+                "--update-resource-policy requires monthly limits or acknowledge_unlimited = true"
+            );
+        }
         anyhow::ensure!(self.db_max_connections != Some(0), "db_max_connections must be positive");
         self.smtp.validate()?;
         if self.mode == DeploymentMode::MultiTenant

@@ -161,9 +161,29 @@ macro_rules! checkpoint_tests {
                         .bind(id).bind(grant.map(|_| "client")).bind(grant).bind("0".repeat(64)).bind(expires).execute(pool).await.unwrap();
                 }
             }
+            if minor == 22 {
+                through(&current, 42).run(pool).await.unwrap();
+                for (id, plan) in [("legacy-free", "free"), ("legacy-pro", "pro"), ("legacy-team", "team"), ("legacy-unknown", "custom")] {
+                    sqlx::query("INSERT INTO tenants(id,name,plan,created_at) VALUES($1,$1,$2,'2000-01-01T00:00:00Z')")
+                        .bind(id).bind(plan).execute(pool).await.unwrap();
+                    sqlx::query("INSERT INTO usage_counters(tenant_id,metric,period,amount) VALUES($1,'card_writes','2000-01',7)")
+                        .bind(id).execute(pool).await.unwrap();
+                }
+            }
             current.run(pool).await.unwrap();
             current.run(pool).await.unwrap();
             if minor == 22 {
+                let plans: Vec<(String, String, i64)> = sqlx::query_as(
+                    "SELECT t.id,t.plan,u.amount FROM tenants t JOIN usage_counters u ON t.id=u.tenant_id
+                     WHERE t.id LIKE 'legacy-%' AND u.metric='card_writes' AND u.period='2000-01' ORDER BY t.id",
+                ).fetch_all(pool).await.unwrap();
+                assert_eq!(plans, vec![
+                    ("legacy-free".into(), "self_hosted".into(), 7),
+                    ("legacy-pro".into(), "self_hosted".into(), 7),
+                    ("legacy-team".into(), "self_hosted".into(), 7),
+                    ("legacy-unknown".into(), "custom".into(), 7),
+                ]);
+
                 let usage:Vec<(String,i64)>=sqlx::query_as("SELECT user_id,expires_at_ms FROM community_proposal_usage").fetch_all(pool).await.unwrap();
                 assert_eq!(usage,vec![("account".into(),i64::MAX)]);
             }

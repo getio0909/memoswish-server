@@ -3,7 +3,7 @@
 //! - 单用户自托管模式：无需登录，所有请求映射为本地所有者（`Principal::local_owner`）。
 //! - 多租户模式：JWT（App 登录）+ API Token（`ltk_` 前缀，供 AI Agent / MCP 使用，可限定 scope）。
 //! - MCP OAuth：独立能力下的浏览器同意、受众绑定令牌与 refresh 家族。
-//! - 配额：`QuotaPolicy` trait；自托管为 `Unlimited`，商业版为 `PlanQuota`（`commercial-quota` 特性）。
+//! - 配额：`QuotaPolicy` 接口与配置驱动的 `ResourcePolicy`。
 
 #[cfg(any(feature = "mcp-oauth", feature = "oidc"))]
 mod flow;
@@ -18,6 +18,7 @@ pub mod password;
 mod public_url;
 pub mod quota;
 pub mod ratelimit;
+mod resource_limits;
 pub mod service;
 pub mod token;
 
