@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>确认公开卡组</title>
+<h1>确认公开卡组</h1>
+<section id="login">
+<label>登录 ID <input id="email" type="email" autocomplete="username"></label>
+<label>密码 <input id="password" type="password" autocomplete="current-password"></label>
+<button type="button" id="load">登录并查看提案</button>
+</section>
+<section hidden id="review">
+<h2 id="title"></h2>
+<pre id="preview"></pre>
+<label>源工作区 <select id="workspace"></select></label>
+<p>预览中的卡片文字将按原文公开，包括你写入的姓名。请逐张核对，确认这些内容可以分享。</p>
+<p>发布后，访客可以浏览卡组，学习者可以复制并按 CC BY-SA 4.0 再分发。</p>
+<button type="button" id="approve">我有权按 CC BY-SA 4.0 分享，同意并发布</button>
+</section>
+<p role="status" id="status"></p>
+<script src="../confirm.js" defer></script>
+</html>

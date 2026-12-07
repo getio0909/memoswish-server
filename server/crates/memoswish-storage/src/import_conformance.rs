@@ -45,6 +45,7 @@ fn work(media: usize) -> ImportWork {
         })
         .collect();
     let mut w = ImportWork {
+        community_notice: None,
         result: serde_json::to_value(&deck).unwrap(),
         deck,
         cards,
@@ -82,6 +83,46 @@ pub(crate) fn owned_work(p: &Principal, media: usize) -> ImportWork {
 }
 fn fingerprint() -> String {
     "a".repeat(64)
+}
+
+async fn storage_quota_counts_pending_imports_and_existing_content(repo: &impl Repository, other: &impl Repository) {
+    let (a, _) = authority(repo).await;
+    let (peer, _) = authority(repo).await;
+    let p = a.principal();
+    let mut w = work(0);
+    w.deck.description = "例".repeat(900);
+    let limit = i64::try_from(serde_json::to_vec(&w).unwrap().len() + 1024).unwrap();
+    let fingerprint = fingerprint();
+    let (first, second) = tokio::join!(
+        repo.accept_import_with_storage_quota(&a, "storage-first", &fingerprint, &w, None, 2, limit),
+        other.accept_import_with_storage_quota(&a, "storage-second", &fingerprint, &w, None, 2, limit),
+    );
+    let (accepted_key, accepted) = match (first, second) {
+        (Ok(accepted), Err(CoreError::StorageQuotaExceeded)) => ("storage-first", accepted),
+        (Err(CoreError::StorageQuotaExceeded), Ok(accepted)) => ("storage-second", accepted),
+        results => panic!("expected one accepted import and one storage rejection: {results:?}"),
+    };
+    let replay = other.accept_import_with_storage_quota(&a, accepted_key, &fingerprint, &w, None, 2, 1).await.unwrap();
+    assert_eq!(replay.id, accepted.id);
+    let claim = repo.claim_import(&p.tenant_id, &accepted.id, 30_000).await.unwrap().unwrap();
+    repo.commit_import(&p.tenant_id, &claim).await.unwrap();
+    let mut new_work = w.clone();
+    new_work.deck.id = memoswish_core::ids::new_id();
+    for card in &mut new_work.cards {
+        card.deck_id = new_work.deck.id.clone();
+        card.id = memoswish_core::ids::new_id();
+    }
+    assert!(matches!(
+        repo.accept_import_with_storage_quota(&a, "storage-next", &fingerprint, &new_work, None, 2, limit).await,
+        Err(CoreError::StorageQuotaExceeded)
+    ));
+    let peer_op = repo
+        .accept_import_with_storage_quota(&peer, "storage-peer", &fingerprint, &new_work, None, 2, limit)
+        .await
+        .unwrap();
+    let tenant = &peer.principal.tenant_id;
+    let claim = repo.claim_import(tenant, &peer_op.id, 30_000).await.unwrap().unwrap();
+    repo.fail_import(tenant, &claim).await.unwrap();
 }
 
 async fn portable_identity_bounds(repo: &impl Repository) {
@@ -227,6 +268,7 @@ async fn portable_reexport_bounds(repo: &impl Repository) {
         face.blocks = vec![ContentBlock::Image { asset: w.media[0].asset.clone(), alt: String::new() }; 32];
     }
     let mut source = memoswish_protocol::DeckPack {
+        community_notice: None,
         version: "1.0".into(),
         deck: w.deck.clone(),
         cards: w.cards.clone(),
@@ -785,6 +827,7 @@ mod sqlite {
         unsupported_job_headers(&repo).await;
         fault_cases(&repo, &other).await;
         followup_receipts_survive_credential_revocation(&repo).await;
+        storage_quota_counts_pending_imports_and_existing_content(&repo, &other).await;
         lifecycle_interactions(&repo).await;
         session_cases(&repo).await;
         oauth_cases(&repo).await;
@@ -983,6 +1026,7 @@ mod postgres {
             unsupported_job_headers(&repo).await;
             fault_cases(&repo, &other).await;
             followup_receipts_survive_credential_revocation(&repo).await;
+            storage_quota_counts_pending_imports_and_existing_content(&repo, &other).await;
             lifecycle_interactions(&repo).await;
             session_cases(&repo).await;
             oauth_cases(&repo).await;

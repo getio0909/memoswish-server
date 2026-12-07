@@ -66,6 +66,7 @@ impl RankedPool {
 
 pub(crate) struct CandidateRequest<'a> {
     pub deck: Option<&'a str>,
+    pub due_first: bool,
     pub now: DateTime<Utc>,
     pub page: usize,
 }
@@ -91,7 +92,7 @@ impl CandidateSet {
         session: &memoswish_core::repo::FeedSession,
         request: CandidateRequest<'_>,
     ) -> CoreResult<Self> {
-        let CandidateRequest { deck, now, page } = request;
+        let CandidateRequest { deck, due_first, now, page } = request;
         // 每页最多新增 page 个阻挡目标，另保留连续性所需的最大前瞻。
         let cap = cfg.recent_window.saturating_add(page).saturating_add(16);
         let mut due = RankedPool::default();
@@ -101,7 +102,7 @@ impl CandidateSet {
         let mut surprise = Vec::new();
         let mut surprise_seen = 0;
         let mut distinct = 0;
-        let mut fairness: Option<FeedCardMetadata> = None;
+        let mut fairness: Option<(bool, FeedCardMetadata)> = None;
         let mut rng = SplitMix64::from_parts(&session.id, session.next_slot);
         let epoch = DateTime::<Utc>::UNIX_EPOCH;
         repo.visit_feed_metadata(&p.tenant_id, &p.user_id, deck, &mut |metadata| {
@@ -109,11 +110,19 @@ impl CandidateSet {
                 return Ok(());
             }
             distinct += 1;
-            if fairness.as_ref().is_none_or(|old| {
-                (metadata.last_issued_seq, metadata.created_at, &metadata.card_id)
-                    < (old.last_issued_seq, old.created_at, &old.card_id)
+            let reviewed = metadata.memory.as_ref().filter(|m| m.reps > 0).map(|m| {
+                let r = m.last_review.map_or(0.0, |review| fsrs.retrievability(days_between(review, now), m.stability));
+                (m, r)
+            });
+            let is_due =
+                reviewed.is_some_and(|(m, r)| m.due.is_some_and(|due| due <= now) || r < fsrs.desired_retention);
+            // 混排页优先在完整到期集合内选最久未发的卡；旧页对所有候选沿用同一公平顺序。
+            let deferred = due_first && !is_due;
+            if fairness.as_ref().is_none_or(|(old_deferred, old)| {
+                (deferred, metadata.last_issued_seq, metadata.created_at, &metadata.card_id)
+                    < (*old_deferred, old.last_issued_seq, old.created_at, &old.card_id)
             }) {
-                fairness = Some(metadata.clone());
+                fairness = Some((deferred, metadata.clone()));
             }
             let last_seen = session
                 .recent_card_ids
@@ -121,14 +130,9 @@ impl CandidateSet {
                 .rposition(|id| id == &metadata.card_id)
                 .map_or(-1, |position| position as i64);
             fallback.offer(&metadata, last_seen as f64, epoch, cap);
-            match &metadata.memory {
+            match reviewed {
                 None => fresh.offer(&metadata, 0.0, epoch, cap),
-                Some(memory) if memory.reps == 0 => fresh.offer(&metadata, 0.0, epoch, cap),
-                Some(memory) => {
-                    let r = memory
-                        .last_review
-                        .map_or(0.0, |review| fsrs.retrievability(days_between(review, now), memory.stability));
-                    let is_due = memory.due.is_some_and(|due| due <= now) || r < fsrs.desired_retention;
+                Some((memory, r)) => {
                     if is_due {
                         due.offer(&metadata, r, epoch, cap);
                     }
@@ -151,6 +155,7 @@ impl CandidateSet {
             Ok(())
         })
         .await?;
+        let fairness = fairness.map(|(_, m)| m);
         let fair_id = fairness.as_ref().map(|m| m.card_id.clone());
         let pools = [
             due.into_metadata(),

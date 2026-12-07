@@ -11,6 +11,7 @@ pub(crate) async fn seed(repo: &impl Repository) -> Principal {
 
 pub(crate) fn request(query: FeedQuery) -> FeedIssuanceRequest {
     FeedIssuanceRequest {
+        community_languages: None,
         query,
         new_session_id: format!("sess_{}", memoswish_core::ids::new_id()),
         legacy_request_id: memoswish_core::ids::new_id(),
@@ -48,12 +49,12 @@ pub(crate) async fn candidate(
     let policy = DeliveryPolicy::new("test-policy-v1", &serde_json::json!({"test-policy": 1})).unwrap();
     page.mode = Some("learning".into());
     page.policy_version = Some(policy.version.clone());
-    FeedIssuanceCandidate { policy: Some(policy), expected, successor, page }
+    FeedIssuanceCandidate { preview_credit: 0, previews: vec![], policy: Some(policy), expected, successor, page }
 }
 
 pub(crate) fn committed(outcome: FeedIssuanceOutcome) -> FeedPage {
     let FeedIssuanceOutcome::Committed(page) = outcome else { panic!("expected committed page") };
-    page
+    page.learning
 }
 
 pub(crate) fn continuation(page: &FeedPage) -> FeedIssuanceRequest {

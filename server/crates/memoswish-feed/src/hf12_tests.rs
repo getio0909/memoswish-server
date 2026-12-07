@@ -115,9 +115,9 @@ async fn hf12_retry_causes_count_once_per_attempt_including_exhaustion() {
         Err(CoreError::FeedRetry(FeedRetryCause::DatabaseBusyLocked)),
         Err(CoreError::FeedRetry(FeedRetryCause::Other)),
         Err(CoreError::Unavailable("private SQL/request/tenant payload".into())),
-        Ok(FeedIssuanceOutcome::Committed(page.clone())),
+        Ok(FeedIssuanceOutcome::Committed(page.clone().into())),
     ].into_iter();
-    assert_eq!(retry_issuance(&counts, || std::future::ready(results.next().unwrap())).await.unwrap(), page);
+    assert_eq!(retry_issuance(&counts, || std::future::ready(results.next().unwrap())).await.unwrap().learning, page);
     assert_eq!(*counts.0.lock().unwrap(), [FeedRetryCause::StateMismatch, FeedRetryCause::SessionRevision,
         FeedRetryCause::DatabaseBusyLocked, FeedRetryCause::Other, FeedRetryCause::Other]);
     let counts = Counts::default();
@@ -182,7 +182,7 @@ async fn hf12_candidate_queries_preserve_busy_cause_through_retry_accounting() {
                         assert!(matches!(error, CoreError::FeedRetry(FeedRetryCause::DatabaseBusyLocked)));
                         return Err(error);
                     }
-                    Ok(FeedIssuanceOutcome::Committed(examples::sample_feed_page()))
+                    Ok(FeedIssuanceOutcome::Committed(examples::sample_feed_page().into()))
                 }
             }).await;
             let expected = if exhaust { TRANSACTION_ATTEMPTS } else { 2 };
@@ -194,7 +194,7 @@ async fn hf12_candidate_queries_preserve_busy_cause_through_retry_accounting() {
                 assert_eq!(error.public_message(), "temporarily unavailable");
                 holder.lock().await.take().unwrap().rollback().await.unwrap();
             } else {
-                assert_eq!(result.unwrap(), examples::sample_feed_page());
+                assert_eq!(result.unwrap().learning, examples::sample_feed_page());
             }
         }
         blocker.close().await;

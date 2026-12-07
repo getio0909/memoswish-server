@@ -66,6 +66,126 @@ fn assert_locked(output: std::process::Output) {
 }
 
 #[tokio::test]
+async fn asset_verify_accepts_hosted_policy_with_derived_urls() {
+    use memoswish_auth::{AuthConfig, AuthService};
+    use memoswish_core::{privacy::PrivacyRepo, store::ObjectStore};
+    use memoswish_protocol::{DeploymentMode, PrivacyUpdate, RegisterRequest, examples};
+    use std::sync::Arc;
+
+    let installation = Installation::new();
+    let repo = Arc::new(SqliteRepository::connect(&installation.url()).await.unwrap());
+    let mut cfg = memoswishd::Config {
+        data_dir: installation.0.clone(),
+        mode: DeploymentMode::MultiTenant,
+        jwt_secret: Some("synthetic-maintenance-signing-key".into()),
+        privacy: examples::sample_privacy_policy(),
+        legal: memoswishd::LegalPagesConfig {
+            enabled: true,
+            public_base_url: "https://community.example.com/learn".into(),
+            acceptable_use_version: "aup-v1".into(),
+            effective_date: "2026-12-06".into(),
+            operator_name: "Example Operator".into(),
+            operator_contact: "operator@example.com".into(),
+            report_contact: "reports@example.com".into(),
+            service_region: "Example Region".into(),
+            shutdown_notice_days: 14,
+            retention: memoswishd::LegalRetentionConfig {
+                backup_max_age_days: 30,
+                access_log_days: 14,
+                expired_auth_metadata_days: 7,
+                erasure_target_days: 30,
+            },
+        },
+        ..Default::default()
+    };
+    cfg.privacy.privacy_url.clear();
+    cfg.privacy.terms_url.clear();
+    let config_file = installation.0.join("hosted.toml");
+    let mut toml = toml::Value::try_from(&cfg).unwrap();
+    let privacy = toml.get_mut("privacy").unwrap().as_table_mut().unwrap();
+    privacy.remove("privacy_url");
+    privacy.remove("terms_url");
+    std::fs::write(&config_file, toml::to_string(&toml).unwrap()).unwrap();
+
+    // 由测试运营者预置账户，保留托管模式原有的公开注册限制。
+    let provisioner = AuthService::new(
+        repo.clone(),
+        AuthConfig {
+            mode: cfg.mode,
+            jwt_secret: cfg.jwt_secret.clone().unwrap(),
+            jwt_ttl_secs: cfg.jwt_ttl_secs,
+            registration_open: true,
+            default_plan: cfg.default_plan.clone(),
+        },
+    )
+    .unwrap();
+    let session = provisioner
+        .register_session(&RegisterRequest {
+            email: "learner@example.com".into(),
+            password: "synthetic-test-password".into(),
+            display_name: "Test Learner".into(),
+            tenant_name: None,
+        })
+        .await
+        .unwrap();
+    let memberships = provisioner.session_memberships(&session.access_token).await.unwrap();
+    let workspace =
+        provisioner.select_session_workspace(&session.access_token, &memberships[0].tenant_id).await.unwrap();
+    let principal = provisioner.authenticate(Some(&workspace.access_token)).await.unwrap();
+    let policy = cfg.effective_privacy_policy();
+    repo.privacy_install_policy(&policy).await.unwrap();
+    let auth = provisioner.with_privacy_policy(policy.clone()).unwrap();
+    let deck = examples::sample_deck();
+    repo.insert_deck(&principal.tenant_id, &deck).await.unwrap();
+    let key = format!("tenants/{}/imports/verify.png", principal.tenant_id);
+    let store = memoswish_storage::LocalDiskStore::new(cfg.assets_dir(), "/assets");
+    let mut card = examples::sample_card();
+    card.deck_id = deck.id;
+    card.tts = None;
+    card.bgm = None;
+    card.visual.image = Some(store.put(&key, b"synthetic asset".to_vec(), "image/png").await.unwrap());
+    repo.insert_card(&principal.tenant_id, &card).await.unwrap();
+    let verify = || {
+        installation
+            .cli()
+            .arg("--config")
+            .arg(&config_file)
+            .args(["asset-verify", "--key", &key, "--surface", "content", "--owner", &card.id])
+            .env("MEMOSWISH_TOKEN", &workspace.access_token)
+            .output()
+            .unwrap()
+    };
+    let before = verify();
+    assert!(!before.status.success());
+    assert!(String::from_utf8_lossy(&before.stderr).contains("current notice, terms and adult region"));
+
+    for (kind, version, value) in [
+        ("notice", &policy.notice_version, ""),
+        ("terms", &policy.terms_version, ""),
+        ("age", &policy.notice_version, policy.allowed_regions[0].as_str()),
+    ] {
+        let state = auth.privacy_state(&principal).await.unwrap();
+        auth.update_privacy(
+            &principal,
+            &PrivacyUpdate {
+                expected_revision: state.revision,
+                kind: kind.into(),
+                version: version.clone(),
+                decision: true,
+                value: value.into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let after = verify();
+    assert!(after.status.success(), "{}", String::from_utf8_lossy(&after.stderr));
+    let manifest: serde_json::Value = serde_json::from_slice(&after.stdout).unwrap();
+    assert_eq!(manifest["verified"], true);
+    repo.pool().close().await;
+}
+
+#[tokio::test]
 async fn retention_and_restore_cli_are_locked_bounded_and_do_not_start_workers() {
     let installation = Installation::new();
     let repo = SqliteRepository::connect(&installation.url()).await.unwrap();
@@ -666,5 +786,161 @@ async fn retention_registration_is_explicit_durable_and_does_not_enable_on_previ
     assert!(!invalid.status.success());
     assert!(!String::from_utf8_lossy(&invalid.stderr).contains("PRIVATE_SENTINEL"));
     installation.assert_no_startup();
+    repo.pool().close().await;
+}
+
+#[tokio::test]
+async fn signup_account_delete_cli_revokes_only_target_and_leaves_durable_erasure() {
+    use memoswish_auth::{AuthConfig, AuthService};
+    use memoswish_protocol::{DeploymentMode, LoginRequest, RegisterRequest};
+    use std::sync::Arc;
+
+    let installation = Installation::new();
+    let repo = Arc::new(SqliteRepository::connect(&installation.url()).await.unwrap());
+    let auth = AuthService::new(
+        repo.clone(),
+        AuthConfig {
+            mode: DeploymentMode::MultiTenant,
+            jwt_secret: "synthetic-operator-account-test-key".into(),
+            jwt_ttl_secs: 3600,
+            registration_open: true,
+            default_plan: "self_hosted".into(),
+        },
+    )
+    .unwrap();
+    let register = |name: &str| RegisterRequest {
+        email: format!("{name}@example.com"),
+        password: "synthetic-password".into(),
+        display_name: name.into(),
+        tenant_name: None,
+    };
+    let request = register("target");
+    let target = auth.register(&request).await.unwrap();
+    let peer = auth.register(&register("peer")).await.unwrap();
+    let login = LoginRequest { email: request.email, password: request.password };
+    let session = auth.login_session(&login).await.unwrap();
+    let p = auth.authenticate(Some(&target.access_token)).await.unwrap();
+    let token = auth.create_api_token(&p, "Synthetic key", vec!["*".into()], None).await.unwrap();
+    let delete = |workspace: &str| {
+        installation
+            .cli()
+            .env("MEMOSWISH_MODE", "multi_tenant")
+            .args(["account-delete", "--user-id", &p.user_id, "--confirm-workspace", workspace])
+            .output()
+            .unwrap()
+    };
+    let lock = installation.lock();
+    assert_locked(delete(&p.tenant_id));
+    drop(lock);
+    let mismatch = delete(&peer.user.tenant_id);
+    assert!(!mismatch.status.success());
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("exact exclusive workspace confirmations"));
+    assert!(auth.authenticate(Some(&target.access_token)).await.is_ok());
+    assert!(repo.account_erasure_jobs().await.unwrap().is_empty());
+    let removed = delete(&p.tenant_id);
+    assert!(removed.status.success(), "{}", String::from_utf8_lossy(&removed.stderr));
+    assert!(repo.account_by_id(&p.user_id).await.unwrap().is_none());
+    assert!(repo.account_erased_tenant(&p.tenant_id).await.unwrap());
+    assert!(!repo.account_erased_tenant(&peer.user.tenant_id).await.unwrap());
+    assert!(auth.login(&login).await.is_err());
+    assert!(auth.refresh_session(&session.refresh_token).await.is_err());
+    for revoked in [&target.access_token, &session.access_token, &token.plaintext] {
+        assert!(auth.authenticate(Some(revoked)).await.is_err());
+    }
+    assert!(auth.authenticate(Some(&peer.access_token)).await.is_ok());
+    let jobs = repo.account_erasure_jobs().await.unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs.iter().any(|job| job.tenant_id.as_deref() == Some(&p.tenant_id) && job.purge_assets));
+    assert!(!delete(&p.tenant_id).status.success());
+    installation.assert_no_startup();
+    repo.pool().close().await;
+}
+
+#[tokio::test]
+async fn signup_operator_deletes_app_account_using_ids_from_registration_log() {
+    use memoswish_protocol::{ServerInfo, SessionResponse};
+    use rustix::process::{Pid, Signal, kill_process};
+    use serde_json::json;
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    let installation = Installation::new();
+    let config = installation.0.join("memoswishd.toml");
+    std::fs::write(
+        &config,
+        "mode = 'multi_tenant'\nregistration_open = true\nseed_demo = false\n[tts]\nauto_detect_espeak = false\n",
+    )
+    .unwrap();
+    let cli = || {
+        let mut command = installation.cli();
+        command.arg("--config").arg(&config);
+        command
+    };
+    let mut server = tokio::process::Command::from(cli())
+        .args(["--bind", "127.0.0.1:0", "serve"])
+        .env("RUST_LOG", "warn,memoswish::runtime=info,memoswish::auth::service=info")
+        .env("NO_COLOR", "1")
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(server.stderr.take().unwrap());
+    let mut log = String::new();
+    let addr = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let mut line = String::new();
+            assert_ne!(stderr.read_line(&mut line).await.unwrap(), 0, "daemon exited before listening: {log}");
+            log.push_str(&line);
+            if line.contains("memoswishd listening (HTTP API + /mcp)") {
+                break line.split_whitespace().find_map(|field| field.strip_prefix("addr=")).unwrap().to_owned();
+            }
+        }
+    })
+    .await
+    .expect("daemon did not start");
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+    let info: ServerInfo = client.get(format!("{base}/v1/server-info")).send().await.unwrap().json().await.unwrap();
+    assert!(info.registration_open && info.opaque_sessions);
+
+    let email = "opaque-target@example.com";
+    let password = "synthetic-opaque-password";
+    let display_name = "Synthetic Opaque Account";
+    let request = json!({"email":email,"password":password,"display_name":display_name});
+    let register = || client.post(format!("{base}/v1/auth/sessions/register")).json(&request).send();
+    let session: SessionResponse = register().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(session.account.email, email);
+    assert!(session.workspace.is_none());
+    assert_eq!(register().await.unwrap().status(), reqwest::StatusCode::CONFLICT);
+
+    let pid = Pid::from_raw(server.id().unwrap().try_into().unwrap()).unwrap();
+    kill_process(pid, Signal::TERM).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), stderr.read_to_string(&mut log)).await.unwrap().unwrap();
+    assert!(server.wait().await.unwrap().success(), "{log}");
+
+    let mut events = log.lines().filter_map(|line| line.split_once("tenant registered ").map(|(_, fields)| fields));
+    let event: Vec<_> =
+        events.next().expect("opaque registration must emit the operator event").split_whitespace().collect();
+    assert_eq!(event.len(), 2, "registration event must only contain IDs");
+    assert!(events.next().is_none(), "duplicate registration must not emit a success event");
+    let user = event.iter().find_map(|field| field.strip_prefix("user_id=")).unwrap();
+    let tenant = event.iter().find_map(|field| field.strip_prefix("tenant_id=")).unwrap();
+    assert_eq!(user, session.account.user_id);
+    for private in [email, password, display_name, session.access_token.as_str(), session.refresh_token.as_str()] {
+        assert!(!log.contains(private), "daemon log contains registration data or a credential");
+    }
+
+    let output = cli().args(["account-delete", "--user-id", user, "--confirm-workspace", tenant]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let repo = SqliteRepository::open_runtime_with_max_connections(&installation.url(), 1).await.unwrap();
+    assert!(repo.account_by_id(user).await.unwrap().is_none());
+    assert!(repo.account_erased_tenant(tenant).await.unwrap());
+    assert!(
+        repo.account_erasure_jobs()
+            .await
+            .unwrap()
+            .iter()
+            .any(|job| { job.tenant_id.as_deref() == Some(tenant) && job.purge_assets })
+    );
     repo.pool().close().await;
 }

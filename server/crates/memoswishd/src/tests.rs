@@ -1925,7 +1925,12 @@ async fn personal_library_http_commands_and_wire_ack() {
 #[path = "tests/asset_streaming.rs"]
 mod asset_streaming;
 
+mod community;
+mod community_mix;
 mod learning_controls;
+mod moderation;
 
 #[path = "tests/hf12.rs"]
 mod hf12;
+
+mod signup;

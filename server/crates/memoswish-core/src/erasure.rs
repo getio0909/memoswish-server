@@ -59,4 +59,6 @@ pub trait ErasureRepo: Send + Sync {
     async fn register_managed_put(&self, tenant: &str, store_id: &str, key: &str) -> CoreResult<ErasureObject>;
     async fn prepare_managed_compensation(&self, object: &ErasureObject) -> CoreResult<()>;
     async fn record_managed_put(&self, object: &ErasureObject, version: &ObjectVersion) -> CoreResult<()>;
+    /// 仅在存储明确拒绝写入且没有物理副作用时撤下预登记。
+    async fn discard_unwritten_managed_put(&self, object: &ErasureObject) -> CoreResult<()>;
 }

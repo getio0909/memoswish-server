@@ -4,6 +4,8 @@ use chrono::{DateTime, TimeZone, Utc};
 
 use crate::*;
 
+mod community;
+
 fn ts(secs: i64) -> DateTime<Utc> {
     Utc.timestamp_opt(1_790_000_000 + secs, 0).single().expect("valid timestamp")
 }
@@ -365,7 +367,13 @@ pub fn sample_card_explanation() -> CardExplanation {
 
 /// 示例卡组内容包。
 pub fn sample_deck_pack() -> DeckPack {
-    DeckPack { version: "1.0".into(), deck: sample_deck(), cards: vec![sample_card()], exported_at: ts(7_500) }
+    DeckPack {
+        community_notice: None,
+        version: "1.0".into(),
+        deck: sample_deck(),
+        cards: vec![sample_card()],
+        exported_at: ts(7_500),
+    }
 }
 
 /// 所有 fixture，键为文件名（不含扩展名）。
@@ -924,6 +932,9 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
         ("auth-response", v(sample_auth_response())),
         ("api-error", v(sample_api_error())),
     ]
+    .into_iter()
+    .chain(community::fixtures())
+    .collect()
 }
 
 /// 零成员账户没有工作区字段。
@@ -940,16 +951,29 @@ pub fn sample_tts_submission() -> crate::TtsSubmission {
         disposition: crate::TtsDisposition::Attached,
         resulting_revision: Some(2),
         asset_id: Some("asset-1".into()),
+        error_code: None,
+    };
+    let quota_failure = crate::TtsAttachmentReceipt {
+        item_id: "item-2".into(),
+        card_id: "card-2".into(),
+        expected_revision: 1,
+        disposition: crate::TtsDisposition::Failed,
+        resulting_revision: None,
+        asset_id: None,
+        error_code: Some(crate::TtsReceiptErrorCode::StorageQuotaExceeded),
     };
     crate::TtsSubmission {
         request_id: "request-1".into(),
         complete: true,
-        items: vec![crate::TtsSubmissionItem {
-            item_id: "item-1".into(),
-            card_id: "card-1".into(),
-            expected_revision: 1,
-            receipt: Some(receipt),
-        }],
+        items: [receipt, quota_failure]
+            .into_iter()
+            .map(|receipt| crate::TtsSubmissionItem {
+                item_id: receipt.item_id.clone(),
+                card_id: receipt.card_id.clone(),
+                expected_revision: receipt.expected_revision,
+                receipt: Some(receipt),
+            })
+            .collect(),
     }
 }
 

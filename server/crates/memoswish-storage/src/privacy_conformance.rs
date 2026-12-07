@@ -64,6 +64,7 @@ async fn suite(repo: &impl memoswish_core::repo::Repository) {
     deck.id = memoswish_core::ids::new_id();
     deck.card_count = 0;
     let work = memoswish_core::imports::ImportWork {
+        community_notice: None,
         result: serde_json::to_value(&deck).unwrap(),
         deck,
         cards: vec![],
@@ -509,6 +510,7 @@ async fn retire_speech_cases(repo: &impl memoswish_core::repo::Repository) -> Ve
                 disposition: memoswish_protocol::tts::TtsDisposition::Failed,
                 resulting_revision: None,
                 asset_id: None,
+                error_code: None,
             });
             cases.push(RetiredSpeech {
                 principal: p,

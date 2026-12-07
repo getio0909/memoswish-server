@@ -1,0 +1,256 @@
+use super::*;
+
+pub(super) fn fixtures() -> Vec<(&'static str, serde_json::Value)> {
+    let public_deck_id = "public-deck-7".to_owned();
+    let author = PublicAuthor { public_author_id: "author-8c9".into(), pseudonym: "Paper Kite".into() };
+    let snapshot = PublicDeckSnapshot {
+        title: "Squares".into(),
+        description: "A short geometry lesson".into(),
+        tags: vec!["geometry".into()],
+        language: "en".into(),
+        difficulty: Some("introductory".into()),
+        bgm_preset_id: Some(CommunityBgmPreset::BgmCalmPad),
+        cards: vec![PublicCardSnapshot {
+            front: vec![
+                PublicBlock::Text { text: "How do we find the area?".into() },
+                PublicBlock::Math { latex: "s^2".into(), display: true },
+            ],
+            back: vec![
+                PublicBlock::Code { language: "text".into(), source: "s * s".into(), highlight_lines: vec![1] },
+                PublicBlock::Quote { text: "Multiply side by side.".into(), source: Some("Lesson notes".into()) },
+                PublicBlock::List { items: vec!["Measure a side".into(), "Square it".into()], ordered: true },
+                PublicBlock::Table {
+                    header: vec!["Side".into(), "Area".into()],
+                    rows: vec![vec!["3".into(), "9".into()]],
+                },
+            ],
+        }],
+        attribution: PublicAttribution {
+            author: author.clone(),
+            license: CommunityLicense::CcBySa40,
+            credits: "Paper Kite".into(),
+            sources: vec!["Original lesson".into()],
+            rights_statement: "Original text and examples".into(),
+            modification_note: "Added a table".into(),
+        },
+    };
+    let target = PublicationTarget::Update { public_deck_id: public_deck_id.clone(), expected_version: 1 };
+    let summary = PublicDeckSummary {
+        public_deck_id: public_deck_id.clone(),
+        public_version: 2,
+        title: snapshot.title.clone(),
+        description: snapshot.description.clone(),
+        tags: snapshot.tags.clone(),
+        language: snapshot.language.clone(),
+        difficulty: snapshot.difficulty.clone(),
+        author: author.clone(),
+        card_count: 1,
+        added_by_count: 3,
+    };
+    let receipt = CommunityProposalReceipt {
+        proposal_id: "proposal-7".into(),
+        // 绑定示例账户、工作区、客户端和授权，按规范字节计算摘要。
+        snapshot_digest: SnapshotDigest::try_from(
+            "8aecfb5143a16679fe60d13933762e9cc96b3a3c62910d8469e3eb6422350c7c".to_owned(),
+        )
+        .unwrap(),
+        confirmation_url: "https://example.com/community/confirm/proposal-7".into(),
+        expires_at: sample_feed_page().generated_at,
+    };
+    let preview = CommunityPreview {
+        public_deck_id: public_deck_id.clone(),
+        public_version: 2,
+        card_index: 0,
+        snapshot: snapshot.clone(),
+        delivery_id: (),
+    };
+    let mut page = sample_feed_page();
+    let learning = page.items.remove(0);
+    page.prefetch.entries.retain(|entry| entry.slot == learning.slot);
+    let mut pack = sample_deck_pack();
+    pack.community_notice = Some(CommunityDeckNotice {
+        origin: CommunityFork { public_deck_id: public_deck_id.clone(), public_version: 2 },
+        attribution: snapshot.attribution.clone(),
+    });
+    vec![
+        ("deck-pack-community", serde_json::to_value(pack).unwrap()),
+        (
+            "community-list-query",
+            serde_json::to_value(CommunityListQuery { cursor: Some("list-next".into()), limit: Some(10) }).unwrap(),
+        ),
+        (
+            "community-subscriptions-page",
+            serde_json::to_value(CommunitySubscriptionsPage {
+                items: vec![CommunitySubscriptionEntry { deck: summary.clone(), has_new_version: true }],
+                next_cursor: Some("subscriptions-next".into()),
+            })
+            .unwrap(),
+        ),
+        (
+            "community-author-profile",
+            serde_json::to_value(CommunityAuthorProfile { author: Some(author.clone()) }).unwrap(),
+        ),
+        (
+            "community-author-profile-update",
+            serde_json::to_value(CommunityAuthorProfileUpdate { pseudonym: author.pseudonym.clone() }).unwrap(),
+        ),
+        (
+            "community-hidden-decks-page",
+            serde_json::to_value(CommunityHiddenDecksPage {
+                public_deck_ids: vec![public_deck_id.clone()],
+                next_cursor: None,
+            })
+            .unwrap(),
+        ),
+        (
+            "community-blocked-authors-page",
+            serde_json::to_value(CommunityBlockedAuthorsPage {
+                public_author_ids: vec![author.public_author_id.clone()],
+                next_cursor: None,
+            })
+            .unwrap(),
+        ),
+        ("public-deck-snapshot", serde_json::to_value(snapshot.clone()).unwrap()),
+        (
+            "public-deck-detail",
+            serde_json::to_value(PublicDeckDetail {
+                public_deck_id: public_deck_id.clone(),
+                public_version: 2,
+                added_by_count: 3,
+                snapshot: snapshot.clone(),
+            })
+            .unwrap(),
+        ),
+        (
+            "public-catalog-query",
+            serde_json::to_value(PublicCatalogQuery {
+                language: Some("en".into()),
+                tag: Some("geometry".into()),
+                difficulty: Some("introductory".into()),
+                cursor: None,
+                limit: Some(5),
+            })
+            .unwrap(),
+        ),
+        (
+            "public-catalog-page",
+            serde_json::to_value(PublicCatalogPage { items: vec![summary], next_cursor: Some("catalog-next".into()) })
+                .unwrap(),
+        ),
+        (
+            "community-proposal-request",
+            serde_json::to_value(CommunityProposalRequest {
+                target: target.clone(),
+                source_deck_id: "source".into(),
+                source_deck_revision: 4,
+                cards: vec![CommunitySourceCard { card_id: "card".into(), revision: 3 }],
+                title: snapshot.title.clone(),
+                description: snapshot.description.clone(),
+                tags: snapshot.tags.clone(),
+                language: snapshot.language.clone(),
+                difficulty: snapshot.difficulty.clone(),
+                bgm_preset_id: snapshot.bgm_preset_id.clone(),
+                pseudonym: author.pseudonym.clone(),
+                credits: snapshot.attribution.credits.clone(),
+                sources: snapshot.attribution.sources.clone(),
+                rights_statement: snapshot.attribution.rights_statement.clone(),
+                modification_note: snapshot.attribution.modification_note.clone(),
+            })
+            .unwrap(),
+        ),
+        ("community-proposal-receipt", serde_json::to_value(receipt.clone()).unwrap()),
+        (
+            "community-proposal-preview",
+            serde_json::to_value(CommunityProposalPreview {
+                receipt: receipt.clone(),
+                target: target.into(),
+                snapshot: snapshot.clone(),
+                omitted_items: vec!["image".into()],
+                client_label: Some("Example client".into()),
+            })
+            .unwrap(),
+        ),
+        (
+            "community-approval",
+            serde_json::to_value(CommunityApproval {
+                proposal_id: receipt.proposal_id,
+                snapshot_digest: receipt.snapshot_digest,
+                license: CommunityLicense::CcBySa40,
+            })
+            .unwrap(),
+        ),
+        (
+            "community-unpublish",
+            serde_json::to_value(CommunityUnpublish { public_deck_id: public_deck_id.clone(), expected_version: 2 })
+                .unwrap(),
+        ),
+        (
+            "community-fork",
+            serde_json::to_value(CommunityFork { public_deck_id: public_deck_id.clone(), public_version: 2 }).unwrap(),
+        ),
+        (
+            "community-fork-receipt",
+            serde_json::to_value(CommunityForkReceipt {
+                public_deck_id: public_deck_id.clone(),
+                public_version: 2,
+                deck_id: "copy".into(),
+            })
+            .unwrap(),
+        ),
+        (
+            "community-subscription",
+            serde_json::to_value(CommunitySubscription { public_deck_id: public_deck_id.clone(), subscribed: true })
+                .unwrap(),
+        ),
+        (
+            "community-report",
+            serde_json::to_value(CommunityReport {
+                public_deck_id: public_deck_id.clone(),
+                public_version: 2,
+                reason: "Missing source".into(),
+            })
+            .unwrap(),
+        ),
+        ("community-hide", serde_json::to_value(CommunityHide { public_deck_id, hidden: true }).unwrap()),
+        (
+            "community-block",
+            serde_json::to_value(CommunityBlock { public_author_id: author.public_author_id, blocked: true }).unwrap(),
+        ),
+        (
+            "account-feed-preferences",
+            serde_json::to_value(AccountFeedPreferences { only_own_knowledge: false }).unwrap(),
+        ),
+        (
+            "account-feed-preference-update",
+            serde_json::to_value(AccountFeedPreferenceUpdate { only_own_knowledge: true }).unwrap(),
+        ),
+        (
+            "mixed-feed-page",
+            serde_json::to_value(MixedFeedPage {
+                mode: page.mode,
+                policy_version: page.policy_version,
+                session_id: page.session_id,
+                items: vec![
+                    MixedFeedItem::Learning(Box::new(learning)),
+                    MixedFeedItem::CommunityPreview(Box::new(preview.clone())),
+                ],
+                next_cursor: "mixed-next".into(),
+                prefetch: page.prefetch,
+                generated_at: page.generated_at,
+            })
+            .unwrap(),
+        ),
+        (
+            "anonymous-community-feed",
+            serde_json::to_value(AnonymousCommunityFeed {
+                items: vec![preview],
+                next_cursor: Some("guest-next".into()),
+            })
+            .unwrap(),
+        ),
+        (
+            "feed-query-community",
+            serde_json::to_value(FeedQuery { include_community: Some(true), ..Default::default() }).unwrap(),
+        ),
+    ]
+}

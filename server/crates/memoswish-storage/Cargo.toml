@@ -22,6 +22,9 @@ postgres = ["sqlx/postgres", "sqlx/tls-rustls-ring-webpki"]
 s3 = ["dep:base64", "dep:rusty-s3", "dep:jiff", "dep:reqwest", "dep:quick-xml"]
 
 [dependencies]
+aho-corasick = "1"
+percent-encoding.workspace = true
+url.workspace = true
 cap-std = "=4.0.3"
 libc = "0.2"
 base64 = { workspace = true, optional = true }

@@ -38,9 +38,15 @@ impl Config {
     /// CLI 覆盖后和任何安装写入前都必须校验。
     pub fn validate(&self) -> anyhow::Result<()> {
         self.validate_runtime_values()?;
-        memoswish_core::privacy::validate_policy(&self.privacy)?;
         anyhow::ensure!(
-            !self.privacy.hosted || self.mode == DeploymentMode::MultiTenant,
+            !self.legal.enabled || self.mode == DeploymentMode::MultiTenant,
+            "legal.enabled requires mode = \"multi_tenant\""
+        );
+        self.legal.validate(&self.privacy)?;
+        let privacy = self.effective_privacy_policy();
+        memoswish_core::privacy::validate_policy(&privacy)?;
+        anyhow::ensure!(
+            !privacy.hosted || self.mode == DeploymentMode::MultiTenant,
             "hosted privacy enforcement requires authenticated multi-tenant mode"
         );
         anyhow::ensure!(
@@ -62,7 +68,7 @@ impl Config {
             "disabled password profile requires registration_open=false"
         );
         self.sessions.validate()?;
-        self.diagnostic_forwarding.validate(&self.privacy)?;
+        self.diagnostic_forwarding.validate(&privacy)?;
         self.password_work.validate()?;
         anyhow::ensure!(
             self.password_work.workers >= 2,
@@ -71,6 +77,17 @@ impl Config {
         self.proxy_trust.validate()?;
         crate::auth_defenses::AuthAdmission::build(&self.admission)?;
         anyhow::ensure!((1..=100).contains(&self.import_staging_limit), "import staging limit must be 1..=100");
+        anyhow::ensure!(self.tenant_import_quota_bytes >= 0, "tenant_import_quota_bytes must be nonnegative");
+        anyhow::ensure!(
+            self.tenant_asset_quota_bytes == 0
+                || (self.profile == Profile::Embedded && self.object_store.backend == "local"),
+            "tenant_asset_quota_bytes requires embedded profile and local object storage"
+        );
+        anyhow::ensure!(
+            (self.tenant_asset_quota_bytes == 0 && self.tenant_import_quota_bytes == 0)
+                || self.mode == memoswish_protocol::DeploymentMode::MultiTenant,
+            "tenant storage quotas require multi_tenant mode"
+        );
         let db = memoswish_storage::DatabaseKind::from_url(&self.database_url())
             .map_err(|_| anyhow::anyhow!("unsupported database URL"))?;
         anyhow::ensure!(

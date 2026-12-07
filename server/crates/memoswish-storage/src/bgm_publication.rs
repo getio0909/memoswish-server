@@ -123,6 +123,15 @@ macro_rules! bgm_impl {
                     sqlx::query("UPDATE background_jobs SET state=CASE WHEN EXISTS(SELECT 1 FROM asset_upload_attempts a JOIN asset_upload_intents i ON i.tenant_id=a.tenant_id AND i.id=a.intent_id WHERE a.tenant_id=$1 AND a.intent_id=$2 AND a.id<>i.published_attempt AND a.outcome<>'cleaned') THEN CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'queued' END ELSE 'succeeded' END,token=NULL,worker=NULL,lease_until_ms=0 WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(&claim.job_id).execute(&mut *tx).await.map_err(db_error)?;
                     tx.commit().await.map_err(db_error)
                 }
+                async fn reject_bgm_storage_quota(&self, tenant:&str, claim:&JobClaim) -> CoreResult<()> {
+                    let mut tx=self.asset_tx().await?;Self::asset_fence(&mut tx,tenant,claim).await?;
+                    let result=serde_json::to_string(&BgmFailure::StorageQuota).map_err(CoreError::internal)?;
+                    sqlx::query("UPDATE bgm_publications SET outcome='rejected',audio=NULL,authority='{}',result=$3 WHERE tenant_id=$1 AND id=$2 AND outcome='pending'")
+                        .bind(tenant).bind(&claim.job_id).bind(result).execute(&mut *tx).await.map_err(db_error)?;
+                    sqlx::query("UPDATE background_jobs SET state='dead',token=NULL,worker=NULL,lease_until_ms=0 WHERE tenant_id=$1 AND id=$2")
+                        .bind(tenant).bind(&claim.job_id).execute(&mut *tx).await.map_err(db_error)?;
+                    tx.commit().await.map_err(db_error)
+                }
                 async fn pending_bgm(&self, after: Option<(&str,&str)>, limit: i64) -> CoreResult<Vec<(String,String)>> {
                     if !(1..=100).contains(&limit) {return Err(CoreError::invalid("invalid BGM recovery page size"));}
                     let (tenant,id)=after.unwrap_or(("",""));

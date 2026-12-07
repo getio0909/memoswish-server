@@ -20,6 +20,7 @@ allowed_hosts = ["learn.example.com"]
 allowed_origins = ["https://learn.example.com"]
 
 [oauth]
+# 子路径部署时将安装路径加到以下三个地址的域名后；上面的 Origin 仅含协议与主机。
 enabled = true
 issuer = "https://learn.example.com"
 public_base_url = "https://learn.example.com"

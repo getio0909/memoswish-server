@@ -1,0 +1,371 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CommunityProposalPreview",
+  "type": "object",
+  "properties": {
+    "client_label": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "omitted_items": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "receipt": {
+      "$ref": "#/$defs/CommunityProposalReceipt"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/PublicDeckSnapshot"
+    },
+    "target": {
+      "$ref": "#/$defs/PublicationTargetPreview"
+    }
+  },
+  "required": [
+    "receipt",
+    "target",
+    "snapshot",
+    "omitted_items"
+  ],
+  "$defs": {
+    "CommunityLicense": {
+      "type": "string",
+      "enum": [
+        "CC-BY-SA-4.0"
+      ]
+    },
+    "CommunityProposalReceipt": {
+      "type": "object",
+      "properties": {
+        "confirmation_url": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "proposal_id": {
+          "type": "string"
+        },
+        "snapshot_digest": {
+          "$ref": "#/$defs/SnapshotDigest"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "snapshot_digest",
+        "confirmation_url",
+        "expires_at"
+      ]
+    },
+    "PublicAttribution": {
+      "type": "object",
+      "properties": {
+        "author": {
+          "$ref": "#/$defs/PublicAuthor"
+        },
+        "credits": {
+          "type": "string"
+        },
+        "license": {
+          "$ref": "#/$defs/CommunityLicense"
+        },
+        "modification_note": {
+          "type": "string"
+        },
+        "rights_statement": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "author",
+        "license",
+        "credits",
+        "sources",
+        "rights_statement",
+        "modification_note"
+      ]
+    },
+    "PublicAuthor": {
+      "type": "object",
+      "properties": {
+        "pseudonym": {
+          "type": "string"
+        },
+        "public_author_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "public_author_id",
+        "pseudonym"
+      ]
+    },
+    "PublicBlock": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "highlight_lines": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "language": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "code"
+            }
+          },
+          "required": [
+            "type",
+            "language",
+            "source"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "display": {
+              "type": "boolean",
+              "default": false
+            },
+            "latex": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "math"
+            }
+          },
+          "required": [
+            "type",
+            "latex"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "quote"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "ordered": {
+              "type": "boolean",
+              "default": false
+            },
+            "type": {
+              "type": "string",
+              "const": "list"
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "header": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "table"
+            }
+          },
+          "required": [
+            "type",
+            "rows"
+          ]
+        }
+      ]
+    },
+    "PublicCardSnapshot": {
+      "type": "object",
+      "properties": {
+        "back": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PublicBlock"
+          }
+        },
+        "front": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PublicBlock"
+          }
+        }
+      },
+      "required": [
+        "front",
+        "back"
+      ]
+    },
+    "PublicDeckSnapshot": {
+      "type": "object",
+      "properties": {
+        "attribution": {
+          "$ref": "#/$defs/PublicAttribution"
+        },
+        "bgm_preset_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PublicCardSnapshot"
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "difficulty": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "language": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "description",
+        "tags",
+        "language",
+        "cards",
+        "attribution"
+      ]
+    },
+    "PublicationTargetPreview": {
+      "description": "本人读取的提案动作允许附加说明字段。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "publish"
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "update"
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "public_deck_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "public_deck_id",
+            "expected_version"
+          ]
+        }
+      ]
+    },
+    "SnapshotDigest": {
+      "description": "服务端保存的规范提案的 SHA-256，小写十六进制。",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

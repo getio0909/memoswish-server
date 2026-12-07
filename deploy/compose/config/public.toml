@@ -21,6 +21,7 @@ allowed_origins = ["https://learn.example.com"]
 
 [oauth]
 enabled = true
+# 只有设置安装路径时，public.sh 才会从域名与安装路径派生以下地址。
 issuer = "https://learn.example.com"
 public_base_url = "https://learn.example.com"
 mcp_resource = "https://learn.example.com/mcp"

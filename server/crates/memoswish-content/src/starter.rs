@@ -61,5 +61,5 @@ pub fn pack(id: &str) -> memoswish_core::CoreResult<DeckPack> {
         updated_at: now,
     })
     .collect();
-    Ok(DeckPack { version: "1.0".into(), deck, cards, exported_at: now })
+    Ok(DeckPack { community_notice: None, version: "1.0".into(), deck, cards, exported_at: now })
 }

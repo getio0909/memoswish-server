@@ -22,6 +22,8 @@ pub enum CoreError {
     SessionExpired,
     #[error("quota exceeded: {0}")]
     QuotaExceeded(String),
+    #[error("workspace storage quota exceeded")]
+    StorageQuotaExceeded,
     #[error("speech is unconfigured; configure local eSpeak or explicitly select demo")]
     SpeechUnconfigured,
     #[error("local speech engine is unavailable; check installation and query speech diagnostics")]
@@ -63,9 +65,13 @@ impl CoreError {
             Self::SessionExpired => "feed session expired",
             Self::Unauthorized(_) => "authentication required",
             Self::Forbidden(_) => "forbidden",
+            Self::Invalid(message) if message == crate::community::PRIVATE_ATTRIBUTION_MESSAGE => {
+                crate::community::PRIVATE_ATTRIBUTION_MESSAGE
+            }
             Self::Invalid(_) => "invalid input",
             Self::Conflict(_) => "resource conflict",
             Self::QuotaExceeded(_) => "quota exceeded",
+            Self::StorageQuotaExceeded => "workspace storage quota exceeded",
             Self::SpeechUnconfigured => {
                 "Speech is unconfigured. Configure local eSpeak or explicitly select a demo engine."
             }
@@ -93,6 +99,7 @@ impl CoreError {
             CoreError::Invalid(_) => "bad_request",
             CoreError::Conflict(_) => "conflict",
             CoreError::QuotaExceeded(_) => "quota_exceeded",
+            CoreError::StorageQuotaExceeded => "storage_quota_exceeded",
             CoreError::SpeechUnconfigured => "speech_unconfigured",
             CoreError::SpeechEngineUnavailable => "speech_engine_unavailable",
             CoreError::SpeechVoiceUnavailable => "speech_voice_unavailable",
@@ -111,7 +118,7 @@ impl CoreError {
             CoreError::Forbidden(_) => 403,
             CoreError::Invalid(_) => 400,
             CoreError::Conflict(_) | CoreError::UseExplicitCommand => 409,
-            CoreError::QuotaExceeded(_) => 429,
+            CoreError::QuotaExceeded(_) | CoreError::StorageQuotaExceeded => 429,
             CoreError::SpeechUnconfigured
             | CoreError::SpeechEngineUnavailable
             | CoreError::SpeechVoiceUnavailable

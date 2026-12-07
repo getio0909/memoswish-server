@@ -11,6 +11,17 @@
         "$ref": "#/$defs/Card"
       }
     },
+    "community_notice": {
+      "description": "卡组级社区来源；删卡或导出空卡组时仍保留完整署名。",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CommunityDeckNotice"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "deck": {
       "description": "卡组定义。",
       "$ref": "#/$defs/Deck"
@@ -394,6 +405,46 @@
       "required": [
         "background",
         "accent"
+      ]
+    },
+    "CommunityDeckNotice": {
+      "description": "便携卡组独立保存所复制的公开版本和对应署名。",
+      "type": "object",
+      "properties": {
+        "attribution": {
+          "$ref": "#/$defs/PublicAttribution"
+        },
+        "origin": {
+          "$ref": "#/$defs/CommunityFork"
+        }
+      },
+      "required": [
+        "origin",
+        "attribution"
+      ]
+    },
+    "CommunityFork": {
+      "type": "object",
+      "properties": {
+        "public_deck_id": {
+          "type": "string"
+        },
+        "public_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "public_deck_id",
+        "public_version"
+      ]
+    },
+    "CommunityLicense": {
+      "type": "string",
+      "enum": [
+        "CC-BY-SA-4.0"
       ]
     },
     "ContentBlock": {
@@ -826,6 +877,55 @@
         "source_sha256",
         "source_start_frame",
         "source_end_frame"
+      ]
+    },
+    "PublicAttribution": {
+      "type": "object",
+      "properties": {
+        "author": {
+          "$ref": "#/$defs/PublicAuthor"
+        },
+        "credits": {
+          "type": "string"
+        },
+        "license": {
+          "$ref": "#/$defs/CommunityLicense"
+        },
+        "modification_note": {
+          "type": "string"
+        },
+        "rights_statement": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "author",
+        "license",
+        "credits",
+        "sources",
+        "rights_statement",
+        "modification_note"
+      ]
+    },
+    "PublicAuthor": {
+      "type": "object",
+      "properties": {
+        "pseudonym": {
+          "type": "string"
+        },
+        "public_author_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "public_author_id",
+        "pseudonym"
       ]
     },
     "TtsTrack": {

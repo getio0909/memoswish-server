@@ -203,3 +203,16 @@ pub struct MembershipSummary {
     pub name: String,
     pub role: String,
 }
+
+/// 账户级刷流偏好，已有账户和新账户均默认混排。
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AccountFeedPreferences {
+    #[serde(default)]
+    pub only_own_knowledge: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountFeedPreferenceUpdate {
+    pub only_own_knowledge: bool,
+}

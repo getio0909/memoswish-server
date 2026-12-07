@@ -868,6 +868,7 @@ macro_rules! suite {
             s17_app_session_fences(repo).await;
             submissions::submissions(repo,other).await;
             submissions::deletion_and_atomic_validation(repo).await;
+            submissions::storage_quota_receipts(repo,other).await;
             lifecycle_requesters(repo).await;
             s6_receipt_lifecycle(repo).await;
             lifecycle_erasure(repo, other).await;

@@ -132,6 +132,7 @@ macro_rules! sessions_impl {
                 if tenant!=p.tenant_id {return Err(CoreError::Forbidden("credential tenant mismatch".into()));}
                 let mut tx=self.pool.begin().await.map_err(db_err)?;
                 Self::session_lock(&mut tx).await?;
+                Self::check_account_ban(&mut tx, &p.user_id).await?;
                 Self::authorize_tx(&mut tx,tenant,&p.user_id,p.credential_generations()?).await?;
                 if !Self::credential_current(&mut tx,p,&[]).await? {
                     return Err(CoreError::Unauthorized("credential was revoked or expired".into()));

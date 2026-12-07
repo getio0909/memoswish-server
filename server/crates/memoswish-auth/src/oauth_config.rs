@@ -34,28 +34,18 @@ impl OAuthConfig {
     pub fn validate(&self) -> CoreResult<()> {
         for s in [&self.issuer, &self.public_base_url, &self.mcp_resource] {
             let u = Url::parse(s).map_err(|_| CoreError::invalid("invalid OAuth public URL"))?;
-            if u.scheme() != "https"
-                || u.host_str().is_none()
-                || !u.username().is_empty()
-                || u.password().is_some()
-                || u.query().is_some()
-                || u.fragment().is_some()
-                || u.as_str().trim_end_matches('/') != s.trim_end_matches('/')
-            {
+            if !crate::public_url::is_canonical_https(s, &u) {
                 return Err(CoreError::invalid(
-                    "OAuth public URLs must be canonical HTTPS without credentials, query or fragment",
+                    "OAuth public URLs must be canonical HTTPS with unreserved path segments and no credentials, query or fragment",
                 ));
             }
         }
-        // 此切片只支持根路径部署；拒绝无法正确发现的反向代理路径前缀。
-        let base = Url::parse(&self.public_base_url).map_err(|_| CoreError::invalid("invalid OAuth base"))?;
-        if base.path() != "/"
-            || self.issuer != self.public_base_url
-            || self.mcp_resource != format!("{}/mcp", self.public_base_url.trim_end_matches('/'))
-        {
-            return Err(CoreError::invalid(
-                "OAuth issuer/base must be identical origin URLs ; resource must be base + /mcp",
-            ));
+        let base = self.public_base_url.trim_end_matches('/');
+        if self.issuer.trim_end_matches('/') != base {
+            return Err(CoreError::invalid("OAuth issuer must equal public_base_url"));
+        }
+        if self.mcp_resource.trim_end_matches('/') != format!("{base}/mcp") {
+            return Err(CoreError::invalid("OAuth mcp_resource must equal public_base_url + /mcp"));
         }
         if !(30..=300).contains(&self.authorization_code_ttl_secs)
             || !(60..=3600).contains(&self.access_token_ttl_secs)
@@ -95,7 +85,12 @@ impl OAuthConfig {
         format!("{}/{}", self.public_base_url.trim_end_matches('/'), path.trim_start_matches('/'))
     }
     pub fn metadata_url(&self) -> String {
-        self.endpoint(".well-known/oauth-protected-resource/mcp")
+        let resource = Url::parse(&self.mcp_resource).expect("validated MCP resource URL");
+        format!(
+            "{}/.well-known/oauth-protected-resource{}",
+            &resource[..url::Position::BeforePath],
+            resource.path().trim_end_matches('/')
+        )
     }
 }
 
@@ -127,6 +122,30 @@ mod tests {
         }
     }
     #[test]
+    fn mount_preserves_ports_segments_and_exact_resource_audience() {
+        let mut cfg = OAuthConfig {
+            issuer: "https://learn.example.com:8443/team/learn/".into(),
+            public_base_url: "https://learn.example.com:8443/team/learn".into(),
+            mcp_resource: "https://learn.example.com:8443/team/learn/mcp/".into(),
+            ..config()
+        };
+        cfg.validate().unwrap();
+        assert_eq!(cfg.endpoint("/oauth/token"), "https://learn.example.com:8443/team/learn/oauth/token");
+        assert_eq!(
+            cfg.metadata_url(),
+            "https://learn.example.com:8443/.well-known/oauth-protected-resource/team/learn/mcp"
+        );
+        for wrong in [
+            "https://learn.example.com:8443/mcp",
+            "https://learn.example.com:8443/team/learn2/mcp",
+            "https://other.example.com:8443/team/learn/mcp",
+        ] {
+            cfg.mcp_resource = wrong.into();
+            assert!(cfg.validate().unwrap_err().to_string().contains("mcp_resource"));
+        }
+    }
+
+    #[test]
     fn oauth_configuration_rejects_insecure_or_incoherent_urls_and_lifetimes() {
         let cfg = config();
         assert!(cfg.validate().is_ok());
@@ -135,7 +154,10 @@ mod tests {
             "https://u:p@learn.example",
             "https://learn.example?secret=x",
             "https://learn.example/#fragment",
-            "https://learn.example/prefix",
+            "https://learn.example.com/a/../b",
+            "https://learn.example.com/a/%2e/b",
+            "https://learn.example.com/a%2fb",
+            "https://learn.example.com/a//b",
             "https://learn.example//",
             "https://LEARN.example",
         ] {

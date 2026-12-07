@@ -70,6 +70,7 @@ async fn diagnostics_http_opt_in_redaction_budget_and_operation_capture() {
     assert!(!denied.1.contains("secret"));
     for value in [
         json!({"frames":["secret"]}),
+        json!({"build":format!("{}-secret", env!("CARGO_PKG_VERSION"))}),
         json!({"build":"https://secret@example.invalid/?token=secret"}),
         json!({"frames":vec!["data";33]}),
     ] {

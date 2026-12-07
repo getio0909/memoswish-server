@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CommunityApproval",
+  "type": "object",
+  "properties": {
+    "license": {
+      "$ref": "#/$defs/CommunityLicense"
+    },
+    "proposal_id": {
+      "type": "string"
+    },
+    "snapshot_digest": {
+      "$ref": "#/$defs/SnapshotDigest"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "proposal_id",
+    "snapshot_digest",
+    "license"
+  ],
+  "$defs": {
+    "CommunityLicense": {
+      "type": "string",
+      "enum": [
+        "CC-BY-SA-4.0"
+      ]
+    },
+    "SnapshotDigest": {
+      "description": "服务端保存的规范提案的 SHA-256，小写十六进制。",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

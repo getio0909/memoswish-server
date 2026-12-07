@@ -562,6 +562,7 @@ impl ContentRepo for SqliteRepository {
 
     async fn delete_deck(&self, tenant_id: &str, deck_id: &str) -> CoreResult<bool> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+        Self::forget_community_fork(&mut tx, tenant_id, deck_id).await?;
         sqlx::query("DELETE FROM cards WHERE tenant_id = ? AND deck_id = ?")
             .bind(tenant_id)
             .bind(deck_id)
@@ -2794,4 +2795,66 @@ mod hf13_memory_tests {
             drop(keeper);
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn community_catalog_needs_only_public_projection_tables() {
+    use memoswish_core::community::{CatalogViewer, CommunityInstanceRepo, PublicCatalogRepo};
+    use memoswish_protocol::PublicCatalogQuery;
+    let mut repo = SqliteRepository::in_memory().await.unwrap();
+    repo.seed_community().await.unwrap();
+    let projection = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    // 从生产库只复制本测试允许读取的五张表；引用其他表的 SQL 会直接报错。
+    for table in [
+        "community_authors",
+        "community_catalog",
+        "community_versions",
+        "community_hidden_decks",
+        "community_blocked_authors",
+    ] {
+        let ddl: String = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name=$1")
+            .bind(table)
+            .fetch_one(repo.pool())
+            .await
+            .unwrap();
+        sqlx::query(&ddl).execute(&projection).await.unwrap();
+    }
+    let snapshot: String =
+        sqlx::query_scalar("SELECT snapshot_json FROM community_versions WHERE public_deck_id='starter-grid-walk'")
+            .fetch_one(repo.pool())
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO community_authors(public_author_id) VALUES('starter-press')")
+        .execute(&projection)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO community_catalog(public_deck_id,public_author_id,current_version,visibility) VALUES('public','starter-press',1,'published')").execute(&projection).await.unwrap();
+    sqlx::query("INSERT INTO community_versions(public_deck_id,public_version,snapshot_json,published_at_ms) VALUES('public',1,$1,0)")
+        .bind(snapshot)
+        .execute(&projection)
+        .await
+        .unwrap();
+    repo.pool = projection;
+    let account = memoswish_core::AccountPrincipal {
+        user_id: "reader".into(),
+        generation: 0,
+        session_id: None,
+        legacy_issued_at: None,
+        session_access_hash: None,
+    };
+    let query = PublicCatalogQuery {
+        language: Some("zh".into()),
+        tag: Some("starter".into()),
+        difficulty: None,
+        cursor: None,
+        limit: Some(1),
+    };
+    assert_eq!(repo.list(&account, &query).await.unwrap().items.len(), 1);
+    assert!(repo.detail(CatalogViewer::Anonymous, "public", Some(1)).await.unwrap().is_some());
+    let page = repo.previews(CatalogViewer::Anonymous, None, 1).await.unwrap();
+    let cursor = page.next_cursor.unwrap();
+    sqlx::query("UPDATE community_catalog SET taken_down=1").execute(repo.pool()).await.unwrap();
+    assert!(repo.previews(CatalogViewer::Anonymous, Some(&cursor), 1).await.unwrap().items.is_empty());
+    assert!(repo.detail(CatalogViewer::Anonymous, "public", None).await.unwrap().is_none());
 }

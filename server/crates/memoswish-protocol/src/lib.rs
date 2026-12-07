@@ -14,6 +14,8 @@ pub use access::*;
 pub mod library;
 pub use library::*;
 pub mod card;
+pub mod community;
+pub use community::*;
 pub mod content_lifecycle;
 pub use content_lifecycle::*;
 pub mod imports;
@@ -39,7 +41,7 @@ pub use server::*;
 pub use tts::*;
 
 /// 当前线协议版本。破坏性变更时递增主版本，并重新生成协议契约。
-pub const PROTOCOL_VERSION: &str = "2.22.0";
+pub const PROTOCOL_VERSION: &str = "2.24.0";
 
 /// 返回所有对外公开类型的 JSON Schema，键为文件名（不含扩展名）。
 pub fn all_schemas() -> Vec<(&'static str, schemars::Schema)> {
@@ -124,6 +126,31 @@ pub fn all_schemas() -> Vec<(&'static str, schemars::Schema)> {
         ("portable-import-request", schemars::schema_for!(PortableImportRequest)),
         ("card-explanation", schemars::schema_for!(card::CardExplanation)),
         ("bgm-track", schemars::schema_for!(card::BgmTrack)),
+        ("public-deck-snapshot", schemars::schema_for!(PublicDeckSnapshot)),
+        ("public-deck-detail", schemars::schema_for!(PublicDeckDetail)),
+        ("public-catalog-query", schemars::schema_for!(PublicCatalogQuery)),
+        ("public-catalog-page", schemars::schema_for!(PublicCatalogPage)),
+        ("community-proposal-request", schemars::schema_for!(CommunityProposalRequest)),
+        ("community-proposal-receipt", schemars::schema_for!(CommunityProposalReceipt)),
+        ("community-proposal-preview", schemars::schema_for!(CommunityProposalPreview)),
+        ("community-approval", schemars::schema_for!(CommunityApproval)),
+        ("community-unpublish", schemars::schema_for!(CommunityUnpublish)),
+        ("community-fork", schemars::schema_for!(CommunityFork)),
+        ("community-fork-receipt", schemars::schema_for!(CommunityForkReceipt)),
+        ("community-list-query", schemars::schema_for!(CommunityListQuery)),
+        ("community-subscriptions-page", schemars::schema_for!(CommunitySubscriptionsPage)),
+        ("community-author-profile", schemars::schema_for!(CommunityAuthorProfile)),
+        ("community-author-profile-update", schemars::schema_for!(CommunityAuthorProfileUpdate)),
+        ("community-hidden-decks-page", schemars::schema_for!(CommunityHiddenDecksPage)),
+        ("community-blocked-authors-page", schemars::schema_for!(CommunityBlockedAuthorsPage)),
+        ("community-subscription", schemars::schema_for!(CommunitySubscription)),
+        ("community-report", schemars::schema_for!(CommunityReport)),
+        ("community-hide", schemars::schema_for!(CommunityHide)),
+        ("community-block", schemars::schema_for!(CommunityBlock)),
+        ("account-feed-preferences", schemars::schema_for!(AccountFeedPreferences)),
+        ("account-feed-preference-update", schemars::schema_for!(AccountFeedPreferenceUpdate)),
+        ("mixed-feed-page", schemars::schema_for!(MixedFeedPage)),
+        ("anonymous-community-feed", schemars::schema_for!(AnonymousCommunityFeed)),
         ("feed-query", schemars::schema_for!(feed::FeedQuery)),
         ("feed-page", schemars::schema_for!(feed::FeedPage)),
         ("learning-stats", schemars::schema_for!(feed::LearningStats)),

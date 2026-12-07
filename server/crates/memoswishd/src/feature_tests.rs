@@ -49,6 +49,7 @@ async fn feature_matrix_quota_selection_and_metering_are_independent_of_authenti
             }
         }
         assert!(!st.config.oauth.enabled && !st.config.oidc.enabled);
+        assert!(!st.server_info().features.iter().any(|f| f == "mcp-oauth-workspace"));
         assert!(st.server_info().oidc_providers.is_empty());
         crate::runtime::cleanup_test_app(dir, &[&st]).await;
     }

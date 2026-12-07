@@ -1,0 +1,30 @@
+{
+  "bgm_preset_id": "bgm_calm_pad",
+  "cards": [
+    {
+      "card_id": "card",
+      "revision": 3
+    }
+  ],
+  "credits": "Paper Kite",
+  "description": "A short geometry lesson",
+  "difficulty": "introductory",
+  "language": "en",
+  "modification_note": "Added a table",
+  "pseudonym": "Paper Kite",
+  "rights_statement": "Original text and examples",
+  "source_deck_id": "source",
+  "source_deck_revision": 4,
+  "sources": [
+    "Original lesson"
+  ],
+  "tags": [
+    "geometry"
+  ],
+  "target": {
+    "action": "update",
+    "expected_version": 1,
+    "public_deck_id": "public-deck-7"
+  },
+  "title": "Squares"
+}

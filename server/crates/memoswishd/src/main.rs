@@ -44,6 +44,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "Moderate the community offline using a pinned first-party session on stdin")]
+    Moderate {
+        #[command(subcommand)]
+        action: memoswishd::moderation::Command,
+    },
     /// 显式恢复单个资产的块校验，不发现或调度后台工作。
     #[command(about = "Verify a referenced asset in resumable bounded blocks")]
     AssetVerify {
@@ -63,6 +68,14 @@ enum Command {
     PasswordRecover {
         #[arg(long)]
         user_id: String,
+    },
+    /// 停止写入者后删除指定账户，持久安排外部清理。
+    #[command(about = "Delete an account from an offline embedded multi-tenant installation")]
+    AccountDelete {
+        #[arg(long)]
+        user_id: String,
+        #[arg(long)]
+        confirm_workspace: Vec<String>,
     },
     /// 启动 HTTP 服务（默认）。
     Serve,
@@ -233,6 +246,7 @@ fn main() -> anyhow::Result<()> {
 
 async fn run(cfg: Config, command: Command) -> anyhow::Result<()> {
     match command {
+        Command::Moderate { action } => memoswishd::moderation::run(&cfg, action).await,
         Command::AssetVerify { key, surface, owner, max_blocks, token } => {
             let result =
                 maintenance::verify_asset(&cfg, token.as_deref(), &key, &surface, owner.as_deref(), max_blocks).await;
@@ -249,6 +263,11 @@ async fn run(cfg: Config, command: Command) -> anyhow::Result<()> {
             let password = text.strip_suffix('\n').unwrap_or(&text);
             maintenance::recover_password(&cfg, &user_id, password).await?;
             println!("Password replaced; all access revoked; email verification required");
+            Ok(())
+        }
+        Command::AccountDelete { user_id, confirm_workspace } => {
+            let jobs = maintenance::delete_account(&cfg, &user_id, confirm_workspace).await?;
+            println!("Account deleted; durable erasure jobs queued: {jobs}");
             Ok(())
         }
         Command::Serve => serve(cfg).await,

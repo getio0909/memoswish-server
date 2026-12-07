@@ -1,6 +1,7 @@
 //! 本地磁盘对象存储：对象写入 `<root>/<key>`，通过 `GET /assets/<key>` 对外提供。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use memoswish_core::ids::sha256_hex;
@@ -13,12 +14,41 @@ use memoswish_protocol::AssetRef;
 pub struct LocalDiskStore {
     root: PathBuf,
     url_prefix: String,
+    quota: Option<(u64, Arc<tokio::sync::Mutex<()>>)>,
 }
 
 impl LocalDiskStore {
     /// `root` 为存储根目录，`url_prefix` 通常为 `/assets`。
     pub fn new(root: impl Into<PathBuf>, url_prefix: impl Into<String>) -> Self {
-        Self { root: root.into(), url_prefix: url_prefix.into().trim_end_matches('/').to_string() }
+        Self { root: root.into(), url_prefix: url_prefix.into().trim_end_matches('/').to_string(), quota: None }
+    }
+
+    pub fn with_tenant_quota(mut self, limit: u64) -> Self {
+        self.quota = (limit > 0).then(|| (limit, Arc::new(tokio::sync::Mutex::new(()))));
+        self
+    }
+
+    async fn check_quota(&self, key: &str, size: u64) -> CoreResult<Option<tokio::sync::OwnedMutexGuard<()>>> {
+        let Some((limit, lock)) = &self.quota else { return Ok(None) };
+        let Some((tenant, _)) = key.strip_prefix("tenants/").and_then(|rest| rest.split_once('/')) else {
+            return Ok(None);
+        };
+        let guard = lock.clone().lock_owned().await;
+        let mut remaining = limit.checked_sub(size).ok_or(CoreError::StorageQuotaExceeded)?;
+        for existing in self.list_prefix(&format!("tenants/{tenant}/")).await? {
+            // 原子替换以新长度计入，租户目录中的孤儿及残留临时文件也占用额度。
+            if existing == key {
+                continue;
+            }
+            let metadata = match tokio::fs::symlink_metadata(self.root.join(existing)).await {
+                Ok(metadata) if metadata.is_file() => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(CoreError::internal(error)),
+                Ok(_) => return Err(CoreError::internal("unexpected object store entry")),
+            };
+            remaining = remaining.checked_sub(metadata.len()).ok_or(CoreError::StorageQuotaExceeded)?;
+        }
+        Ok(Some(guard))
     }
 
     fn path_for(&self, key: &str) -> CoreResult<PathBuf> {
@@ -47,10 +77,16 @@ pub fn mime_from_key(key: &str) -> &'static str {
     }
 }
 
-async fn persist_object(tmp: &Path, path: &Path, bytes: &[u8]) -> CoreResult<()> {
+async fn persist_object(
+    tmp: &Path,
+    path: &Path,
+    bytes: &[u8],
+    quota_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+) -> CoreResult<()> {
     let (tmp, path, bytes) = (tmp.to_owned(), path.to_owned(), bytes.to_owned());
     // 一个阻塞任务拥有写入、重命名与临时文件清理，等待方取消也不会拆开这些步骤。
     tokio::task::spawn_blocking(move || {
+        let _quota_guard = quota_guard;
         let _cleanup = TemporaryObject(tmp.clone());
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(&tmp, path)
@@ -190,6 +226,7 @@ impl ObjectStore for LocalDiskStore {
 
     async fn put(&self, key: &str, bytes: Vec<u8>, mime: &str) -> CoreResult<AssetRef> {
         let path = self.path_for(key)?;
+        let quota_guard = self.check_quota(key, bytes.len() as u64).await?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(CoreError::internal)?;
         }
@@ -198,7 +235,7 @@ impl ObjectStore for LocalDiskStore {
         // 先写临时文件再原子重命名，避免客户端读到半个文件。
         // 每次 PUT 使用独立名字，失败清理不会删除并发写入者的临时文件。
         let tmp = path.with_extension(format!("tmp-{}", memoswish_core::ids::new_id()));
-        persist_object(&tmp, &path, &bytes).await?;
+        persist_object(&tmp, &path, &bytes, quota_guard).await?;
         Ok(AssetRef { key: key.to_string(), url: self.url_for(key), mime: mime.to_string(), bytes: len, sha256: sha })
     }
 
@@ -277,6 +314,30 @@ impl ObjectStore for LocalDiskStore {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn tenant_quota_counts_existing_files_and_serializes_writes_across_clones() {
+        let dir = std::env::temp_dir().join(format!("memoswish-quota-{}", memoswish_core::ids::new_id()));
+        let original = LocalDiskStore::new(&dir, "/assets");
+        let legacy = "tenants/a/imports/legacy.png";
+        original.put(legacy, vec![0; 4], "image/png").await.unwrap();
+        let store = original.with_tenant_quota(10);
+        let clone = store.clone();
+        let (a, b) = tokio::join!(
+            store.put("tenants/a/tts/a.wav", vec![0; 6], "audio/wav"),
+            clone.put("tenants/a/tts/b.wav", vec![0; 6], "audio/wav"),
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        let stored = a.or(b).unwrap();
+        assert!(matches!(store.put(legacy, vec![0; 5], "image/png").await, Err(CoreError::StorageQuotaExceeded)));
+        assert_eq!(store.get(legacy).await.unwrap().unwrap().bytes.len(), 4);
+        store.put(legacy, vec![0; 4], "image/png").await.unwrap();
+        store.put("tenants/a-extra/imports/image.png", vec![0; 10], "image/png").await.unwrap();
+        store.put("shared/demo.wav", vec![0; 11], "audio/wav").await.unwrap();
+        store.delete(&stored.key).await.unwrap();
+        store.put("tenants/a/imports/new.png", vec![0; 6], "image/png").await.unwrap();
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn failed_write_removes_temporary_file_and_preserves_destination() {
@@ -287,7 +348,7 @@ mod tests {
         tokio::fs::write(&destination, b"original").await.unwrap();
         // 用设备的 ENOSPC 确定性模拟写入失败，只移除测试目录里的链接。
         std::os::unix::fs::symlink("/dev/full", &tmp).unwrap();
-        let error = persist_object(&tmp, &destination, b"partial image").await.unwrap_err();
+        let error = persist_object(&tmp, &destination, b"partial image", None).await.unwrap_err();
         assert!(error.to_string().contains("No space left on device"), "{error}");
         assert!(tokio::fs::symlink_metadata(&tmp).await.is_err());
         assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"original");
@@ -364,7 +425,7 @@ mod tests {
             entered.notified().await;
             let writer = tokio::spawn({
                 let (tmp, destination) = (tmp.clone(), destination.clone());
-                async move { persist_object(&tmp, &destination, b"private partial bytes").await }
+                async move { persist_object(&tmp, &destination, b"private partial bytes", None).await }
             });
             // 唯一的阻塞线程仍被占用，写入已入队但尚未创建临时文件。
             tokio::task::yield_now().await;

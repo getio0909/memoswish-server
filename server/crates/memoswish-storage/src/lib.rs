@@ -17,9 +17,14 @@ mod asset_conformance;
 mod assets;
 #[cfg(test)]
 mod bgm_conformance;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+mod community;
+#[cfg(test)]
+mod community_conformance;
 mod content_lifecycle;
 #[cfg(test)]
 mod content_lifecycle_conformance;
+pub mod moderation;
 #[cfg(any(test, feature = "test-support"))]
 #[macro_use]
 mod candidate_test_support;

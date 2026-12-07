@@ -91,6 +91,7 @@ impl AuthService {
         let f = self.new_session_family(&user.id, 0, "password");
         let (access, refresh, c) = pair(&f, None, self.session_config.access_ttl_secs)?;
         self.repo.session_register(&tenant, &user, &f, &c).await?;
+        Self::log_registration(&tenant, &user);
         self.session_response(access, refresh, SessionAccess { family: f, credential: c }).await
     }
     pub async fn logout_everywhere(&self, access: &str) -> CoreResult<()> {

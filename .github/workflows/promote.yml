@@ -58,12 +58,18 @@ jobs:
           ref: refs/tags/${{ inputs.tag }}
           path: candidate
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: getio0909/memoswish
           ref: refs/tags/${{ inputs.tag }}
           path: full
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check staged tag ancestry
+        run: |
+          .github/scripts/require-release-line candidate
+          .github/scripts/require-release-line full
       - name: Verify original bytes and promote by ID
         env:
           GH_TOKEN: ${{ github.token }}

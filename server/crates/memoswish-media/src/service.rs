@@ -183,6 +183,16 @@ impl MediaService {
         &self.default_engine
     }
 
+    /// 使用合成请求实际查询的引擎表，包含由独立 worker 执行的引擎。
+    pub fn external_speech_provider_configured(&self) -> bool {
+        self.engines.iter().any(|(id, engine)| id != "unconfigured" && engine.external_transfer())
+    }
+
+    pub fn external_speech_enabled(&self) -> bool {
+        self.external_speech_provider_configured()
+            && memoswish_core::privacy::purpose_version(&self.privacy, "external_tts").is_some()
+    }
+
     /// 导入自动语音在受理内容前检查用途，恢复执行仍由持久语音屏障复核。
     pub async fn default_tts_privacy(
         &self,

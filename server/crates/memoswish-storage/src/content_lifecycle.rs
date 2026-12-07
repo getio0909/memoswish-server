@@ -9,7 +9,7 @@ macro_rules! content_lifecycle_impl {
             use sqlx::{Row, types::Json};
             use crate::assets::db_error;
             impl $repo {
-                async fn author_authorize(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, p: &Principal, permissions: &[Permission]) -> CoreResult<Principal> {
+                pub(crate) async fn author_authorize(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, p: &Principal, permissions: &[Permission]) -> CoreResult<Principal> {
                     if tenant != p.tenant_id { return Err(CoreError::Forbidden("content tenant mismatch".into())); }
                     let mut current = p.clone();
                     current.role = Self::authorize_tx(tx, tenant, &p.user_id, p.credential_generations()?).await?;
@@ -18,7 +18,7 @@ macro_rules! content_lifecycle_impl {
                     Self::privacy_collection_tx(tx, tenant, &p.user_id).await?;
                     Ok(current)
                 }
-                async fn author_current(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, id: &str) -> CoreResult<Option<Card>> {
+                pub(crate) async fn author_current(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, id: &str) -> CoreResult<Option<Card>> {
                     let body: Option<String> = sqlx::query_scalar("SELECT CAST(body AS TEXT) FROM cards WHERE tenant_id=$1 AND id=$2")
                         .bind(tenant).bind(id).fetch_optional(&mut **tx).await.map_err(db_error)?;
                     body.map(|b| serde_json::from_str(&b).map_err(CoreError::internal)).transpose()

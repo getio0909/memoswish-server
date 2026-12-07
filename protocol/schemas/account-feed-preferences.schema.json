@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AccountFeedPreferences",
+  "description": "账户级刷流偏好，已有账户和新账户均默认混排。",
+  "type": "object",
+  "properties": {
+    "only_own_knowledge": {
+      "type": "boolean",
+      "default": false
+    }
+  }
+}

@@ -37,11 +37,15 @@ pub fn require_collection(state: &PrivacyState, policy: &PrivacyPolicy) -> CoreR
 pub fn require_purpose(state: &PrivacyState, policy: &PrivacyPolicy, purpose: &str) -> CoreResult<()> {
     require_collection(state, policy)?;
     let version =
-        policy.purpose_versions.get(purpose).ok_or_else(|| CoreError::Forbidden("purpose is not configured".into()))?;
-    if !state.purpose_records.iter().any(|r| r.kind == purpose && r.version == *version && r.decision) {
+        purpose_version(policy, purpose).ok_or_else(|| CoreError::Forbidden("purpose is not configured".into()))?;
+    if !state.purpose_records.iter().any(|r| r.kind == purpose && r.version == version && r.decision) {
         return Err(CoreError::Forbidden("current purpose grant required".into()));
     }
     Ok(())
+}
+
+pub fn purpose_version<'a>(policy: &'a PrivacyPolicy, purpose: &str) -> Option<&'a str> {
+    policy.purpose_versions.get(purpose).map(String::as_str)
 }
 
 pub fn transition(

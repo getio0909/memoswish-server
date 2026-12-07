@@ -194,6 +194,7 @@ pub struct SpeechRequest {
 pub enum SpeechFailure {
     EngineUnavailable,
     VoiceUnavailable,
+    StorageQuota,
 }
 
 impl SpeechFailure {
@@ -205,6 +206,7 @@ impl SpeechFailure {
         match code {
             "speech_engine_unavailable" => Some(Self::EngineUnavailable),
             "speech_voice_unavailable" => Some(Self::VoiceUnavailable),
+            "storage_quota_exceeded" => Some(Self::StorageQuota),
             _ => None,
         }
     }
@@ -213,6 +215,7 @@ impl SpeechFailure {
         match self {
             Self::EngineUnavailable => crate::CoreError::SpeechEngineUnavailable,
             Self::VoiceUnavailable => crate::CoreError::SpeechVoiceUnavailable,
+            Self::StorageQuota => crate::CoreError::StorageQuotaExceeded,
         }
     }
 }

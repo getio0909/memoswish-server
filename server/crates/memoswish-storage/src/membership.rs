@@ -180,6 +180,7 @@ macro_rules! membership_impl {
         impl $repo {
             pub(crate) async fn close_account_tx(tx: &mut sqlx::Transaction<'_, $db>, user_id: &str, generation: i64) -> CoreResult<memoswish_core::identity::ErasureJob> {
                 Self::empty_account_tx(tx, user_id, generation).await?;
+                Self::community_erase(tx, None, Some(user_id)).await?;
                 // 无成员账户也可能保留旧合成请求；销户时一并撤销，保留共享任务与计量证据。
                 sqlx::query("UPDATE tts_requesters SET outcome='requester_revoked' WHERE user_id=$1")
                     .bind(user_id).execute(&mut **tx).await.map_err(db_err)?;

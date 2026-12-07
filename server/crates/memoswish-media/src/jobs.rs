@@ -415,6 +415,10 @@ impl MediaService {
         let read_blocks = bytes.chunks(memoswish_core::asset_read::BLOCK_BYTES).map(sha256_hex).collect();
         let write = match self.store.put_versioned(&attempt.key, bytes, &intent.spec.mime).await {
             Ok(write) => write,
+            Err(CoreError::StorageQuotaExceeded) => {
+                self.repo.discard_unwritten_upload(tenant, &attempt).await?;
+                return Err(CoreError::StorageQuotaExceeded);
+            }
             Err(_) => {
                 self.repo.mark_upload_uncertain(tenant, &attempt).await?;
                 return Err(CoreError::Unavailable("synthesis upload outcome is uncertain".into()));

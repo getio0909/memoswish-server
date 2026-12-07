@@ -39,6 +39,7 @@ pub struct AppState {
     pub http_requests_total: prometheus::IntCounter,
     pub(crate) metrics: Arc<crate::metrics::Metrics>,
     pub auth_admission: Arc<crate::auth_defenses::AuthAdmission>,
+    pub(crate) community_limiter: Arc<dyn memoswish_core::rate_limit::RateLimiter>,
     pub auth_limiter: Arc<dyn memoswish_core::rate_limit::RateLimiter>,
 }
 
@@ -86,7 +87,9 @@ fn build_quota(cfg: &Config, repo: Arc<dyn Repository>) -> Arc<dyn QuotaPolicy> 
 
 pub(crate) fn build_object_store(cfg: &Config) -> anyhow::Result<Arc<dyn ObjectStore>> {
     match cfg.object_store.backend.as_str() {
-        "local" => Ok(Arc::new(LocalDiskStore::new(cfg.assets_dir(), "/assets"))),
+        "local" => Ok(Arc::new(
+            LocalDiskStore::new(cfg.assets_dir(), "/assets").with_tenant_quota(cfg.tenant_asset_quota_bytes),
+        )),
         "s3" => {
             #[cfg(feature = "s3")]
             {
@@ -141,6 +144,7 @@ impl AppState {
         )?;
         let auth_admission =
             Arc::new(crate::auth_defenses::AuthAdmission::build_observed(&cfg.admission, metrics.clone())?);
+        let community_limiter = crate::community::limiter(&cfg)?;
         let auth_limiter = crate::admission::build_observed(
             &cfg.admission,
             "auth",
@@ -197,8 +201,9 @@ impl AppState {
             Arc::new(crate::account::TenantStore { inner: store, repo: repo.clone(), tasks: put_tasks.clone() });
         let quota = build_quota(&cfg, repo.clone());
 
+        let privacy = cfg.effective_privacy_policy();
         if cfg.profile == crate::deployment::Profile::Embedded {
-            repo.privacy_install_policy(&cfg.privacy).await?;
+            repo.privacy_install_policy(&privacy).await?;
         }
         if cfg.mode == DeploymentMode::MultiTenant
             && cfg.password_profile == crate::password_mail::PasswordProfile::Legacy
@@ -230,7 +235,7 @@ impl AppState {
         );
         let auth = auth
             .with_password_config(cfg.password_work.clone())?
-            .with_privacy_policy(cfg.privacy.clone())?
+            .with_privacy_policy(privacy.clone())?
             .with_observer(metrics.clone());
         let auth = auth.with_session_config(cfg.sessions.clone())?.with_jwt_keys(
             cfg.jwt_key_id.as_deref(),
@@ -263,7 +268,7 @@ impl AppState {
             anyhow::bail!("configured default TTS engine is unavailable");
         };
         let media = MediaService::new(repo.clone(), store.clone(), quota.clone(), engines, &default_engine)?
-            .with_privacy_policy(cfg.privacy.clone())
+            .with_privacy_policy(privacy.clone())
             .with_execution(cfg.role.executes());
         let services = Services {
             operations: Default::default(),
@@ -272,9 +277,10 @@ impl AppState {
                 .with_observer(metrics.clone())
                 .with_import_store(store.clone())
                 .with_import_staging_limit(cfg.import_staging_limit)?
+                .with_import_storage_quota(cfg.tenant_import_quota_bytes)
                 .with_import_execution(cfg.role.executes())
                 .with_ai_config(cfg.ai.clone())
-                .with_privacy_policy(cfg.privacy.clone())
+                .with_privacy_policy(privacy)
                 .with_external_ai_execution(cfg.role.executes()),
             media,
             feed: FeedService::new(repo.clone(), cfg.feed.clone(), std::sync::Arc::new(chrono::Utc::now))?
@@ -323,6 +329,7 @@ impl AppState {
             config: Arc::new(cfg),
             http_requests_total: metrics.http_requests.clone(),
             metrics,
+            community_limiter,
             auth_limiter,
             auth_admission,
             password_mail,
@@ -334,9 +341,13 @@ impl AppState {
         crate::metrics::sample(self).await;
         if self.config.profile == crate::deployment::Profile::Horizontal {
             crate::bootstrap::initialize_horizontal(self).await?;
+            if self.config.role == crate::deployment::Role::Migrator {
+                crate::community::initialize(self).await?;
+            }
             crate::maintenance_scheduler::initialize(self).await?;
             return Ok(());
         }
+        crate::community::initialize(self).await?;
         let created = self.services.media.ensure_builtin_bgm().await?;
         if created > 0 {
             tracing::info!(target: "memoswish::app", count = created, "generated builtin bgm tracks");
@@ -350,12 +361,17 @@ impl AppState {
 
     /// `GET /v1/server-info` 内容。
     pub fn server_info(&self) -> ServerInfo {
+        let mut features = compiled_features();
+        if self.config.oauth.enabled && self.config.password_profile != crate::password_mail::PasswordProfile::Disabled
+        {
+            features.push("mcp-oauth-workspace".into());
+        }
         ServerInfo {
             name: "memoswishd".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             protocol_version: PROTOCOL_VERSION.into(),
             mode: self.config.mode,
-            features: compiled_features(),
+            features,
             registration_open: self.services.auth.registration_open(),
             opaque_sessions: true,
             content_lifecycle: Some(true),

@@ -98,6 +98,7 @@ pub struct PreparedApkg {
 impl PreparedApkg {
     pub fn work(&self) -> CoreResult<memoswish_core::imports::ImportWork> {
         Ok(memoswish_core::imports::ImportWork {
+            community_notice: None,
             deck: self.report.deck.clone(),
             cards: self.cards.clone(),
             media: self
@@ -173,10 +174,7 @@ impl ContentService {
             let authority = memoswish_core::imports::ImportAuthority::capture(&p, None);
             let key = new_id();
             let fingerprint = crate::imports::fingerprint("apkg", &work, false)?;
-            let op = service
-                .repo
-                .accept_import(&authority, &key, &fingerprint, &work, None, service.import_staging_limit)
-                .await?;
+            let op = service.accept_import(&authority, &key, &fingerprint, &work, None).await?;
             let result = crate::imports::import_result(service.drive_import(&p.tenant_id, &op.id).await?)?;
             drop(prepared);
             serde_json::from_value(result).map_err(CoreError::internal)

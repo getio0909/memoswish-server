@@ -95,8 +95,14 @@ pub struct OAuthService {
     pub limiter: Arc<dyn memoswish_core::rate_limit::RateLimiter>,
 }
 impl OAuthService {
-    pub fn new(repo: Arc<dyn Repository>, auth: AuthService, config: OAuthConfig) -> CoreResult<Self> {
+    pub fn new(repo: Arc<dyn Repository>, auth: AuthService, mut config: OAuthConfig) -> CoreResult<Self> {
         config.validate()?;
+        // 根部署此前已发布原始 issuer，包括可选的末尾斜杠。
+        if Url::parse(&config.issuer).expect("validated OAuth issuer URL").path() != "/" {
+            config.issuer.truncate(config.issuer.trim_end_matches('/').len());
+            config.public_base_url.truncate(config.public_base_url.trim_end_matches('/').len());
+        }
+        config.mcp_resource.truncate(config.mcp_resource.trim_end_matches('/').len());
         Ok(Self { repo, auth, config, limiter: Arc::new(RateLimiter::new(60, 1.0)) })
     }
     pub async fn register(&self, r: Registration) -> CoreResult<(OAuthClient, Option<String>)> {
@@ -266,34 +272,43 @@ impl OAuthService {
         csrf: &str,
         email: &str,
         password: &str,
-    ) -> CoreResult<(AuthorizationRequest, String, Principal)> {
+        tenant_id: Option<&str>,
+    ) -> CoreResult<(AuthorizationRequest, String, memoswish_protocol::UserProfile)> {
         let (mut r, s) = self.browser_request(id, cookie, csrf).await?;
         if s.tenant_id.is_some() || email.len() > 254 || password.len() > 1024 {
             return Err(denied());
         }
-        let auth = self
-            .auth
-            .login(&memoswish_protocol::LoginRequest { email: email.into(), password: password.into() })
-            .await?;
-        let p = self.auth.authenticate(Some(&auth.access_token)).await?;
+        let (user, account_generation) = self.auth.password_workspace(email, password, tenant_id).await?;
+        let member = self
+            .repo
+            .memberships(&user.id)
+            .await?
+            .into_iter()
+            .find(|member| member.tenant_id == user.tenant_id)
+            .ok_or_else(denied)?;
+        // 在确认页只展示可授予的交集，事务会再次核验角色和双世代。
+        r.scopes.retain(|scope| permissions().iter().any(|p| p.as_scope() == scope && member.role.allows(*p)));
+        if r.scopes.is_empty() {
+            return Err(CoreError::Forbidden("no requested permissions available in this workspace".into()));
+        }
         let cookie = secret("lto_bs_")?;
         let s = BrowserSession {
             hash: digest(&cookie),
-            tenant_id: Some(p.tenant_id.clone()),
-            user_id: Some(p.user_id.clone()),
+            tenant_id: Some(user.tenant_id.clone()),
+            user_id: Some(user.id.clone()),
             auth_time: now(),
             auth_method: "password".into(),
             generations: Some(memoswish_core::CredentialGenerations {
-                account: p.auth_generation.ok_or_else(denied)?,
-                membership: p.membership_generation.ok_or_else(denied)?,
+                account: account_generation,
+                membership: member.generation,
             }),
             expires_at: r.expires_at,
         };
-        if !self.repo.oauth_login(&p.tenant_id, &r, &s, now()).await? {
+        if !self.repo.oauth_login(&user.tenant_id, &r, &s, now()).await? {
             return Err(denied());
         }
         r.browser_hash = s.hash;
-        Ok((r, cookie, p))
+        Ok((r, cookie, crate::service::profile_of(&user)))
     }
     pub async fn consent(
         &self,

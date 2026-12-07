@@ -1,0 +1,74 @@
+{
+  "attribution": {
+    "author": {
+      "pseudonym": "Paper Kite",
+      "public_author_id": "author-8c9"
+    },
+    "credits": "Paper Kite",
+    "license": "CC-BY-SA-4.0",
+    "modification_note": "Added a table",
+    "rights_statement": "Original text and examples",
+    "sources": [
+      "Original lesson"
+    ]
+  },
+  "bgm_preset_id": "bgm_calm_pad",
+  "cards": [
+    {
+      "back": [
+        {
+          "highlight_lines": [
+            1
+          ],
+          "language": "text",
+          "source": "s * s",
+          "type": "code"
+        },
+        {
+          "source": "Lesson notes",
+          "text": "Multiply side by side.",
+          "type": "quote"
+        },
+        {
+          "items": [
+            "Measure a side",
+            "Square it"
+          ],
+          "ordered": true,
+          "type": "list"
+        },
+        {
+          "header": [
+            "Side",
+            "Area"
+          ],
+          "rows": [
+            [
+              "3",
+              "9"
+            ]
+          ],
+          "type": "table"
+        }
+      ],
+      "front": [
+        {
+          "text": "How do we find the area?",
+          "type": "text"
+        },
+        {
+          "display": true,
+          "latex": "s^2",
+          "type": "math"
+        }
+      ]
+    }
+  ],
+  "description": "A short geometry lesson",
+  "difficulty": "introductory",
+  "language": "en",
+  "tags": [
+    "geometry"
+  ],
+  "title": "Squares"
+}

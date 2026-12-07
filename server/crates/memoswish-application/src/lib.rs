@@ -6,10 +6,12 @@ pub mod asset_delivery;
 pub mod asset_uploads;
 pub mod privacy;
 use asset_delivery::{render_bgm, render_card, render_cards, render_page};
+mod community;
 mod content_lifecycle;
 mod explanations;
 mod imports;
 mod lifecycle;
+pub mod moderation;
 mod operations;
 pub use operations::{OperationControl, OperationTracker};
 
@@ -389,12 +391,23 @@ impl Services {
         limit: Option<u32>,
         deck_id: Option<String>,
     ) -> CoreResult<FeedPage> {
-        let query = FeedQuery { mode: None, session_id: None, cursor: None, request_id: None, limit, deck_id };
+        let query = FeedQuery { limit, deck_id, ..Default::default() };
         self.feed.preview(p, &query).await.map(render_page)
     }
 
     pub async fn next_page(&self, p: &Principal, query: &FeedQuery) -> CoreResult<FeedPage> {
         self.feed.next_page(p, query).await.map(render_page)
+    }
+
+    pub async fn mixed_feed(
+        &self,
+        p: &Principal,
+        query: &FeedQuery,
+        languages: Option<memoswish_core::repo::FeedLanguages>,
+    ) -> CoreResult<memoswish_protocol::MixedFeedPage> {
+        let mut issued = self.feed.issue_page(p, query, languages).await?;
+        issued.learning = render_page(issued.learning);
+        Ok(memoswish_feed::community_mix::mixed_page(issued))
     }
 
     pub async fn record_feedback(&self, p: &Principal, batch: &FeedbackBatch) -> CoreResult<FeedbackAck> {

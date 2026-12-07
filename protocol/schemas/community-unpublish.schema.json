@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CommunityUnpublish",
+  "type": "object",
+  "properties": {
+    "expected_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "public_deck_id": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "public_deck_id",
+    "expected_version"
+  ]
+}

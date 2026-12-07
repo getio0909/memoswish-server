@@ -13,7 +13,7 @@ use memoswish_content::NewDeck;
 use memoswish_content::apkg::{ApkgLimits, ApkgOptions};
 use memoswish_core::{CoreError, Permission, Principal};
 use memoswish_mcp::http::HttpState;
-use memoswish_protocol::{ApiError, ExplainRequest, FeedQuery, FeedbackBatch, LoginRequest, RegisterRequest};
+use memoswish_protocol::{ApiError, ExplainRequest, FeedQuery, LoginRequest, RegisterRequest};
 use serde::Deserialize;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -111,6 +111,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::diagnostics::router())
         .merge(crate::content_lifecycle::router())
         .merge(crate::learning_controls::router())
+        .merge(crate::community::router(&state.config.community))
         .route("/metrics", get(metrics))
         .merge(crate::admin::router())
         .route("/v1/server-info", get(server_info))
@@ -161,6 +162,14 @@ pub fn router(state: AppState) -> Router {
     let mut app = api
         .layer(middleware::from_fn_with_state(state.clone(), crate::auth_defenses::guard))
         .merge(state.health.router());
+    if state.config.community.enabled {
+        app = app.layer(axum::Extension(crate::legal::CommunityNotices {
+            catalog: true,
+            moderation_audit: !state.config.community.operator_user_ids.is_empty(),
+            // PUBLIC10 将在安装社区发布工具后启用对应告知。
+            mcp_publication_approval: false,
+        }));
+    }
     if state.config.mcp.http_enabled {
         let mcp = memoswish_mcp::http::router(HttpState {
             server: state.mcp.clone(),
@@ -502,16 +511,29 @@ async fn close_account(
     Ok(finish_lifecycle(&st, &jobs).await)
 }
 
-async fn feed(State(st): State<AppState>, Auth(p): Auth, Query(q): Query<FeedQuery>) -> ApiResult<impl IntoResponse> {
-    Ok(Json(st.services.next_page(&p, &q).await?))
+async fn feed(
+    State(st): State<AppState>,
+    Auth(p): Auth,
+    headers: HeaderMap,
+    Query(q): Query<FeedQuery>,
+) -> ApiResult<Response> {
+    if q.include_community == Some(true) {
+        let languages = st.config.community.enabled.then(|| crate::community::feed_languages(&headers));
+        let page = st.services.mixed_feed(&p, &q, languages).await?;
+        return Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(page)).into_response());
+    }
+    Ok(Json(st.services.next_page(&p, &q).await?).into_response())
 }
 
 async fn feedback(
     State(st): State<AppState>,
     Auth(p): Auth,
-    Json(b): Json<FeedbackBatch>,
+    Json(wire): Json<crate::community::IncomingFeedback>,
 ) -> ApiResult<impl IntoResponse> {
-    Ok(Json(st.services.record_feedback(&p, &b).await?))
+    let (batch, rejected) = wire.into_learning_batch()?;
+    let mut ack = st.services.record_feedback(&p, &batch).await?;
+    ack.rejected.extend(rejected);
+    Ok(Json(ack))
 }
 
 #[derive(Deserialize, Default)]

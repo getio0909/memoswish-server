@@ -15,6 +15,7 @@ pub mod oauth_config;
 pub mod oidc;
 pub mod oidc_config;
 pub mod password;
+mod public_url;
 pub mod quota;
 pub mod ratelimit;
 pub mod service;

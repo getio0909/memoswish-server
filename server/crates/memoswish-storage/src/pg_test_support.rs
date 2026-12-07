@@ -19,6 +19,7 @@ const STATEMENT_TIMEOUT_MS: &str = "10000";
 /// 测试独占的 schema；必须在 run_pg_test 中创建以等待失败或取消后的清理。
 pub struct PgFixture {
     pub(crate) schema: String,
+    base_url: String,
     options: PgConnectOptions,
     stop: Option<oneshot::Sender<()>>,
     finished: oneshot::Receiver<bool>,
@@ -128,7 +129,7 @@ impl PgTest {
         });
         self.workers.lock().unwrap().push(CleanupWorker { schema: schema.clone(), handle: worker });
         // 在第一个 await 前登记 worker 并装好 guard，初始化取消也会通知独立清理线程。
-        let fixture = PgFixture { schema, options, stop: Some(stop), finished: completion };
+        let fixture = PgFixture { schema, base_url: url.to_owned(), options, stop: Some(stop), finished: completion };
         (fixture, started)
     }
 }
@@ -144,12 +145,11 @@ impl PgFixture {
 
     /// 供跨 crate 的真实 runtime 入口测试连接本夹具，保留 search_path 与资源标记。
     pub fn database_url(&self) -> String {
-        use sqlx::ConnectOptions;
-        let mut url = self.options().to_url_lossy();
-        url.query_pairs_mut()
-            .append_pair("options", &format!("-c search_path={}", self.schema))
-            .append_pair("application_name", &self.schema);
-        url.to_string()
+        // SQLx 的有损 URL 序列化会给证书路径加上显示前缀。沿用原始连接参数，只加夹具作用域。
+        let base = self.base_url.split('#').next().unwrap_or_default();
+        let separator = if base.contains('?') { '&' } else { '?' };
+        let schema = &self.schema;
+        format!("{base}{separator}options=-c%20search_path%3D{schema}&application_name={schema}")
     }
 
     /// 通知独立清理线程并等待本 schema 回收。

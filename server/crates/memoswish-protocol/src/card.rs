@@ -366,6 +366,9 @@ pub struct DeckPack {
     pub deck: Deck,
     /// 卡组内的卡片列表。
     pub cards: Vec<Card>,
+    /// 卡组级社区来源；删卡或导出空卡组时仍保留完整署名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community_notice: Option<crate::CommunityDeckNotice>,
     /// 导出时间（UTC）。
     pub exported_at: DateTime<Utc>,
 }

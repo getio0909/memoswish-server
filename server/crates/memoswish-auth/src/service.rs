@@ -216,8 +216,12 @@ impl AuthService {
         let (tenant, user) = self.prepare_registration(req).await?;
         self.repo.upsert_tenant(&tenant).await?;
         self.repo.insert_user(&user).await?;
-        tracing::info!(target: "memoswish::auth::service", tenant_id = %tenant.id, user_id = %user.id, "tenant registered");
+        Self::log_registration(&tenant, &user);
         self.interactive_response(&user).await
+    }
+
+    pub(crate) fn log_registration(tenant: &TenantRecord, user: &UserRecord) {
+        tracing::info!(target: "memoswish::auth::service", tenant_id = %tenant.id, user_id = %user.id, "tenant registered");
     }
 
     pub(crate) async fn prepare_registration(&self, req: &RegisterRequest) -> CoreResult<(TenantRecord, UserRecord)> {
@@ -253,19 +257,30 @@ impl AuthService {
 
     /// 邮箱密码登录。
     pub async fn login(&self, req: &LoginRequest) -> CoreResult<AuthResponse> {
-        let proof = self.verified_password(&req.email, &req.password).await?;
+        let (user, generation) = self.password_workspace(&req.email, &req.password, None).await?;
+        self.interactive_response_at_generation(&user, generation).await
+    }
+
+    /// 账户口令证明可用于浏览器授权，只有旧 App 登录才需签发 JWT。
+    pub(crate) async fn password_workspace(
+        &self,
+        email: &str,
+        password: &str,
+        tenant_id: Option<&str>,
+    ) -> CoreResult<(UserRecord, i64)> {
+        let proof = self.verified_password(email, password).await?;
         #[cfg(feature = "test-support")]
         if let Some(gate) = &self.login_proof_gate {
             gate.pause().await;
         }
-        let user = self
-            .repo
-            .find_user_by_email(&proof.email)
-            .await?
-            // 邮箱可以在销户后复用，签发只能沿用原口令证明绑定的账户。
-            .filter(|user| user.id == proof.user_id)
-            .ok_or_else(|| CoreError::Unauthorized("invalid email or password".into()))?;
-        self.interactive_response_at_generation(&user, proof.generation).await
+        let user = match tenant_id {
+            Some(id) => self.repo.get_user(id, &proof.user_id).await?,
+            None => self.repo.find_user_by_email(&proof.email).await?,
+        }
+        // 邮箱可以在销户后复用，签发只能沿用原口令证明绑定的账户。
+        .filter(|user| user.id == proof.user_id)
+        .ok_or_else(|| CoreError::Unauthorized("invalid email or password".into()))?;
+        Ok((user, proof.generation))
     }
 
     #[cfg(feature = "test-support")]

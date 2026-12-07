@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AccountFeedPreferenceUpdate",
+  "type": "object",
+  "properties": {
+    "only_own_knowledge": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "only_own_knowledge"
+  ]
+}

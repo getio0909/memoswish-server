@@ -20,7 +20,7 @@ pub fn validate(report: &DiagnosticReport) -> CoreResult<()> {
         && report.report_id.len() == 32
         && report.report_id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         && (1..=40).contains(&report.build.len())
-        && report.build.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && (report.build == env!("CARGO_PKG_VERSION") || report.build.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
         && serde_json::to_vec(report).map(|b| b.len() <= MAX_REPORT_BYTES).unwrap_or(false);
     if !safe {
         return Err(CoreError::invalid("invalid diagnostic report"));

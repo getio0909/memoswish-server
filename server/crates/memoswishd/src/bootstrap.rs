@@ -23,6 +23,7 @@ fn identity(cfg: &Config) -> anyhow::Result<String> {
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
     let database_identity = (database.host_str(), database.port(), database.path(), database_options);
+    let privacy = cfg.effective_privacy_policy();
     let bytes = serde_json::to_vec(&(
         database_identity,
         &cfg.jwt_secret,
@@ -39,7 +40,7 @@ fn identity(cfg: &Config) -> anyhow::Result<String> {
         &cfg.object_store.s3.region,
         &cfg.default_plan,
         cfg.registration_open,
-        &cfg.privacy,
+        &privacy,
     ))
     .map_err(|_| anyhow::anyhow!("cannot encode shared deployment identity"))?;
     Ok(sha256_hex(&bytes))
@@ -190,7 +191,7 @@ pub(crate) async fn initialize_horizontal(state: &AppState) -> anyhow::Result<()
         committed_password.is_some_and(|v| v.bytes == password_identity.as_bytes()),
         "shared password configuration mismatch before bootstrap"
     );
-    state.repo.privacy_install_policy(&state.config.privacy).await?;
+    state.repo.privacy_install_policy(&state.config.effective_privacy_policy()).await?;
     state.services.media.ensure_builtin_bgm().await?;
     #[cfg(feature = "mcp-oauth")]
     if let Some(oauth) = &state.oauth {

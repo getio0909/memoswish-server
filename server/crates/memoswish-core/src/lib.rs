@@ -8,6 +8,7 @@
 pub mod asset_read;
 pub mod assets;
 pub mod bgm;
+pub mod community;
 pub mod content;
 pub mod content_lifecycle;
 pub mod content_lifecycle_repo;

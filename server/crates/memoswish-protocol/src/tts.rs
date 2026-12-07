@@ -14,6 +14,14 @@ pub enum TtsDisposition {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TtsReceiptErrorCode {
+    StorageQuotaExceeded,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TtsAttachmentReceipt {
     pub item_id: String,
@@ -24,6 +32,8 @@ pub struct TtsAttachmentReceipt {
     pub resulting_revision: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<TtsReceiptErrorCode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -59,6 +69,7 @@ mod tests {
         assert_eq!(decoded.disposition, TtsDisposition::Unknown);
         assert!(decoded.resulting_revision.is_none());
         assert!(decoded.asset_id.is_none());
+        assert!(decoded.error_code.is_none());
         assert!(serde_json::to_value(decoded).unwrap().get("asset_id").is_none());
     }
 }

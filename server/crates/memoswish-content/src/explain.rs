@@ -74,7 +74,7 @@ impl std::fmt::Debug for AiExplainConfig {
 }
 
 impl AiExplainConfig {
-    pub(crate) fn external_enabled(&self) -> bool {
+    pub fn external_provider_configured(&self) -> bool {
         self.base_url.as_deref().is_some_and(|v| !v.trim().is_empty())
             && self.api_key.as_deref().is_some_and(|v| !v.trim().is_empty())
     }
@@ -248,7 +248,7 @@ async fn explain_with_transport(
     transport: &OnceLock<Result<ExplainTransport, &'static str>>,
 ) -> CoreResult<CardExplanation> {
     validate_input(card, req)?;
-    if cfg.external_enabled() {
+    if cfg.external_provider_configured() {
         let result = match transport.get_or_init(|| ExplainTransport::new(MAX_CONCURRENT, REQUEST_TIMEOUT)) {
             Ok(transport) => transport.call(card, req, cfg).await,
             Err(error) => Err(*error),
@@ -742,7 +742,7 @@ pub fn explanation_profile_id(cfg: &AiExplainConfig) -> CoreResult<String> {
     Ok(memoswish_core::ids::sha256_hex(&bytes))
 }
 pub fn external_profile_supported(cfg: &AiExplainConfig) -> bool {
-    provider_url(cfg).is_ok() && cfg.api_key.as_deref().is_some_and(|s| !s.trim().is_empty())
+    cfg.external_provider_configured() && provider_url(cfg).is_ok()
 }
 fn parse_usage(cfg: &AiExplainConfig, bytes: &[u8]) -> Option<memoswish_core::explanations::ExplanationUsage> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;

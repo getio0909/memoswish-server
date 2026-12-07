@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PublicCatalogPage",
+  "type": "object",
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PublicDeckSummary"
+      }
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "items"
+  ],
+  "$defs": {
+    "PublicAuthor": {
+      "type": "object",
+      "properties": {
+        "pseudonym": {
+          "type": "string"
+        },
+        "public_author_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "public_author_id",
+        "pseudonym"
+      ]
+    },
+    "PublicDeckSummary": {
+      "type": "object",
+      "properties": {
+        "added_by_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "author": {
+          "$ref": "#/$defs/PublicAuthor"
+        },
+        "card_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "description": {
+          "type": "string"
+        },
+        "difficulty": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "language": {
+          "type": "string"
+        },
+        "public_deck_id": {
+          "type": "string"
+        },
+        "public_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "public_deck_id",
+        "public_version",
+        "title",
+        "description",
+        "tags",
+        "language",
+        "author",
+        "card_count",
+        "added_by_count"
+      ]
+    }
+  }
+}

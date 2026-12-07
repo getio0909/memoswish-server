@@ -1,0 +1,51 @@
+name: Cut release tag
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag, such as v1.0.0 or v1.0.0-rc.2
+        required: true
+        type: string
+      target_sha:
+        description: Full public commit SHA from this repository's release/1.0 branch
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: cut-release-tag
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  cut:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: release-tags
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
+      TARGET_SHA: ${{ inputs.target_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the release source and tag order
+        run: .github/scripts/cut-release-tag "$TAG" "$TARGET_SHA"
+      - name: Get a token for the release tag app
+        id: release-app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_TAG_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_TAG_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Create the verified tag
+        env:
+          GH_TOKEN: ${{ steps.release-app.outputs.token }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push origin "$TARGET_SHA:refs/tags/$TAG"

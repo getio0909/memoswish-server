@@ -63,9 +63,13 @@ pub async fn export(st: &AppState, p: &Principal) -> CoreResult<serde_json::Valu
         reader.scopes = None;
     }
     let p = &reader;
-    let owner = p.role == Role::Owner;
-    let mut data =
-        if full { st.repo.account_export(&p.tenant_id, &p.user_id, owner).await? } else { serde_json::json!({}) };
+    // 托管部署沿用成员导出范围，所有者也只能导出自己的个人记录。
+    let tenant_scope = p.role == Role::Owner && !st.services.auth.privacy_policy().hosted;
+    let mut data = if full {
+        st.repo.account_export(&p.tenant_id, &p.user_id, tenant_scope).await?
+    } else {
+        serde_json::json!({})
+    };
     if full {
         render_export_rows(&mut data)?;
     }
@@ -86,7 +90,7 @@ pub async fn export(st: &AppState, p: &Principal) -> CoreResult<serde_json::Valu
     if !full {
         return Ok(data);
     }
-    data["scope"] = serde_json::json!(if owner { "tenant" } else { "member" });
+    data["scope"] = serde_json::json!(if tenant_scope { "tenant" } else { "member" });
     let mut assets = Vec::new();
     // 共享内容对所有成员可读，因此成员导出也包含租户资产，但不包含其他成员的账户/学习数据。
     let prefix = p.asset_prefix();
@@ -428,7 +432,15 @@ impl ObjectStore for TenantStore {
             } else {
                 None
             };
-            let write = guard.inner.put_versioned(&key, bytes, &mime).await?;
+            let write = match guard.inner.put_versioned(&key, bytes, &mime).await {
+                Err(CoreError::StorageQuotaExceeded) => {
+                    if let Some(object) = &evidence {
+                        guard.repo.discard_unwritten_managed_put(object).await?;
+                    }
+                    return Err(CoreError::StorageQuotaExceeded);
+                }
+                result => result?,
+            };
             if write.asset.key != key {
                 return Err(CoreError::Unavailable("object PUT receipt identity mismatch".into()));
             }

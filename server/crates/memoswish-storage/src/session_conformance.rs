@@ -45,6 +45,16 @@ pub(crate) fn credential(f: &SessionFamily, t: Option<(String, i64)>) -> Session
     }
 }
 pub(crate) async fn run<R: Repository>(repo: &R) {
+    run_with_grant(repo, async |user, client, expires| {
+        crate::oauth_conformance::code(repo, user, client, expires).await
+    })
+    .await
+}
+
+pub(crate) async fn run_with_grant<R: Repository>(
+    repo: &R,
+    issue: impl AsyncFn(&UserRecord, &memoswish_core::oauth::OAuthClient, i64) -> memoswish_core::oauth::AuthorizationCode,
+) {
     let (f, c) = setup(repo).await;
     repo.session_issue(&f, &c, None).await.unwrap();
     assert_eq!(repo.session_access(&c.access_hash).await.unwrap().family, f);
@@ -112,7 +122,7 @@ pub(crate) async fn run<R: Repository>(repo: &R) {
         expires_at: i64::MAX - 1,
     };
     repo.oauth_register(&client).await.unwrap();
-    let code = crate::oauth_conformance::code(repo, &user, &client, f.expires_at).await;
+    let code = issue(&user, &client, f.expires_at).await;
     let mcp = crate::oauth_conformance::token(&code, "access");
     let parent = crate::oauth_conformance::token(&code, "refresh");
     assert!(repo.oauth_redeem(tenant, &code, &[mcp.clone(), parent.clone()], 10).await.unwrap());
@@ -309,6 +319,28 @@ macro_rules! upgrade_tests {
                 .map(|row| (0..row.len()).map(|index| row.get(index)).collect()).collect()
         }
 
+        async fn historical_code(pool:&$pool, tenant:&str, user:&str, client:&memoswish_core::oauth::OAuthClient,
+            generations:memoswish_core::CredentialGenerations, expires:i64) -> memoswish_core::oauth::AuthorizationCode {
+            use memoswish_core::ids::new_id;
+            // 按旧库结构植入已同意的授权与换码材料；当时尚无社区封禁表。
+            let grant = memoswish_core::oauth::OAuthGrant {
+                generations, id: new_id(), tenant_id: tenant.into(), user_id: user.into(),
+                client_id: client.id.clone(), resource: "https://example.com/mcp".into(),
+                scopes: client.scopes.clone(), expires_at: expires,
+            };
+            let code = memoswish_core::oauth::AuthorizationCode {
+                hash: new_id(), redirect_uri: client.redirect_uris[0].clone(),
+                challenge: new_id(), expires_at: grant.expires_at, grant,
+            };
+            sqlx::query("INSERT INTO oauth_grants(id,tenant_id,user_id,client_id,expires_at,metadata) VALUES($1,$2,$3,$4,$5,$6)")
+                .bind(&code.grant.id).bind(tenant).bind(user).bind(&client.id)
+                .bind(code.expires_at).bind(serde_json::to_string(&code.grant).unwrap()).execute(pool).await.unwrap();
+            sqlx::query("INSERT INTO oauth_authorization_codes(hash,tenant_id,grant_id,expires_at,body) VALUES($1,$2,$3,$4,$5)")
+                .bind(&code.hash).bind(tenant).bind(&code.grant.id).bind(code.expires_at)
+                .bind(serde_json::to_string(&code).unwrap()).execute(pool).await.unwrap();
+            code
+        }
+
         async fn pre_s21_links_upgrade(pool: &$pool) {
             use memoswish_core::{CredentialGenerations, ids::new_id, identity::*, oauth::{OAuthRepo, OAuthIndex}, session::*};
 
@@ -345,8 +377,7 @@ macro_rules! upgrade_tests {
                 auth_method: "none".into(), secret_hash: None, created_at: now, expires_at: now + 3600,
             };
             repo.oauth_register(&client).await.unwrap();
-            let owner = repo.get_user(&tenant, &user).await.unwrap().unwrap();
-            let code = crate::oauth_conformance::code(&repo, &owner, &client, now + 3600).await;
+            let code=historical_code(pool, &tenant, &user, &client, generations, now+3600).await;
             let access = crate::oauth_conformance::token(&code, "access");
             let refresh = crate::oauth_conformance::token(&code, "refresh");
             assert!(repo.oauth_redeem(&tenant, &code, &[access.clone(), refresh.clone()], now).await.unwrap());
@@ -1007,7 +1038,13 @@ macro_rules! prerequisites_tests {
                 feed_gate: None,
                 lifecycle_gate: None,
             };
-            crate::session_conformance::run(&repo).await;
+            crate::session_conformance::run_with_grant(&repo, async |user, client, expires| {
+                let membership=repo.memberships(&user.id).await.unwrap().into_iter().find(|m|m.tenant_id==user.tenant_id).unwrap();
+                let generations=memoswish_core::CredentialGenerations {
+                    account:repo.account_generation(&user.id).await.unwrap(), membership:membership.generation,
+                };
+                historical_code(pool,&user.tenant_id,&user.id,client,generations,expires).await
+            }).await;
             let (api_owner, api_workspace) = crate::session_conformance::setup(&repo).await;
             let api = memoswish_core::repo::ApiTokenRecord {
                 id: memoswish_core::ids::new_id(),

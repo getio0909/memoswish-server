@@ -848,6 +848,9 @@ macro_rules! identity_impl {
                     .await
                     .map_err(db_err)?;
                 if owner {
+                    let accounts: Vec<String> = sqlx::query_scalar("SELECT user_id FROM tenant_memberships WHERE tenant_id=$1").bind(tenant_id).fetch_all(&mut *tx).await.map_err(db_err)?;
+                    for account in accounts { Self::community_erase(&mut tx,None,Some(&account)).await?; }
+                    Self::community_erase(&mut tx, Some(tenant_id), None).await?;
                     Self::speech_erase_tenant(&mut tx, tenant_id).await?;
                     Self::import_erase(&mut tx, tenant_id, None).await?;
                     Self::explanation_erase(&mut tx, tenant_id, None).await?;
@@ -886,6 +889,7 @@ macro_rules! identity_impl {
                         .await
                         .map_err(db_err)?;
                 } else {
+                    Self::community_erase(&mut tx, None, Some(user_id)).await?;
                     Self::speech_revoke_member(&mut tx, tenant_id, user_id).await?;
                     Self::import_erase(&mut tx, tenant_id, Some(user_id)).await?;
                     Self::explanation_erase(&mut tx, tenant_id, Some(user_id)).await?;

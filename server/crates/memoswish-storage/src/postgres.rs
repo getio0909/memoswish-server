@@ -54,7 +54,7 @@ impl PostgresRepository {
         Self::connect_mode(opts, max_connections, false).await
     }
 
-    async fn connect_mode(opts: PgConnectOptions, max_connections: u32, migrate: bool) -> CoreResult<Self> {
+    pub(crate) async fn connect_mode(opts: PgConnectOptions, max_connections: u32, migrate: bool) -> CoreResult<Self> {
         let pool =
             PgPoolOptions::new().max_connections(max_connections.max(1)).connect_with(opts).await.map_err(db_err)?;
         if migrate {
@@ -424,6 +424,7 @@ impl ContentRepo for PostgresRepository {
 
     async fn delete_deck(&self, tenant_id: &str, deck_id: &str) -> CoreResult<bool> {
         let mut tx = self.content_write(tenant_id).await?;
+        Self::forget_community_fork(&mut tx, tenant_id, deck_id).await?;
         sqlx::query("DELETE FROM cards WHERE tenant_id = $1 AND deck_id = $2")
             .bind(tenant_id)
             .bind(deck_id)

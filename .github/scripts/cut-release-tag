@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tag=${1:?Pass the tag}
+target=${2:?Pass the public release commit}
+scripts=$(dirname -- "$0")
+release_workflow=.github/workflows/release.yml
+full_repo="${GITHUB_REPOSITORY_OWNER:?}/memoswish"
+
+fail() {
+  echo "::error::$*" >&2
+  exit 1
+}
+
+[[ $GITHUB_REF == refs/heads/main ]] || fail 'Dispatch Cut release tag from main.'
+[[ $target =~ ^[0-9a-f]{40}$ ]] || fail 'Expected an exact 40-character public commit SHA.'
+case "$GITHUB_REPOSITORY" in
+  "$full_repo"|"$full_repo-server")
+    manifest=server/Cargo.toml
+    ;;
+  "$full_repo-app")
+    manifest=pubspec.yaml
+    ;;
+  *) fail 'Cut release tag is limited to the three Memoswish code repositories.' ;;
+esac
+
+"$scripts/require-release-line" . "$target"
+# 只从带有已审阅工作流及门禁的提交切标签，历史提交即使是发布线祖先也不能使用。
+paths=(.github/workflows/cut-release-tag.yml "$scripts/cut-release-tag" "$scripts/require-release-line" "$scripts/release-version")
+if [[ $GITHUB_REPOSITORY != "$full_repo" ]]; then paths+=("$release_workflow"); fi
+git diff --quiet HEAD "$target" -- "${paths[@]}" ||
+  fail 'Target must contain the same release workflows and gates as the main workflow.'
+
+if [[ $manifest == pubspec.yaml ]]; then
+  package=$(git show "$target:$manifest" | yq -er '.version')
+  [[ $package =~ \+[1-9][0-9]*$ ]] || fail 'Expected a positive Android build number.'
+  version=${package%+*}
+else
+  version=$(git show "$target:$manifest" | yq -er -p toml '.workspace.package.version')
+fi
+GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$tag" GITHUB_OUTPUT=/dev/null \
+  "$scripts/release-version" "$version"
+
+ref="refs/tags/$tag"
+if [[ $GITHUB_REPOSITORY != "$full_repo" ]]; then
+  full=$(mktemp -d "${RUNNER_TEMP:?}/memoswish-full-release.XXXXXXXX")
+  trap 'rm -rf -- "$full"' EXIT
+  git init -q --bare "$full"
+  git -C "$full" remote add origin "${GITHUB_SERVER_URL:?}/$full_repo.git"
+  git -C "$full" fetch --no-tags --no-recurse-submodules origin "$ref" ||
+    fail "Cut the same full-source tag $tag in $full_repo first."
+  full_target=$(git -C "$full" rev-parse 'FETCH_HEAD^{commit}')
+  "$scripts/require-release-line" "$full" "$full_target"
+fi
+
+existing=$(git ls-remote --refs origin "$ref")
+[[ -z $existing ]] || fail "Remote tag $tag already exists."

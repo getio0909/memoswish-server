@@ -179,6 +179,7 @@ impl Config {
     }
 
     pub(crate) fn validate_runtime_values(&self) -> anyhow::Result<()> {
+        self.community.validate()?;
         self.validate_secret_fields()?;
         self.feed.validate()?;
         anyhow::ensure!(listener_address(&self.bind), "invalid business listener address");

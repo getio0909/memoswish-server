@@ -108,6 +108,8 @@ const ALIASES: &[(&str, &str, &str)] = &[
     ("MEMOSWISH_PROFILE", "profile", "str"),
     ("MEMOSWISH_ROLE", "role", "str"),
     ("MEMOSWISH_IMPORT_STAGING_LIMIT", "import_staging_limit", "i64"),
+    ("MEMOSWISH_TENANT_ASSET_QUOTA_BYTES", "tenant_asset_quota_bytes", "u64"),
+    ("MEMOSWISH_TENANT_IMPORT_QUOTA_BYTES", "tenant_import_quota_bytes", "i64"),
     ("MEMOSWISH_HEALTH_BIND", "health_bind", "str"),
     ("MEMOSWISH_BIND", "bind", "str"),
     ("MEMOSWISH_MODE", "mode", "str"),
@@ -118,6 +120,8 @@ const ALIASES: &[(&str, &str, &str)] = &[
     ("MEMOSWISH_SEED_DEMO", "seed_demo", "bool"),
     ("MEMOSWISH_REDIS_URL", "admission.redis_url", "str"),
     ("MEMOSWISH_ADMISSION_BACKEND", "admission.backend", "str"),
+    ("MEMOSWISH_PASSWORD_SOURCE_BURST", "admission.password_source_burst", "u64"),
+    ("MEMOSWISH_PASSWORD_SOURCE_REFILL_SECS", "admission.password_source_refill_secs", "u64"),
     ("MEMOSWISH_TTS_ENGINE", "tts.default_engine", "str"),
     ("MEMOSWISH_AI_BASE_URL", "ai.base_url", "str"),
     ("MEMOSWISH_AI_API_KEY", "ai.api_key", "str"),
@@ -143,11 +147,53 @@ const ALIASES: &[(&str, &str, &str)] = &[
     ("MEMOSWISH_S3_PUBLIC_BASE_URL", "object_store.s3.public_base_url", "str"),
     ("MEMOSWISH_S3_PRESIGN_TTL_SECS", "object_store.s3.presign_ttl_secs", "u64"),
     ("MEMOSWISH_CORS_ORIGINS_JSON", "cors_origins", "json"),
+    ("MEMOSWISH_LEGAL_ENABLED", "legal.enabled", "bool"),
+    ("MEMOSWISH_LEGAL_PUBLIC_BASE_URL", "legal.public_base_url", "str"),
+    ("MEMOSWISH_LEGAL_ACCEPTABLE_USE_VERSION", "legal.acceptable_use_version", "str"),
+    ("MEMOSWISH_LEGAL_EFFECTIVE_DATE", "legal.effective_date", "str"),
+    ("MEMOSWISH_LEGAL_OPERATOR_NAME", "legal.operator_name", "str"),
+    ("MEMOSWISH_LEGAL_OPERATOR_CONTACT", "legal.operator_contact", "str"),
+    ("MEMOSWISH_LEGAL_REPORT_CONTACT", "legal.report_contact", "str"),
+    ("MEMOSWISH_LEGAL_SERVICE_REGION", "legal.service_region", "str"),
+    ("MEMOSWISH_LEGAL_SHUTDOWN_NOTICE_DAYS", "legal.shutdown_notice_days", "u64"),
+    ("MEMOSWISH_LEGAL_BACKUP_MAX_AGE_DAYS", "legal.retention.backup_max_age_days", "u64"),
+    ("MEMOSWISH_LEGAL_ACCESS_LOG_DAYS", "legal.retention.access_log_days", "u64"),
+    ("MEMOSWISH_LEGAL_EXPIRED_AUTH_METADATA_DAYS", "legal.retention.expired_auth_metadata_days", "u64"),
+    ("MEMOSWISH_LEGAL_ERASURE_TARGET_DAYS", "legal.retention.erasure_target_days", "u64"),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signup_guards_have_compatible_defaults_and_typed_overrides() {
+        let cfg = Config::default();
+        assert_eq!((cfg.tenant_asset_quota_bytes, cfg.tenant_import_quota_bytes), (0, 0));
+        assert_eq!((cfg.admission.password_source_burst, cfg.admission.password_source_refill_secs), (20, 5));
+        let cfg =
+            Config::parse("mode='multi_tenant'\ntenant_asset_quota_bytes=40\n[admission]\npassword_source_burst=5")
+                .unwrap();
+        let merged = merge(&cfg, &|key| match key {
+            "MEMOSWISH_TENANT_ASSET_QUOTA_BYTES" => Some("100".into()),
+            "MEMOSWISH_TENANT_IMPORT_QUOTA_BYTES" => Some("200".into()),
+            "MEMOSWISH_PASSWORD_SOURCE_BURST" => Some("3".into()),
+            "MEMOSWISH_PASSWORD_SOURCE_REFILL_SECS" => Some("12".into()),
+            _ => None,
+        })
+        .unwrap();
+        merged.validate().unwrap();
+        assert_eq!((merged.tenant_asset_quota_bytes, merged.tenant_import_quota_bytes), (100, 200));
+        assert_eq!((merged.admission.password_source_burst, merged.admission.password_source_refill_secs), (3, 12));
+        for input in [
+            "tenant_asset_quota_bytes=1",
+            "mode='multi_tenant'\ntenant_import_quota_bytes=-1",
+            "[admission]\npassword_source_burst=0",
+            "[admission]\npassword_source_refill_secs=0",
+        ] {
+            assert!(Config::parse(input).unwrap().validate().is_err(), "{input}");
+        }
+    }
 
     #[test]
     fn typed_aliases_precedence_and_secret_safe_failures() {

@@ -12,7 +12,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use memoswish_auth::oauth::{OAuthService, Registration, SCOPES, digest, equal};
 use memoswish_core::{
-    CoreError, Principal,
+    CoreError,
     oauth::{AuthorizationRequest, OAuthClient},
 };
 use serde_json::json;
@@ -222,7 +222,12 @@ fn cookie(headers: &HeaderMap) -> &str {
         .and_then(|s| s.split(';').find_map(|p| p.trim().strip_prefix("__Host-lto_browser=")))
         .unwrap_or("")
 }
-fn page(r: &AuthorizationRequest, csrf: &str, c: &OAuthClient, p: Option<&Principal>, display_name: &str) -> Response {
+fn page(
+    r: &AuthorizationRequest,
+    csrf: &str,
+    c: &OAuthClient,
+    p: Option<&memoswish_protocol::UserProfile>,
+) -> Response {
     let product = escape(env!("BRAND_ZH_PRODUCT"));
     let hidden = format!(
         "<input type=\"hidden\" name=\"request_id\" value=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">",
@@ -240,11 +245,11 @@ fn page(r: &AuthorizationRequest, csrf: &str, c: &OAuthClient, p: Option<&Princi
     );
     let body = match p {
         None => format!(
-            "<h1>登录{product}以授权</h1>{details}<form method=\"post\" action=\"/oauth/login\">{hidden}<label>邮箱<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"username\"></label><label>密码<input name=\"password\" type=\"password\" required maxlength=\"1024\" autocomplete=\"current-password\"></label><button>登录</button></form>"
+            "<h1>登录{product}以授权</h1>{details}<form method=\"post\" action=\"login\">{hidden}<label>邮箱<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"username\"></label><label>密码<input name=\"password\" type=\"password\" required maxlength=\"1024\" autocomplete=\"current-password\"></label><label>工作区 ID（选填，留空使用默认工作区）<input name=\"tenant_id\"></label><button>登录</button></form>"
         ),
         Some(p) => format!(
-            "<h1>授权客户端</h1><p>账户：{}（{}）</p><p>租户：{}</p>{details}<form method=\"post\" action=\"/oauth/authorize\">{hidden}<button name=\"decision\" value=\"approve\">允许</button><button name=\"decision\" value=\"deny\">拒绝</button></form>",
-            escape(display_name),
+            "<h1>授权客户端</h1><p>账户：{}（{}）</p><p>租户：{}</p>{details}<form method=\"post\" action=\"authorize\">{hidden}<button name=\"decision\" value=\"approve\">允许</button><button name=\"decision\" value=\"deny\">拒绝</button></form>",
+            escape(&p.display_name),
             escape(&p.user_id),
             escape(&p.tenant_id)
         ),
@@ -270,7 +275,7 @@ async fn authorize(State(st): State<Arc<OAuthService>>, RawQuery(query): RawQuer
     };
     match st.begin(&p).await {
         Ok((r, cookie, csrf)) => match st.client(&r.client_id).await {
-            Ok(c) => set_cookie(page(&r, &csrf, &c, None, ""), &cookie),
+            Ok(c) => set_cookie(page(&r, &csrf, &c, None), &cookie),
             Err(e) => domain(e, "invalid_request"),
         },
         Err(e) => {
@@ -316,10 +321,20 @@ async fn login(
         Err(e) => return e.into_response(),
     };
     let get = |k: &str| p.get(k).map(String::as_str).unwrap_or("");
-    match st.login(get("request_id"), cookie(&headers), get("csrf"), get("email"), get("password")).await {
-        Ok((r, cookie, user)) => match (st.client(&r.client_id).await, st.auth.profile(&user).await) {
-            (Ok(c), Ok(profile)) => set_cookie(page(&r, get("csrf"), &c, Some(&user), &profile.display_name), &cookie),
-            _ => error(StatusCode::BAD_REQUEST, "access_denied", "account unavailable"),
+    match st
+        .login(
+            get("request_id"),
+            cookie(&headers),
+            get("csrf"),
+            get("email"),
+            get("password"),
+            p.get("tenant_id").map(String::as_str).filter(|id| !id.is_empty()),
+        )
+        .await
+    {
+        Ok((r, cookie, user)) => match st.client(&r.client_id).await {
+            Ok(c) => set_cookie(page(&r, get("csrf"), &c, Some(&user)), &cookie),
+            Err(e) => domain(e, "access_denied"),
         },
         Err(e) => domain(e, "access_denied"),
     }

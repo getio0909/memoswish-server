@@ -26,6 +26,32 @@ impl ContentService {
     pub fn import_staging_limit(&self) -> i64 {
         self.import_staging_limit
     }
+
+    pub fn with_import_storage_quota(mut self, limit: i64) -> Self {
+        self.import_storage_quota = limit;
+        self
+    }
+
+    pub async fn accept_import(
+        &self,
+        authority: &ImportAuthority,
+        key: &str,
+        fingerprint: &str,
+        work: &ImportWork,
+        card_limit: Option<i64>,
+    ) -> CoreResult<ImportOperation> {
+        self.repo
+            .accept_import_with_storage_quota(
+                authority,
+                key,
+                fingerprint,
+                work,
+                card_limit,
+                self.import_staging_limit(),
+                self.import_storage_quota,
+            )
+            .await
+    }
     pub fn with_import_staging_limit(mut self, limit: i64) -> CoreResult<Self> {
         if !(1..=100).contains(&limit) {
             return Err(CoreError::invalid("import staging limit must be 1..=100"));
@@ -51,6 +77,14 @@ impl ContentService {
         }
         if pack.cards.len() > ApkgLimits::CARDS {
             return Err(CoreError::invalid("DeckPack exceeds 500 cards or 8 MiB"));
+        }
+        let community_notice =
+            pack.community_notice.or_else(|| memoswish_core::community::legacy_deck_notice(&pack.cards));
+        if let Some(notice) = &community_notice {
+            if notice.origin.public_deck_id.trim().is_empty() || notice.origin.public_version == 0 {
+                return Err(CoreError::invalid("invalid community notice origin"));
+            }
+            json_bytes(&notice.attribution, 128 * 1024)?;
         }
         let mut deck = pack.deck;
         deck.id = memoswish_core::ids::new_id();
@@ -87,6 +121,7 @@ impl ContentService {
             cards.push(card);
         }
         Ok(ImportWork {
+            community_notice,
             result: serde_json::to_value(&deck).map_err(CoreError::internal)?,
             deck,
             cards,
@@ -153,8 +188,11 @@ impl ContentService {
                     | CoreError::Unauthorized(_)
                     | CoreError::Invalid(_)
                     | CoreError::Unsupported(_)
+                    | CoreError::StorageQuotaExceeded
             ) {
-                self.repo.fail_import(tenant, claim).await?;
+                self.repo
+                    .fail_import_recording_quota(tenant, claim, matches!(error, CoreError::StorageQuotaExceeded))
+                    .await?;
                 self.cleanup_import(tenant, id).await?;
                 return Err(error);
             }
@@ -209,6 +247,10 @@ impl ContentService {
                     let receipt = match store.put_versioned(&attempt.key, media.bytes.clone(), &media.asset.mime).await
                     {
                         Ok(r) => r,
+                        Err(CoreError::StorageQuotaExceeded) => {
+                            self.repo.discard_unwritten_upload(tenant, &attempt).await?;
+                            return Err(CoreError::StorageQuotaExceeded);
+                        }
                         Err(_) => {
                             self.repo.mark_upload_uncertain(tenant, &attempt).await?;
                             return Err(CoreError::Unavailable("import upload outcome is uncertain".into()));
@@ -281,6 +323,11 @@ impl ContentService {
 
 pub fn import_result(operation: ImportOperation) -> CoreResult<serde_json::Value> {
     if operation.outcome == "failed" {
+        if operation.result.as_ref().and_then(|result| result["code"].as_str())
+            == Some(CoreError::StorageQuotaExceeded.code())
+        {
+            return Err(CoreError::StorageQuotaExceeded);
+        }
         return Err(CoreError::Conflict(
             "import ended without content commit; the original identity is terminal".into(),
         ));

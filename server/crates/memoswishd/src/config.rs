@@ -22,8 +22,13 @@ mod explanation_tests;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub community: crate::community::CommunityConfig,
     /// 每租户可同时保留的未完成导入数量。
     pub import_staging_limit: i64,
+    /// 每个租户本地对象的逻辑字节上限，零表示不限。
+    pub tenant_asset_quota_bytes: u64,
+    /// 导入受理时每个租户数据库正文与暂存的字节上限，零表示不限。
+    pub tenant_import_quota_bytes: i64,
     pub profile: crate::deployment::Profile,
     pub role: crate::deployment::Role,
     pub admission: crate::admission::AdmissionConfig,
@@ -73,6 +78,7 @@ pub struct Config {
     /// AI 卡片深度解析配置（未配置外部 API 时自动回退到内置启发式解析）。
     pub ai: AiExplainConfig,
     pub privacy: memoswish_protocol::PrivacyPolicy,
+    pub legal: crate::legal::LegalPagesConfig,
     pub diagnostic_forwarding: crate::diagnostics::ForwardingConfig,
 }
 
@@ -135,7 +141,10 @@ pub struct McpConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            community: Default::default(),
             import_staging_limit: 2,
+            tenant_asset_quota_bytes: 0,
+            tenant_import_quota_bytes: 0,
             profile: Default::default(),
             role: Default::default(),
             admission: Default::default(),
@@ -167,6 +176,7 @@ impl Default for Config {
             feed: FeedConfig::default(),
             ai: AiExplainConfig::default(),
             privacy: Default::default(),
+            legal: Default::default(),
             diagnostic_forwarding: Default::default(),
         }
     }
@@ -308,9 +318,18 @@ impl Config {
             .ok_or_else(|| anyhow::anyhow!("existing installation key is required"))
     }
 
+    /// 返回结合内置法律页面基址解析后的有效隐私政策。
+    pub fn effective_privacy_policy(&self) -> memoswish_protocol::PrivacyPolicy {
+        self.legal.effective_privacy_policy(&self.privacy)
+    }
+
     /// 打印用的脱敏副本。
     pub fn redacted(&self) -> Config {
         let mut c = self.clone();
+        if c.community.validate().is_err() {
+            c.community.public_base_url = Some("***".into());
+        }
+        c.legal = c.legal.redacted();
         c.smtp = c.smtp.redacted();
         c.tts.commands.clear();
         c.tts.http.clear();

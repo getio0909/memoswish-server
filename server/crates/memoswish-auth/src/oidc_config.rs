@@ -61,15 +61,15 @@ impl Default for OidcProvider {
 impl OidcConfig {
     pub fn validate(&self) -> CoreResult<()> {
         let base = url::Url::parse(&self.public_base_url).map_err(|_| CoreError::invalid("invalid OIDC public URL"))?;
-        if base.scheme() != "https"
-            || base.host_str().is_none()
-            || base.path() != "/"
-            || base.query().is_some()
-            || base.fragment().is_some()
-            || !base.username().is_empty()
-            || base.password().is_some()
-        {
-            return Err(CoreError::invalid("OIDC public URL must be an HTTPS root"));
+        // 根部署沿用原有校验，以便继续使用提供方已登记的回调地址拼写。
+        if base.path() == "/" {
+            if !crate::public_url::is_https_base(&base) {
+                return Err(CoreError::invalid("OIDC public URL must be an HTTPS root"));
+            }
+        } else if !crate::public_url::is_canonical_https(&self.public_base_url, &base) {
+            return Err(CoreError::invalid(
+                "Mounted OIDC public URL must be canonical HTTPS with unreserved path segments and no credentials, query or fragment",
+            ));
         }
         if self.providers.is_empty()
             || self.providers.len() > 16
@@ -181,5 +181,58 @@ impl std::fmt::Debug for OidcConfig {
 impl std::fmt::Debug for OidcProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OidcProvider").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oidc_public_base_preserves_legacy_roots_and_requires_canonical_mounts() {
+        let mut config = OidcConfig {
+            enabled: true,
+            return_uris: vec!["https://app.example.com/callback".into()],
+            providers: vec![OidcProvider {
+                id: "example".into(),
+                issuer: "https://identity.example.com".into(),
+                discovery_url: "https://identity.example.com/.well-known/openid-configuration".into(),
+                client_id: "example".into(),
+                allowed_hosts: vec!["identity.example.com".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for base in [
+            "https://learn.example.com",
+            "https://learn.example.com/",
+            "https://learn.example.com:443",
+            "https://LEARN.example.com:443/",
+            "https://learn.example.com:8443/team/learn/",
+        ] {
+            config.public_base_url = base.into();
+            config.validate().unwrap();
+        }
+        for base in [
+            "http://learn.example.com/",
+            "https://user:password@learn.example.com/",
+            "https://learn.example.com/?query",
+            "https://learn.example.com/#fragment",
+        ] {
+            config.public_base_url = base.into();
+            assert!(config.validate().unwrap_err().to_string().contains("HTTPS root"), "{base:?}");
+        }
+        for base in [
+            " https://learn.example.com/team/learn",
+            "https://learn.example.com/team/learn\t",
+            "https://LEARN.example.com/team/learn",
+            "https://learn.example.com:443/team/learn",
+            "https://learn.example.com/team/../learn",
+            "https://learn.example.com/team%2Flearn",
+            "https://learn.example.com/team//learn",
+        ] {
+            config.public_base_url = base.into();
+            assert!(config.validate().unwrap_err().to_string().contains("canonical HTTPS"), "{base:?}");
+        }
     }
 }

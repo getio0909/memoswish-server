@@ -55,6 +55,8 @@ pub struct ImportMedia {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportWork {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community_notice: Option<memoswish_protocol::CommunityDeckNotice>,
     pub deck: Deck,
     pub cards: Vec<Card>,
     pub media: Vec<ImportMedia>,
@@ -82,11 +84,18 @@ pub const IMPORT_PROVENANCE_BYTES_PER_CARD: usize =
 pub const PORTABLE_SNAPSHOT_BYTES: usize =
     IMPORT_CONTENT_BYTES + 500 * (PORTABLE_IDENTITY_BYTES_PER_CARD + IMPORT_PROVENANCE_BYTES_PER_CARD) + 36 + 35;
 
+// JSON 中单字节且无需转义的全部字符；卡片与 BGM 身份允许空串。
+static PORTABLE_ALPHABET: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| (b' '..=b'~').filter(|b| !b"\"\\".contains(b)).collect());
+
+/// 导出的卡片位置码仅在该便携包内有效。
+pub fn portable_card_id(index: usize) -> String {
+    compact_id(index, &PORTABLE_ALPHABET, true)
+}
+
 /// 包内身份不携带数据库身份；最短表示避免导入重置字段挤占再次导出的正文预算。
 /// 返回媒体键映射，供导出方同步改写已验证的媒体表；不得用它跳过源引用授权。
 pub fn portable_export_content(content: &mut DeckPack) -> HashMap<String, String> {
-    // JSON 中单字节且无需转义的全部字符；卡片与 BGM 身份允许空串。
-    let alphabet: Vec<u8> = (b' '..=b'~').filter(|b| !b"\"\\".contains(b)).collect();
     let mut tracks = HashMap::new();
     let mut media = HashMap::new();
     for card in &content.cards {
@@ -97,13 +106,13 @@ pub fn portable_export_content(content: &mut DeckPack) -> HashMap<String, String
             *media.entry(asset.key.clone()).or_insert(0usize) += 1;
         }
     }
-    let tracks = compact_ids(tracks, &alphabet, true);
+    let tracks = compact_ids(tracks, &PORTABLE_ALPHABET, true);
     let media = compact_ids(media, b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-", false);
     content.deck.id = if content.cards.is_empty() { String::new() } else { "d".into() };
     content.deck.created_at = chrono::DateTime::UNIX_EPOCH;
     content.exported_at = chrono::DateTime::UNIX_EPOCH;
     for (index, card) in content.cards.iter_mut().enumerate() {
-        card.id = compact_id(index, &alphabet, true);
+        card.id = portable_card_id(index);
         card.deck_id = content.deck.id.clone();
         // 新封套保留观察到的源修订；目标导入仍从本地修订一开始。
         if content.version == "1.0" {
@@ -252,6 +261,19 @@ pub trait ImportRepo: Send + Sync {
         work: &ImportWork,
         limit: Option<i64>,
         staging_limit: i64,
+    ) -> CoreResult<ImportOperation> {
+        self.accept_import_with_storage_quota(authority, key, fingerprint, work, limit, staging_limit, 0).await
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn accept_import_with_storage_quota(
+        &self,
+        authority: &ImportAuthority,
+        key: &str,
+        fingerprint: &str,
+        work: &ImportWork,
+        limit: Option<i64>,
+        staging_limit: i64,
+        storage_limit: i64,
     ) -> CoreResult<ImportOperation>;
     async fn lookup_import(
         &self,
@@ -281,7 +303,15 @@ pub trait ImportRepo: Send + Sync {
     ) -> CoreResult<()>;
     async fn commit_import(&self, tenant_id: &str, claim: &JobClaim) -> CoreResult<ImportOperation>;
     async fn retry_import(&self, tenant_id: &str, claim: &JobClaim) -> CoreResult<()>;
-    async fn fail_import(&self, tenant_id: &str, claim: &JobClaim) -> CoreResult<()>;
+    async fn fail_import(&self, tenant_id: &str, claim: &JobClaim) -> CoreResult<()> {
+        self.fail_import_recording_quota(tenant_id, claim, false).await
+    }
+    async fn fail_import_recording_quota(
+        &self,
+        tenant_id: &str,
+        claim: &JobClaim,
+        storage_quota: bool,
+    ) -> CoreResult<()>;
     async fn pending_imports(&self, after: Option<(&str, &str)>) -> CoreResult<Vec<(String, String)>>;
     async fn import_cleanup(&self, tenant_id: &str, id: &str, store_id: &str) -> CoreResult<Vec<UploadAttempt>>;
     async fn retry_import_cleanup(&self, tenant_id: &str, id: &str, attempt: &UploadAttempt) -> CoreResult<()>;

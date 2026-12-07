@@ -10,6 +10,7 @@ pub fn router() -> Router<AppState> {
         .route("/v1/privacy/policy", get(policy))
         .route("/v1/privacy/state", get(state).post(update))
         .layer(axum::middleware::from_fn(no_store))
+        .merge(crate::legal::router())
 }
 async fn policy(State(st): State<AppState>) -> Json<PrivacyPolicy> {
     Json(st.services.auth.privacy_policy().clone())

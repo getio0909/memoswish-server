@@ -25,6 +25,20 @@ fn database_retry_cause(error: &sqlx::Error) -> memoswish_core::observability::F
     if busy { FeedRetryCause::DatabaseBusyLocked } else { FeedRetryCause::Other }
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SavedMix {
+    pub previews: Vec<(usize, memoswish_core::repo::PreviewRef)>,
+    pub credit: usize,
+    pub issued_ms: i64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct MixedReceipt {
+    #[serde(flatten)]
+    pub learning: memoswish_protocol::FeedPage,
+    pub mix: SavedMix,
+}
+
 pub(crate) fn validate_request(request: &FeedIssuanceRequest) -> CoreResult<()> {
     let q = &request.query;
     if q.session_id.as_deref() == Some("preview:non-learning") {
@@ -57,6 +71,17 @@ pub(crate) fn validate_candidate(candidate: &FeedIssuanceCandidate, deck: Option
     let unique: std::collections::HashSet<_> = page.items.iter().map(|item| &item.card.id).collect();
     if unique.len() != page.items.len() {
         return Err(CoreError::invalid("a card may only be delivered once per page"));
+    }
+    // 引用必须按已复核的候选顺序取前缀，不能把未推荐的公开项塞进回执。
+    if candidate.previews.len() > candidate.expected.previews.len()
+        || candidate
+            .previews
+            .iter()
+            .zip(&candidate.expected.previews)
+            .any(|((after, reference), expected)| *after > page.items.len() || reference != expected)
+        || !candidate.previews.is_sorted_by_key(|(after, _)| *after)
+    {
+        return Err(CoreError::invalid("invalid community feed positions"));
     }
     if candidate.policy.is_none()
         || after.id != before.id
@@ -106,7 +131,12 @@ macro_rules! feed_issuance_impl {
                 p.require(Permission::FeedRead)?;
                 validate_request(request)?;
                 let q = &request.query;
-                let context = serde_json::to_string(&(&q.deck_id, q.limit)).map_err(CoreError::internal)?;
+                let mixed = q.include_community == Some(true);
+                let context = if mixed {
+                    serde_json::to_string(&("community", &q.deck_id, q.limit))
+                } else {
+                    serde_json::to_string(&(&q.deck_id, q.limit))
+                }.map_err(CoreError::internal)?;
                 #[cfg(test)]
                 if let Some(gate) = &self.feed_gate { gate.pause(crate::learning::TestPoint::BeforeTransaction).await; }
                 let mut tx = self.pool.begin_with($begin).await.map_err(db_error)?;
@@ -151,11 +181,11 @@ macro_rules! feed_issuance_impl {
                     }
                     let cursor: Option<String> = row.get("issuance_cursor");
                     let session = ($decode)(&row)?;
-                    (FeedIssuanceState { controls_epoch: 0, desired_retention: None, session, revision: row.get("issuance_revision"), replayable }, cursor, bound_context)
+                    (FeedIssuanceState { previews: vec![], preview_credit: 0, controls_epoch: 0, desired_retention: None, session, revision: row.get("issuance_revision"), replayable }, cursor, bound_context)
                 } else {
                     if q.cursor.is_some() { return Err(CoreError::SessionExpired); }
                     (FeedIssuanceState {
-                        session: FeedSession {
+                        previews: vec![], preview_credit: 0, session: FeedSession {
                             id: q.session_id.clone().filter(|s| !s.is_empty() && s.len() <= 64).unwrap_or_else(|| request.new_session_id.clone()),
                             tenant_id: p.tenant_id.clone(), user_id: p.user_id.clone(), next_slot: 0,
                             recent_card_ids: vec![], created_at: request.now, updated_at: request.now,
@@ -172,7 +202,14 @@ macro_rules! feed_issuance_impl {
                     if receipt.get::<String,_>("context") != context {
                         return Err(CoreError::Conflict("feed query differs from the issued context".into()));
                     }
-                    let page = serde_json::from_str(&receipt.get::<String,_>("page")).map_err(CoreError::internal)?;
+                    let raw: String = receipt.get("page");
+                    let page = if mixed {
+                        let saved: crate::feed_issuance::MixedReceipt = serde_json::from_str(&raw).map_err(CoreError::internal)?;
+                        let previews = Self::resolve_feed_previews(&mut tx, p, request, &saved.mix.previews).await?;
+                        memoswish_core::repo::IssuedFeed { learning: saved.learning, previews }
+                    } else {
+                        memoswish_core::repo::IssuedFeed::from(serde_json::from_str::<memoswish_protocol::FeedPage>(&raw).map_err(CoreError::internal)?)
+                    };
                     sqlx::query("UPDATE feed_sessions SET expires_at_ms=$1 WHERE tenant_id=$2 AND user_id=$3 AND id=$4")
                         .bind(now + SESSION_LIFETIME_MS).bind(&p.tenant_id).bind(&p.user_id).bind(&session.id)
                         .execute(&mut *tx).await.map_err(db_error)?;
@@ -186,7 +223,7 @@ macro_rules! feed_issuance_impl {
                         return Err(CoreError::SessionExpired);
                     }
                 }
-                if exists && state.replayable && bound_context.as_deref() != Some(&context) {
+                if exists && (state.replayable || mixed) && bound_context.as_deref() != Some(&context) {
                     return Err(CoreError::Conflict("feed query differs from the issued context".into()));
                 }
                 let preferences = sqlx::query("SELECT epoch,desired_retention,issuance_seq FROM learner_preferences WHERE tenant_id=$1 AND user_id=$2")
@@ -194,6 +231,10 @@ macro_rules! feed_issuance_impl {
                 let sequence = preferences.as_ref().map_or(0, |r| r.get::<i64,_>("issuance_seq"));
                 state.controls_epoch = preferences.as_ref().map_or(0, |r| r.get("epoch"));
                 state.desired_retention = preferences.as_ref().and_then(|r| r.get("desired_retention"));
+                if mixed {
+                    state.preview_credit = Self::last_preview_credit(&mut tx, p, &session.id, state.revision).await?;
+                    state.previews = Self::feed_preview_candidates(&mut tx, p, request, now).await?;
+                }
                 let Some(candidate) = candidate else { return Ok(FeedIssuanceOutcome::Ready(state)); };
                 if candidate.expected != state {
                     let cause = if candidate.expected.revision != state.revision || candidate.expected.session != state.session {
@@ -253,9 +294,19 @@ macro_rules! feed_issuance_impl {
                             .execute(&mut *tx).await.map_err(db_error)?;
                     }
                 }
+                let (raw, previews) = if mixed {
+                    let previews = Self::resolve_feed_previews(&mut tx, p, request, &candidate.previews).await?;
+                    let receipt = crate::feed_issuance::MixedReceipt {
+                        learning: candidate.page.clone(),
+                        mix: crate::feed_issuance::SavedMix { previews: candidate.previews.clone(), credit: candidate.preview_credit, issued_ms: now },
+                    };
+                    (serde_json::to_string(&receipt), previews)
+                } else {
+                    (serde_json::to_string(&candidate.page), vec![])
+                };
                 sqlx::query("INSERT INTO feed_page_receipts(tenant_id,user_id,session_id,issuance_key,revision,context,page) VALUES($1,$2,$3,$4,$5,$6,$7)")
                     .bind(&p.tenant_id).bind(&p.user_id).bind(&session.id).bind(key).bind(revision).bind(&context)
-                    .bind(serde_json::to_string(&candidate.page).map_err(CoreError::internal)?)
+                    .bind(raw.map_err(CoreError::internal)?)
                     .execute(&mut *tx).await.map_err(db_error)?;
                 #[cfg(test)]
                 if let Some(gate) = &self.feed_gate { gate.pause(crate::learning::TestPoint::AfterInsert).await; }
@@ -272,7 +323,7 @@ macro_rules! feed_issuance_impl {
                 #[cfg(test)]
                 if let Some(gate) = &self.feed_gate { gate.pause(crate::learning::TestPoint::BeforeCommit).await; }
                 tx.commit().await.map_err(db_error)?;
-                Ok(FeedIssuanceOutcome::Committed(candidate.page.clone()))
+                Ok(FeedIssuanceOutcome::Committed(memoswish_core::repo::IssuedFeed { learning: candidate.page.clone(), previews }))
             }
 
             async fn expire_feed_sessions_command(&self, limit: u32) -> CoreResult<u64> {

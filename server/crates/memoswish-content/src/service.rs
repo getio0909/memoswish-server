@@ -37,6 +37,7 @@ pub struct ContentService {
     pub(crate) import_store: Option<Arc<dyn memoswish_core::store::ObjectStore>>,
     ai: AiExplainConfig,
     pub(crate) import_staging_limit: i64,
+    pub(crate) import_storage_quota: i64,
     privacy: memoswish_protocol::PrivacyPolicy,
     execute_external_ai: bool,
     pub(crate) execute_imports: bool,
@@ -50,6 +51,7 @@ impl ContentService {
             import_store: None,
             ai: AiExplainConfig::default(),
             import_staging_limit: 2,
+            import_storage_quota: 0,
             privacy: Default::default(),
             execute_external_ai: true,
             execute_imports: true,
@@ -241,10 +243,17 @@ impl ContentService {
     pub async fn export_deck(&self, p: &Principal, deck_id: &str) -> CoreResult<DeckPack> {
         p.require(Permission::ContentRead)?;
         let mut deck = self.get_deck(p, deck_id).await?;
-        let cards =
+        let mut cards =
             self.repo.visible_cards(&p.tenant_id, Some(deck_id), p.can(Permission::ContentWrite), 5_000, 0).await?;
         deck.card_count = cards.len() as u32;
+        let community_notice = self
+            .repo
+            .deck_notice(&p.tenant_id, deck_id)
+            .await?
+            .or_else(|| memoswish_core::community::legacy_deck_notice(&cards));
+        memoswish_core::community::export_deck_notice(community_notice.as_ref(), &mut cards)?;
         Ok(DeckPack {
+            community_notice,
             version: if cards.iter().any(memoswish_core::bgm::has_media_metadata) {
                 "1.2"
             } else if cards.iter().any(|c| c.content.is_some()) {
@@ -265,8 +274,7 @@ impl ContentService {
         let authority = memoswish_core::imports::ImportAuthority::capture(p, None);
         let key = new_id();
         let fingerprint = crate::imports::fingerprint("deckpack", &work, false)?;
-        let operation =
-            self.repo.accept_import(&authority, &key, &fingerprint, &work, None, self.import_staging_limit).await?;
+        let operation = self.accept_import(&authority, &key, &fingerprint, &work, None).await?;
         let result = crate::imports::import_result(self.drive_import(&p.tenant_id, &operation.id).await?)?;
         serde_json::from_value(result).map_err(CoreError::internal)
     }
@@ -281,7 +289,7 @@ impl ContentService {
         p.require(Permission::ContentRead)?;
         let card = self.get_card(p, card_id).await?;
         // 先保留权限与租户查找语义，再在任何外部调用前检查角色权限。
-        if !self.execute_external_ai && self.ai.external_enabled() {
+        if !self.execute_external_ai && self.ai.external_provider_configured() {
             return Err(CoreError::Unavailable("external explanation execution is not available in this role".into()));
         }
         crate::explain::validate_input(&card, req)?;

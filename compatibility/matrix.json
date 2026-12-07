@@ -4518,8 +4518,8 @@
   "combinations": [
     {
       "id": "current",
-      "protocol_version": "2.22.0",
-      "migration_head": 37
+      "protocol_version": "2.24.0",
+      "migration_head": 41
     }
   ]
 }

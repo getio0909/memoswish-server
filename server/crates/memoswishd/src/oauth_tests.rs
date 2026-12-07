@@ -30,6 +30,16 @@ async fn fixture() -> Fixture {
     fixture_with_database(None).await
 }
 async fn fixture_with_database(database_url: Option<String>) -> Fixture {
+    let oauth = OAuthConfig {
+        enabled: true,
+        issuer: "https://learn.example".into(),
+        public_base_url: "https://learn.example".into(),
+        mcp_resource: "https://learn.example/mcp".into(),
+        ..Default::default()
+    };
+    fixture_with_oauth(database_url, oauth).await
+}
+async fn fixture_with_oauth(database_url: Option<String>, oauth: OAuthConfig) -> Fixture {
     let dir = std::env::temp_dir().join(format!("memoswish-oauth-{}", memoswish_core::ids::new_id()));
     let config = Config {
         data_dir: dir.clone(),
@@ -37,13 +47,7 @@ async fn fixture_with_database(database_url: Option<String>) -> Fixture {
         mode: DeploymentMode::MultiTenant,
         registration_open: true,
         seed_demo: false,
-        oauth: OAuthConfig {
-            enabled: true,
-            issuer: "https://learn.example".into(),
-            public_base_url: "https://learn.example".into(),
-            mcp_resource: "https://learn.example/mcp".into(),
-            ..Default::default()
-        },
+        oauth,
         ..Default::default()
     };
     let st = AppState::build(config).await.unwrap();
@@ -127,12 +131,12 @@ fn browser(headers: &HeaderMap, body: String) -> Browser {
     }
 }
 const VERIFIER: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
-fn auth_params(client: &str, scope: &str) -> Vec<(String, String)> {
+fn auth_params(f: &Fixture, client: &str, scope: &str) -> Vec<(String, String)> {
     vec![
         ("client_id".into(), client.into()),
         ("redirect_uri".into(), "https://client.example/cb?existing=1".into()),
         ("response_type".into(), "code".into()),
-        ("resource".into(), "https://learn.example/mcp".into()),
+        ("resource".into(), f.oauth.config.mcp_resource.clone()),
         ("scope".into(), scope.into()),
         ("code_challenge_method".into(), "S256".into()),
         ("code_challenge".into(), challenge(VERIFIER)),
@@ -140,7 +144,8 @@ fn auth_params(client: &str, scope: &str) -> Vec<(String, String)> {
     ]
 }
 async fn start(f: &Fixture, client: &str, scope: &str) -> Browser {
-    let query = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(auth_params(client, scope)).finish();
+    let query =
+        url::form_urlencoded::Serializer::new(String::new()).extend_pairs(auth_params(f, client, scope)).finish();
     let (s, h, b) = send(f, get(&format!("/oauth/authorize?{query}"))).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_eq!(h[header::CACHE_CONTROL], "no-store");
@@ -304,7 +309,7 @@ fn postgres_password_login_rejects_close_reregister_interleaving() {
     });
 }
 
-async fn approve(f: &Fixture, b: &Browser) -> String {
+async fn approve(f: &Fixture, b: &Browser, issuer: &str) -> String {
     let (s, h, body) = send(
         f,
         post(
@@ -317,8 +322,9 @@ async fn approve(f: &Fixture, b: &Browser) -> String {
     .await;
     assert_eq!(s, StatusCode::SEE_OTHER, "{body}");
     let u = url::Url::parse(h[header::LOCATION].to_str().unwrap()).unwrap();
+    assert_eq!(&u[..url::Position::AfterPath], "https://client.example/cb");
     let q = u.query_pairs().collect::<std::collections::HashMap<_, _>>();
-    assert_eq!(q["iss"], "https://learn.example");
+    assert_eq!(q["iss"], issuer);
     assert_eq!(q["state"], "state & + / 中文");
     assert_eq!(q["existing"], "1");
     q["code"].to_string()
@@ -326,7 +332,7 @@ async fn approve(f: &Fixture, b: &Browser) -> String {
 async fn code(f: &Fixture, c: &str, scope: &str) -> String {
     let b = start(f, c, scope).await;
     let b = login(f, &b).await;
-    approve(f, &b).await
+    approve(f, &b, "https://learn.example").await
 }
 fn redeem<'a>(c: &'a str, code: &'a str) -> Vec<(&'a str, &'a str)> {
     vec![
@@ -382,6 +388,70 @@ async fn assert_authorization_error(f: &Fixture, req: Request<Body>, error: &str
 }
 
 #[tokio::test]
+async fn issuer_identity_survives_root_upgrade_without_trailing_slash() {
+    // 两种根配置的期望值固定为 b6faf4fa 已发布的原始字符串。
+    assert_issuer_identity("https://learn.example.com", "https://learn.example.com", "https://learn.example.com/mcp")
+        .await;
+}
+
+#[tokio::test]
+async fn issuer_identity_survives_root_upgrade_with_trailing_slash() {
+    assert_issuer_identity("https://learn.example.com/", "https://learn.example.com/", "https://learn.example.com/mcp")
+        .await;
+}
+
+#[tokio::test]
+async fn issuer_identity_preserves_mount_without_trailing_slash() {
+    assert_issuer_identity(
+        "https://learn.example.com/team/learn",
+        "https://learn.example.com/team/learn",
+        "https://learn.example.com/team/learn/mcp",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn issuer_identity_normalizes_mount_with_trailing_slash() {
+    assert_issuer_identity(
+        "https://learn.example.com/team/learn/",
+        "https://learn.example.com/team/learn",
+        "https://learn.example.com/team/learn/mcp/",
+    )
+    .await;
+}
+
+async fn assert_issuer_identity(issuer: &str, expected: &str, configured_resource: &str) {
+    let base = issuer.trim_end_matches('/');
+    let resource = format!("{base}/mcp");
+    let f = fixture_with_oauth(
+        None,
+        OAuthConfig {
+            enabled: true,
+            issuer: issuer.into(),
+            public_base_url: issuer.into(),
+            mcp_resource: configured_resource.into(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (status, _, body) = send(&f, get("/.well-known/oauth-authorization-server")).await;
+    assert_eq!(status, StatusCode::OK);
+    let metadata: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(metadata["issuer"], expected);
+    assert_eq!(metadata["token_endpoint"], format!("{base}/oauth/token"));
+    let (status, _, body) = send(&f, get("/.well-known/oauth-protected-resource/mcp")).await;
+    assert_eq!(status, StatusCode::OK);
+    let metadata: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(metadata["authorization_servers"], json!([expected]));
+    assert_eq!(metadata["resource"], resource);
+    let registered = client(&f).await;
+    let browser = start(&f, &registered, "content:read").await;
+    let consent = login(&f, &browser).await;
+    assert!(!approve(&f, &consent, expected).await.is_empty());
+    f.cleanup().await;
+}
+
+#[tokio::test]
 async fn discovery_registration_login_consent_token_mcp_and_legacy_lanes() {
     full_flow_case(fixture().await).await;
 }
@@ -425,7 +495,7 @@ async fn full_flow_case(f: Fixture) {
     assert!(!b.html.contains("<script>"));
     assert!(b.html.contains("&lt;script&gt;"));
     assert!(b.html.contains(&f.tenant));
-    let code = approve(&f, &b).await;
+    let code = approve(&f, &b, "https://learn.example").await;
     let stored = f.st.repo.oauth_code(&digest(&code)).await.unwrap().unwrap();
     assert_eq!(stored.hash, digest(&code));
     assert!(!serde_json::to_string(&stored).unwrap().contains(&code));
@@ -448,6 +518,13 @@ async fn full_flow_case(f: Fixture) {
     assert!(f.oauth.authenticate(access, "https://other.example/mcp").await.is_err());
     let p = f.st.services.auth.authenticate(Some(&f.jwt)).await.unwrap();
     let api = f.st.services.auth.create_api_token(&p, "legacy", vec!["content:read".into()], None).await.unwrap();
+    for token in [access, f.jwt.as_str(), &api.plaintext] {
+        assert!(
+            memoswish_application::moderation::operator(f.st.repo.as_ref(), token, std::slice::from_ref(&f.user))
+                .await
+                .is_err()
+        );
+    }
     for t in [&f.jwt, &api.plaintext] {
         assert_eq!(mcp(&f, t, "deck_list", json!({})).await.0, StatusCode::OK);
     }
@@ -533,7 +610,7 @@ async fn authorization_bindings_pkce_and_resource_are_strict() {
         ("scope", "token:manage", "invalid_scope"),
         ("scope", "content:read *", "invalid_scope"),
     ] {
-        let mut params = auth_params(&c, "content:read");
+        let mut params = auth_params(&f, &c, "content:read");
         params.iter_mut().find(|(k, _)| k == key).unwrap().1 = value.into();
         let q = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(params).finish();
         let req = get(&format!("/oauth/authorize?{q}"));
@@ -546,14 +623,15 @@ async fn authorization_bindings_pkce_and_resource_are_strict() {
             assert_authorization_error(&f, req, err, Some("state & + / 中文")).await;
         }
     }
-    let q = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(auth_params(&c, "content:read")).finish();
+    let q =
+        url::form_urlencoded::Serializer::new(String::new()).extend_pairs(auth_params(&f, &c, "content:read")).finish();
     assert_error(
         &f,
         get(&format!("/oauth/authorize?{q}&resource=https%3A%2F%2Flearn.example%2Fmcp")),
         "invalid_target",
     )
     .await;
-    let mut params = auth_params(&c, "content:read");
+    let mut params = auth_params(&f, &c, "content:read");
     params.retain(|(k, _)| k != "resource");
     let q = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(params).finish();
     assert_authorization_error(&f, get(&format!("/oauth/authorize?{q}")), "invalid_target", Some("state & + / 中文"))
@@ -616,7 +694,7 @@ async fn login_and_consent_require_csrf_browser_and_interactive_authentication()
         "access_denied",
     )
     .await;
-    let _ = approve(&f, &next).await;
+    let _ = approve(&f, &next, "https://learn.example").await;
     assert_error(
         &f,
         post(
@@ -1052,7 +1130,7 @@ async fn loopback_port_exception_is_narrow_and_code_uses_exact_redirect() {
     let (_, _, body) = send(&f, json_req("/oauth/register", r, None)).await;
     let c: Value = serde_json::from_str(&body).unwrap();
     let c = c["client_id"].as_str().unwrap();
-    let mut p = auth_params(c, "content:read");
+    let mut p = auth_params(&f, c, "content:read");
     p.iter_mut().find(|(k, _)| k == "redirect_uri").unwrap().1 = "http://127.0.0.1:5678/callback".into();
     let q = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(p.clone()).finish();
     let (s, h, b) = send(&f, get(&format!("/oauth/authorize?{q}"))).await;
@@ -1164,7 +1242,7 @@ async fn authorization_errors_only_redirect_to_validated_clients_and_query_mode(
     let c = client(&f).await;
     for key in ["client_id", "redirect_uri"] {
         for value in [None, Some(""), Some("https://evil.example/cb")] {
-            let mut p = auth_params(&c, "invalid");
+            let mut p = auth_params(&f, &c, "invalid");
             p.retain(|(k, _)| k != key);
             if let Some(value) = value {
                 p.push((key.into(), value.into()));
@@ -1176,7 +1254,7 @@ async fn authorization_errors_only_redirect_to_validated_clients_and_query_mode(
         }
     }
     for key in ["response_type", "scope", "code_challenge", "code_challenge_method"] {
-        let mut p = auth_params(&c, "content:read");
+        let mut p = auth_params(&f, &c, "content:read");
         p.retain(|(k, _)| k != key);
         let q = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(p).finish();
         assert_authorization_error(
@@ -1190,7 +1268,7 @@ async fn authorization_errors_only_redirect_to_validated_clients_and_query_mode(
     for (mode, status) in
         [("query", StatusCode::OK), ("fragment", StatusCode::SEE_OTHER), ("form_post", StatusCode::SEE_OTHER)]
     {
-        let mut p = auth_params(&c, "content:read");
+        let mut p = auth_params(&f, &c, "content:read");
         p.retain(|(k, _)| k != "state");
         p.push(("response_mode".into(), mode.into()));
         let q = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(p).finish();
@@ -1323,7 +1401,7 @@ async fn authorization_login_and_consent_never_enable_cors() {
     let f = fixture().await;
     let c = client(&f).await;
     let query =
-        url::form_urlencoded::Serializer::new(String::new()).extend_pairs(auth_params(&c, "content:read")).finish();
+        url::form_urlencoded::Serializer::new(String::new()).extend_pairs(auth_params(&f, &c, "content:read")).finish();
     for origins in [vec!["https://client.example".into()], vec!["*".into()]] {
         let mut st = f.st.clone();
         let mut cfg = (*st.config).clone();
@@ -1475,4 +1553,111 @@ fn feature_matrix_postgres_http_authorization_and_restart() {
             database.cleanup().await;
         }
     });
+}
+
+#[tokio::test]
+async fn registered_learner_can_grant_and_revoke_mounted_workspace_after_legacy_cutoff() {
+    let issuer = "https://example.com/team/learn";
+    let resource = "https://example.com/team/learn/mcp";
+    let mut f = fixture_with_oauth(
+        None,
+        OAuthConfig {
+            enabled: true,
+            issuer: issuer.into(),
+            public_base_url: issuer.into(),
+            mcp_resource: resource.into(),
+            ..Default::default()
+        },
+    )
+    .await;
+    f.st.services.auth =
+        f.st.services
+            .auth
+            .clone()
+            .with_session_config(memoswish_auth::sessions::SessionConfig {
+                legacy_verify_until: Some(0),
+                ..Default::default()
+            })
+            .unwrap();
+    f.st.oauth = Some(Arc::new(
+        OAuthService::new(f.st.repo.clone(), f.st.services.auth.clone(), f.st.config.oauth.clone()).unwrap(),
+    ));
+    f.app = crate::auth_defenses::test_router(f.st.clone());
+    let root =
+        f.st.services
+            .auth
+            .register_session(&RegisterRequest {
+                email: "member@example.com".into(),
+                password: "member-password".into(),
+                display_name: "Member".into(),
+                tenant_name: None,
+            })
+            .await
+            .unwrap();
+    let info = send(&f, get("/v1/server-info")).await;
+    assert!(
+        serde_json::from_str::<Value>(&info.2).unwrap()["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mcp-oauth-workspace"))
+    );
+    let c = client(&f).await;
+    let b = start(&f, &c, "content:read content:write").await;
+    // 浏览器按外部页面地址解析表单，代理再剥离安装前缀。
+    let form_target = |page: &str, html: &str| {
+        let action = html.split_once("<form method=\"post\" action=\"").unwrap().1.split('"').next().unwrap();
+        url::Url::parse(&format!("{issuer}/oauth/{page}")).unwrap().join(action).unwrap()
+    };
+    let login_target = form_target("authorize", &b.html);
+    assert_eq!(login_target.as_str(), format!("{issuer}/oauth/login"));
+    assert!(b.html.contains("name=\"tenant_id\""));
+    let login = || {
+        post(
+            login_target.path().strip_prefix("/team/learn").unwrap(),
+            &[
+                ("request_id", &b.id),
+                ("csrf", &b.csrf),
+                ("email", "member@example.com"),
+                ("password", "member-password"),
+                ("tenant_id", &f.tenant),
+            ],
+            Some(&b.cookie),
+            None,
+        )
+    };
+    assert_error(&f, login(), "access_denied").await;
+    f.st.repo.membership_join(&f.tenant, &root.account.user_id, memoswish_core::Role::Learner).await.unwrap();
+    let (status, headers, html) = send(&f, login()).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains(&f.tenant) && html.contains("content:read") && !html.contains("content:write"));
+    assert_eq!(form_target("login", &html).as_str(), format!("{issuer}/oauth/authorize"));
+    let code = approve(&f, &browser(&headers, html), issuer).await;
+    let mut params = redeem(&c, &code);
+    params.iter_mut().find(|(key, _)| *key == "resource").unwrap().1 = resource;
+    let (status, _, body) = send(&f, post("/oauth/token", &params, None, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let issued: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(issued["scope"], "content:read");
+    let token = issued["access_token"].as_str().unwrap();
+    let p = f.oauth.authenticate(token, &f.st.config.oauth.mcp_resource).await.unwrap();
+    assert_eq!((&p.user_id, &p.tenant_id), (&root.account.user_id, &f.tenant));
+    assert_eq!(mcp(&f, token, "deck_list", json!({})).await.0, StatusCode::OK);
+    assert_eq!(mcp(&f, token, "deck_create", json!({"title":"Blocked"})).await.0, StatusCode::FORBIDDEN);
+    let account_request = |method, path: String| {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {}", root.access_token))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, _, body) = send(&f, account_request("GET", "/v1/account/access/grants".into())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let page: memoswish_protocol::AccessPage = serde_json::from_str(&body).unwrap();
+    let grant = &page.items[0];
+    assert_eq!(grant.tenant_id.as_deref(), Some(f.tenant.as_str()));
+    let url = format!("/v1/account/access/grants/{}?tenant_id={}", grant.id, f.tenant);
+    assert_eq!(send(&f, account_request("DELETE", url)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(mcp(&f, token, "deck_list", json!({})).await.0, StatusCode::UNAUTHORIZED);
+    f.cleanup().await;
 }

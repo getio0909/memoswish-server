@@ -15,9 +15,12 @@
     "AccessPage": "server/crates/memoswish-protocol/src/access.rs",
     "AccessSummary": "server/crates/memoswish-protocol/src/access.rs",
     "AccountExport": "server/crates/memoswish-protocol/src/server.rs",
+    "AccountFeedPreferenceUpdate": "server/crates/memoswish-protocol/src/server.rs",
+    "AccountFeedPreferences": "server/crates/memoswish-protocol/src/server.rs",
     "AccountProfile": "server/crates/memoswish-protocol/src/server.rs",
     "AccountSessionResponse": "server/crates/memoswish-protocol/src/server.rs",
     "AlignmentQuality": "server/crates/memoswish-protocol/src/card.rs",
+    "AnonymousCommunityFeed": "server/crates/memoswish-protocol/src/feed.rs",
     "ApiError": "server/crates/memoswish-protocol/src/error.rs",
     "ApkgImportRequest": "server/crates/memoswish-protocol/src/imports.rs",
     "AssetRef": "server/crates/memoswish-protocol/src/card.rs",
@@ -37,6 +40,29 @@
     "CardSave": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "CardVisual": "server/crates/memoswish-protocol/src/card.rs",
     "CloseAccountRequest": "server/crates/memoswish-protocol/src/lifecycle.rs",
+    "CommunityApproval": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityAuthorProfile": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityAuthorProfileUpdate": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityBgmPreset": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityBlock": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityBlockedAuthorsPage": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityDeckNotice": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityFork": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityForkReceipt": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityHiddenDecksPage": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityHide": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityLicense": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityListQuery": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityPreview": "server/crates/memoswish-protocol/src/feed.rs",
+    "CommunityProposalPreview": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityProposalReceipt": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityProposalRequest": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityReport": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunitySourceCard": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunitySubscription": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunitySubscriptionEntry": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunitySubscriptionsPage": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityUnpublish": "server/crates/memoswish-protocol/src/community.rs",
     "ContentApkgImport": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "ContentBlock": "server/crates/memoswish-protocol/src/card.rs",
     "ContentImport": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
@@ -78,6 +104,8 @@
     "LinkedIdentity": "server/crates/memoswish-protocol/src/server.rs",
     "LoginRequest": "server/crates/memoswish-protocol/src/server.rs",
     "MembershipSummary": "server/crates/memoswish-protocol/src/server.rs",
+    "MixedFeedItem": "server/crates/memoswish-protocol/src/feed.rs",
+    "MixedFeedPage": "server/crates/memoswish-protocol/src/feed.rs",
     "OidcCompleteRequest": "server/crates/memoswish-protocol/src/server.rs",
     "OidcExchangeRequest": "server/crates/memoswish-protocol/src/server.rs",
     "OidcProviderInfo": "server/crates/memoswish-protocol/src/server.rs",
@@ -102,7 +130,18 @@
     "PrivacyRecord": "server/crates/memoswish-protocol/src/privacy.rs",
     "PrivacyState": "server/crates/memoswish-protocol/src/privacy.rs",
     "PrivacyUpdate": "server/crates/memoswish-protocol/src/privacy.rs",
+    "PublicAttribution": "server/crates/memoswish-protocol/src/community.rs",
+    "PublicAuthor": "server/crates/memoswish-protocol/src/community.rs",
+    "PublicBlock": "server/crates/memoswish-protocol/src/community.rs",
+    "PublicCardSnapshot": "server/crates/memoswish-protocol/src/community.rs",
+    "PublicCatalogPage": "server/crates/memoswish-protocol/src/community.rs",
+    "PublicCatalogQuery": "server/crates/memoswish-protocol/src/community.rs",
+    "PublicDeckDetail": "server/crates/memoswish-protocol/src/community.rs",
+    "PublicDeckSnapshot": "server/crates/memoswish-protocol/src/community.rs",
+    "PublicDeckSummary": "server/crates/memoswish-protocol/src/community.rs",
     "PublicationCommand": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
+    "PublicationTarget": "server/crates/memoswish-protocol/src/community.rs",
+    "PublicationTargetPreview": "server/crates/memoswish-protocol/src/community.rs",
     "RegisterRequest": "server/crates/memoswish-protocol/src/server.rs",
     "RejectedEvent": "server/crates/memoswish-protocol/src/feedback.rs",
     "ReportCreate": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
@@ -114,6 +153,7 @@
     "SessionInfo": "server/crates/memoswish-protocol/src/server.rs",
     "SessionRefreshRequest": "server/crates/memoswish-protocol/src/server.rs",
     "SessionResponse": "server/crates/memoswish-protocol/src/server.rs",
+    "SnapshotDigest": "server/crates/memoswish-protocol/src/community.rs",
     "SpeechDiagnostic": "server/crates/memoswish-protocol/src/tts.rs",
     "SpeechDiagnosticState": "server/crates/memoswish-protocol/src/tts.rs",
     "StarterDeck": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
@@ -122,6 +162,7 @@
     "TransferOwnershipRequest": "server/crates/memoswish-protocol/src/lifecycle.rs",
     "TtsAttachmentReceipt": "server/crates/memoswish-protocol/src/tts.rs",
     "TtsDisposition": "server/crates/memoswish-protocol/src/tts.rs",
+    "TtsReceiptErrorCode": "server/crates/memoswish-protocol/src/tts.rs",
     "TtsSubmission": "server/crates/memoswish-protocol/src/tts.rs",
     "TtsSubmissionItem": "server/crates/memoswish-protocol/src/tts.rs",
     "TtsTrack": "server/crates/memoswish-protocol/src/card.rs",
@@ -401,6 +442,132 @@
       "POST",
       "/v1/{*rest}",
       "not_found"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "DELETE",
+      "/v1/community/proposals/{id}",
+      "reject"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/author-profile",
+      "profile"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/blocked-authors",
+      "blocked_authors"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/decks",
+      "decks"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/decks/{id}",
+      "deck"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/feed",
+      "feed"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/hidden-decks",
+      "hidden_decks"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/proposals",
+      "pending"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/proposals/{id}",
+      "proposal"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/subscriptions",
+      "subscriptions"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/me/feed-preferences",
+      "preferences"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "PATCH",
+      "/v1/community/author-profile",
+      "set_profile"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "PATCH",
+      "/v1/me/feed-preferences",
+      "set_preferences"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "POST",
+      "/v1/community/approvals",
+      "approve"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "POST",
+      "/v1/community/forks",
+      "fork"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "POST",
+      "/v1/community/proposals",
+      "propose"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "POST",
+      "/v1/community/reports",
+      "report"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "POST",
+      "/v1/community/unpublish",
+      "unpublish"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "PUT",
+      "/v1/community/blocked-author",
+      "block"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "PUT",
+      "/v1/community/hidden-deck",
+      "hide"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "PUT",
+      "/v1/community/subscription",
+      "subscribe"
     ],
     [
       "server/crates/memoswishd/src/content_lifecycle.rs",

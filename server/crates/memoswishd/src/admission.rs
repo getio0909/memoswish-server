@@ -18,6 +18,10 @@ pub struct AdmissionConfig {
     pub timeout_ms: u64,
     /// 每个本地路由类别的键容量上限。
     pub max_keys: usize,
+    /// 每个密码来源在额度充足时可连续尝试的次数。
+    pub password_source_burst: u32,
+    /// 补回一次密码来源尝试额度所需的秒数。
+    pub password_source_refill_secs: u32,
     pub work_failure: FailureMode,
     pub auth_failure: FailureMode,
     pub oauth_failure: FailureMode,
@@ -41,6 +45,8 @@ impl Default for AdmissionConfig {
             namespace: "learntok".into(),
             timeout_ms: 500,
             max_keys: 10_000,
+            password_source_burst: 20,
+            password_source_refill_secs: 5,
             work_failure: FailureMode::Closed,
             auth_failure: FailureMode::Closed,
             oauth_failure: FailureMode::Closed,
