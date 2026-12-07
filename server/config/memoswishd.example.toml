@@ -8,6 +8,10 @@
 profile = "embedded"
 # 每租户未完成导入上限（1–100）；也可用 MEMOSWISH_IMPORT_STAGING_LIMIT。
 import_staging_limit = 2
+# 多租户本地媒体和导入资产字节额度，零表示不限。
+tenant_asset_quota_bytes = 0
+# 导入受理时检查每租户数据库正文、暂存及回执，零表示不限。
+tenant_import_quota_bytes = 0
 role = "all_in_one"
 bind = "127.0.0.1:8787"
 
@@ -101,7 +105,7 @@ scan_limit = 5000
 model = "gpt-4o-mini"
 
 # MCP OAuth 仅在 mcp-oauth 编译（默认已包含）、多租户模式、MCP HTTP 启用时可开启。
-# 必须通过 HTTPS 根路径部署；不使用 Host / Forwarded 头推导公共地址。
+# 使用相同的 HTTPS 安装地址，可含代理剥离的路径；不使用 Host / Forwarded 头推导公共地址。
 [oauth]
 enabled = false
 issuer = "https://learn.example.com"
@@ -202,6 +206,9 @@ backend = "memory"
 namespace = "learntok"
 timeout_ms = 500
 max_keys = 10000
+# 注册、登录和密码生命周期共用的来源预算；邮箱预算另计。
+password_source_burst = 20
+password_source_refill_secs = 5
 # redis_url = "redis://127.0.0.1:6390/0"
 # 仅基础设施不可用按路由类别开放或关闭；额度拒绝始终返回 429。
 work_failure = "closed"

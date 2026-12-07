@@ -350,6 +350,16 @@ macro_rules! asset_impl {
                     tx.commit().await.map_err(db_error)
                 }
 
+                async fn discard_unwritten_upload(&self, tenant:&str, supplied:&UploadAttempt) -> CoreResult<()> {
+                    let mut tx=self.asset_tx().await?;
+                    let actual=Self::asset_attempt_tx(&mut tx,tenant,&supplied.id).await?;
+                    Self::asset_match_attempt(&actual,supplied)?;
+                    let changed=sqlx::query("DELETE FROM asset_upload_attempts WHERE tenant_id=$1 AND id=$2 AND version_kind='unknown' AND outcome IN ('in_flight','uncertain')")
+                        .bind(tenant).bind(&supplied.id).execute(&mut *tx).await.map_err(db_error)?.rows_affected();
+                    if changed!=1 {return Err(CoreError::Conflict("upload already has a write receipt".into()));}
+                    tx.commit().await.map_err(db_error)
+                }
+
                 async fn upload_attempts(&self, tenant:&str, intent:&str) -> CoreResult<Vec<UploadAttempt>> {
                     let rows = sqlx::query("SELECT * FROM asset_upload_attempts WHERE tenant_id=$1 AND intent_id=$2 ORDER BY id")
                         .bind(tenant).bind(intent).fetch_all(&self.pool).await.map_err(db_error)?;

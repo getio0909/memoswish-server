@@ -40,6 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Require explicit dry-run inputs
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -47,7 +48,11 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           FULL_SHA: ${{ inputs.full_sha }}
         run: |
-          [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" && $DRY_RUN == true && $FULL_SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" || $GITHUB_REF == refs/heads/release/1.0 ]]
+          [[ $DRY_RUN == true && $FULL_SHA =~ ^[0-9a-f]{40}$ ]]
+      - name: Check server tag ancestry
+        if: github.event_name == 'push'
+        run: .github/scripts/require-release-line
       - id: tag
         run: .github/scripts/release-version "$(yq -er -p toml '.workspace.package.version' server/Cargo.toml)"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,6 +61,10 @@ jobs:
           ref: ${{ inputs.full_sha || format('refs/tags/v{0}', steps.tag.outputs.version) }}
           path: full
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check full-source tag ancestry
+        if: github.event_name == 'push'
+        run: .github/scripts/require-release-line full
       - id: pin
         run: echo "full=$(git -C full rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 

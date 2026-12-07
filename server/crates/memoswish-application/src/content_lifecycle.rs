@@ -128,15 +128,7 @@ impl Services {
                         }
                         let limit = services.quota.card_write_limit(&p.tenant_id).await?;
                         control.begin_acceptance()?;
-                        repo.accept_import(
-                            &authority,
-                            &key,
-                            &fingerprint,
-                            &work,
-                            limit,
-                            services.content.import_staging_limit(),
-                        )
-                        .await?
+                        services.content.accept_import(&authority, &key, &fingerprint, &work, limit).await?
                     }
                 };
                 control.accepted();
@@ -227,15 +219,7 @@ impl Services {
                         }
                         let limit = services.quota.card_write_limit(&p.tenant_id).await?;
                         control.begin_acceptance()?;
-                        repo.accept_import(
-                            &authority,
-                            &key,
-                            &fingerprint,
-                            &work,
-                            limit,
-                            services.content.import_staging_limit(),
-                        )
-                        .await?
+                        services.content.accept_import(&authority, &key, &fingerprint, &work, limit).await?
                     }
                 };
                 control.accepted();

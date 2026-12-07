@@ -86,7 +86,9 @@ fn build_quota(cfg: &Config, repo: Arc<dyn Repository>) -> Arc<dyn QuotaPolicy> 
 
 pub(crate) fn build_object_store(cfg: &Config) -> anyhow::Result<Arc<dyn ObjectStore>> {
     match cfg.object_store.backend.as_str() {
-        "local" => Ok(Arc::new(LocalDiskStore::new(cfg.assets_dir(), "/assets"))),
+        "local" => Ok(Arc::new(
+            LocalDiskStore::new(cfg.assets_dir(), "/assets").with_tenant_quota(cfg.tenant_asset_quota_bytes),
+        )),
         "s3" => {
             #[cfg(feature = "s3")]
             {
@@ -272,6 +274,7 @@ impl AppState {
                 .with_observer(metrics.clone())
                 .with_import_store(store.clone())
                 .with_import_staging_limit(cfg.import_staging_limit)?
+                .with_import_storage_quota(cfg.tenant_import_quota_bytes)
                 .with_import_execution(cfg.role.executes())
                 .with_ai_config(cfg.ai.clone())
                 .with_privacy_policy(cfg.privacy.clone())
@@ -350,12 +353,17 @@ impl AppState {
 
     /// `GET /v1/server-info` 内容。
     pub fn server_info(&self) -> ServerInfo {
+        let mut features = compiled_features();
+        if self.config.oauth.enabled && self.config.password_profile != crate::password_mail::PasswordProfile::Disabled
+        {
+            features.push("mcp-oauth-workspace".into());
+        }
         ServerInfo {
             name: "memoswishd".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             protocol_version: PROTOCOL_VERSION.into(),
             mode: self.config.mode,
-            features: compiled_features(),
+            features,
             registration_open: self.services.auth.registration_open(),
             opaque_sessions: true,
             content_lifecycle: Some(true),

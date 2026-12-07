@@ -428,7 +428,15 @@ impl ObjectStore for TenantStore {
             } else {
                 None
             };
-            let write = guard.inner.put_versioned(&key, bytes, &mime).await?;
+            let write = match guard.inner.put_versioned(&key, bytes, &mime).await {
+                Err(CoreError::StorageQuotaExceeded) => {
+                    if let Some(object) = &evidence {
+                        guard.repo.discard_unwritten_managed_put(object).await?;
+                    }
+                    return Err(CoreError::StorageQuotaExceeded);
+                }
+                result => result?,
+            };
             if write.asset.key != key {
                 return Err(CoreError::Unavailable("object PUT receipt identity mismatch".into()));
             }

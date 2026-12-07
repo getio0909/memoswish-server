@@ -170,12 +170,12 @@ macro_rules! imports_impl {
                     tx.commit().await.map_err(db_error)?;
                     Ok(result)
                 }
-                async fn accept_import(&self,a:&ImportAuthority,key:&str,fingerprint:&str,work:&ImportWork,limit:Option<i64>,staging_limit:i64)->CoreResult<ImportOperation> {
+                async fn accept_import_with_storage_quota(&self,a:&ImportAuthority,key:&str,fingerprint:&str,work:&ImportWork,limit:Option<i64>,staging_limit:i64,storage_limit:i64)->CoreResult<ImportOperation> {
         use memoswish_core::observability::{Operation,Outcome};
         let mut observation=self.observer.start(Operation::DbWrite);
         let result: CoreResult<_> = async {
                     validate_request_id(key)?;
-                    if !(1..=100).contains(&staging_limit) || limit.is_some_and(|l|l<0) || work.cards.len()>500 || work.media.len()>4096 || work.deck.card_count as usize!=work.cards.len() || fingerprint.len()!=64 {return Err(CoreError::invalid("invalid import admission"));}
+                    if !(1..=100).contains(&staging_limit) || storage_limit<0 || limit.is_some_and(|l|l<0) || work.cards.len()>500 || work.media.len()>4096 || work.deck.card_count as usize!=work.cards.len() || fingerprint.len()!=64 {return Err(CoreError::invalid("invalid import admission"));}
                     let mut ids=std::collections::HashSet::new();
                     for card in &work.cards { memoswish_core::content_validation::validate_card(card)?;if card.deck_id!=work.deck.id || card.revision!=1 || !ids.insert(&card.id) {return Err(CoreError::invalid("invalid import card identity"));} }
                     json_bytes(&work.cards,work.cards_byte_limit()?)?;
@@ -185,6 +185,32 @@ macro_rules! imports_impl {
                     let mut tx=self.asset_tx().await?;
                     let p=Self::import_authorize(&mut tx,a,!work.media.is_empty()).await?;
                     if let Some(existing)=Self::import_lookup_tx(&mut tx,a,key,fingerprint).await? {tx.commit().await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;return Ok(existing);}
+                    let authority=serde_json::to_string(a).map_err(|_|CoreError::internal("invalid authority"))?;
+                    let authority_id=a.identity()?;
+                    let id=memoswish_core::ids::new_id();
+                    if storage_limit>0 {
+                        // 受理与导入提交持有同一事务锁；同时计入历史正文、暂存和保留的回执。
+                        let size=|value: &str| if <$db as sqlx::Database>::NAME=="PostgreSQL" {
+                            format!("octet_length(CAST({value} AS TEXT))")
+                        } else {
+                            format!("length(CAST({value} AS BLOB))")
+                        };
+                        let query=format!(
+                            "SELECT CAST(COALESCE(SUM(bytes),0) AS BIGINT) FROM (
+                                SELECT {} AS bytes FROM decks WHERE tenant_id=$1
+                                UNION ALL SELECT {} FROM cards WHERE tenant_id=$1
+                                UNION ALL SELECT {} FROM content_imports WHERE tenant_id=$1
+                            ) usage",
+                            size("title||description||language||CAST(tags AS TEXT)"),
+                            size("body"),
+                            size("work||authority||id||fingerprint||authority_id||COALESCE(result,'')"),
+                        );
+                        let used:i64=sqlx::query_scalar(&query).bind(&p.tenant_id).fetch_one(&mut *tx).await.map_err(db_error)?;
+                        let needed=(serialized.len()+authority.len()+id.len()+fingerprint.len()+authority_id.len()) as i64;
+                        if used>storage_limit || needed>storage_limit-used {
+                            return Err(CoreError::StorageQuotaExceeded);
+                        }
+                    }
                     let staged:std::collections::HashSet<_>=work.media.iter().map(|m|m.asset.key.as_str()).collect();
                     if staged.len()!=work.media.len(){return Err(CoreError::invalid("duplicate staged media identity"));}
                     for c in &work.cards {for asset in card_assets(c){if !staged.contains(asset.key.as_str()){
@@ -198,9 +224,8 @@ macro_rules! imports_impl {
                     let held:i64=sqlx::query_scalar("SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM quota_operations WHERE tenant_id=$1 AND metric='card_writes' AND period=$2 AND state='reserved'").bind(&p.tenant_id).bind(&period).fetch_one(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
                     let amount=work.cards.len() as i64;
                     if limit.is_some_and(|l| used>l || held>l-used || amount>l-used-held) {return Err(CoreError::QuotaExceeded("card_writes monthly limit reached".into()));}
-                    let id=memoswish_core::ids::new_id();
                     sqlx::query("INSERT INTO background_jobs(tenant_id,id,kind,idempotency_key,payload,user_id,requester_generation,max_attempts,available_at_ms) VALUES($1,$2,'content_import',$3,$4,$5,$6,5,$7)").bind(&p.tenant_id).bind(&id).bind(key).bind(Json(serde_json::json!({}))).bind(&p.user_id).bind(p.membership_generation).bind(now).execute(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
-                    sqlx::query("INSERT INTO content_imports(tenant_id,id,fingerprint,authority_id,authority,work,user_id) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(&p.tenant_id).bind(&id).bind(fingerprint).bind(a.identity()?).bind(serde_json::to_string(a).map_err(|_|CoreError::internal("invalid authority"))?).bind(serialized).bind(&p.user_id).execute(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
+                    sqlx::query("INSERT INTO content_imports(tenant_id,id,fingerprint,authority_id,authority,work,user_id) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(&p.tenant_id).bind(&id).bind(fingerprint).bind(authority_id).bind(authority).bind(serialized).bind(&p.user_id).execute(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
                     sqlx::query("INSERT INTO quota_operations(tenant_id,operation_id,metric,period,amount,state) VALUES($1,$2,'card_writes',$3,$4,'reserved')").bind(&p.tenant_id).bind(&id).bind(&period).bind(amount).execute(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
                     for (ordinal,m) in work.media.iter().enumerate() {
                         let spec=AssetSpec{mime:m.asset.mime.clone(),size:m.bytes.len() as i64,sha256:memoswish_core::ids::sha256_hex(&m.bytes)};spec.validate()?;
@@ -215,7 +240,7 @@ macro_rules! imports_impl {
 
         }.await;
         use memoswish_core::observability::{AdmissionClass,AdmissionOutcome};
-        self.observer.admission(AdmissionClass::Import,match &result { Ok(_)=>AdmissionOutcome::Accepted,Err(CoreError::QuotaExceeded(_))=>AdmissionOutcome::Rejected,Err(CoreError::Invalid(_))=>AdmissionOutcome::Invalid,_=>AdmissionOutcome::Unavailable });
+        self.observer.admission(AdmissionClass::Import,match &result { Ok(_)=>AdmissionOutcome::Accepted,Err(CoreError::QuotaExceeded(_) | CoreError::StorageQuotaExceeded)=>AdmissionOutcome::Rejected,Err(CoreError::Invalid(_))=>AdmissionOutcome::Invalid,_=>AdmissionOutcome::Unavailable });
         observation.finish(if result.is_ok() {Outcome::Returned} else {Outcome::Error});
         result
     }
@@ -319,8 +344,13 @@ macro_rules! imports_impl {
                     sqlx::query("UPDATE background_jobs SET state='queued',available_at_ms=$3,token=NULL,worker=NULL,lease_until_ms=0 WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(&claim.job_id).bind(now+memoswish_core::maintenance::CADENCE_MS).execute(&mut *tx).await.map_err(db_error)?;
                     tx.commit().await.map_err(db_error)
                 }
-                async fn fail_import(&self,tenant:&str,claim:&JobClaim)->CoreResult<()> {
+                async fn fail_import_recording_quota(&self,tenant:&str,claim:&JobClaim,storage_quota:bool)->CoreResult<()> {
                     let mut tx=self.asset_tx().await?;Self::import_fence(&mut tx,tenant,claim).await?;Self::import_fail_tx(&mut tx,tenant,&claim.job_id).await?;
+                    if storage_quota {
+                        sqlx::query("UPDATE content_imports SET result=$3 WHERE tenant_id=$1 AND id=$2 AND outcome='failed'")
+                            .bind(tenant).bind(&claim.job_id).bind(serde_json::json!({"code": CoreError::StorageQuotaExceeded.code()}).to_string())
+                            .execute(&mut *tx).await.map_err(db_error)?;
+                    }
                     let now=Self::asset_now(&mut tx).await?;
                     sqlx::query("UPDATE background_jobs SET available_at_ms=$3 WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(&claim.job_id).bind(now+memoswish_core::maintenance::CADENCE_MS).execute(&mut *tx).await.map_err(db_error)?;
                     tx.commit().await.map_err(db_error)

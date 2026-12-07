@@ -1,6 +1,6 @@
 //! S17 共享双库验收；每个状态用持久行和实际内容证明。
 use super::*;
-use memoswish_protocol::tts::TtsDisposition;
+use memoswish_protocol::tts::{TtsDisposition, TtsReceiptErrorCode};
 
 pub(super) async fn targets(repo: &impl Repository, p: &Principal, count: usize) -> Vec<SpeechSubmissionTarget> {
     let mut deck = memoswish_protocol::examples::sample_deck();
@@ -153,6 +153,33 @@ pub(super) async fn deletion_and_atomic_validation(repo: &impl Repository) {
         assert!(result.complete);
         assert_eq!(result.items[0].receipt.as_ref().unwrap().disposition, TtsDisposition::NotFound);
     }
+}
+
+pub(super) async fn storage_quota_receipts(repo: &impl Repository, reader: &impl Repository) {
+    let p = seed(repo).await;
+    let targets = targets(repo, &p, 2).await;
+    let hash = "c".repeat(64);
+    let accepted = repo.submit_speech(&p, "storage-quota", &hash, &targets, None).await.unwrap();
+    for item in &accepted.items {
+        assert!(item.receipt.is_none());
+    }
+    let request = repo.speech_request(&p.tenant_id, &accepted.items[0].item_id).await.unwrap();
+    materialize(repo, &p, &request).await;
+    let (upload, _) = repo.speech_upload(&p.tenant_id, &request.synthesis_id).await.unwrap().unwrap();
+    let claim = repo.claim_speech(&p.tenant_id, &upload, 30_000).await.unwrap().unwrap();
+    repo.fail_speech(&p.tenant_id, &claim, Some(SpeechFailure::StorageQuota)).await.unwrap();
+
+    let result = reader.speech_submission(&p, "storage-quota", None).await.unwrap().unwrap();
+    assert!(result.complete);
+    for (item, original) in result.items.iter().zip(accepted.items) {
+        let receipt = item.receipt.as_ref().unwrap();
+        assert_eq!(receipt.item_id, original.item_id);
+        assert_eq!(receipt.disposition, TtsDisposition::Failed);
+        assert_eq!(receipt.error_code, Some(TtsReceiptErrorCode::StorageQuotaExceeded));
+        assert!(receipt.asset_id.is_none());
+        repo.resolve_speech_attachment(&p.tenant_id, &item.item_id).await.unwrap();
+    }
+    assert_eq!(reader.submit_speech(&p, "storage-quota", &hash, &[], None).await.unwrap(), result);
 }
 
 pub(super) async fn restart_prepare(repo: &impl Repository) -> (Principal, String, String) {

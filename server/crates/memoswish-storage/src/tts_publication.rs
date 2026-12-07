@@ -7,6 +7,7 @@ macro_rules! speech_impl {
             use memoswish_core::assets::*;
             use memoswish_core::tts::*;
             use memoswish_core::jobs::JobClaim;
+            use memoswish_protocol::tts::{TtsAttachmentReceipt, TtsDisposition, TtsReceiptErrorCode};
             use sqlx::Row;
             use crate::assets::db_error;
 
@@ -81,6 +82,28 @@ macro_rules! speech_impl {
                         receipt:r.get::<Option<String>,_>("receipt").map(|v|serde_json::from_str(&v).map_err(|_|CoreError::internal("invalid stored attachment receipt"))).transpose()?,
                     })).collect::<CoreResult<Vec<_>>>()?;
                     Ok(Some(memoswish_protocol::tts::TtsSubmission {request_id:request_id.into(),complete:items.iter().all(|i|i.receipt.is_some()),items}))
+                }
+
+                async fn record_failed_speech_receipts_tx(
+                    tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, synthesis: &str, error_code: Option<TtsReceiptErrorCode>,
+                ) -> CoreResult<()> {
+                    let items = sqlx::query("SELECT r.* FROM tts_requesters r JOIN tts_submission_items i ON i.tenant_id=r.tenant_id AND i.item_id=r.id WHERE r.tenant_id=$1 AND r.synthesis_id=$2 AND r.outcome='failed' AND i.receipt IS NULL")
+                        .bind(tenant).bind(synthesis).fetch_all(&mut **tx).await.map_err(db_error)?;
+                    for item in items {
+                        let receipt = TtsAttachmentReceipt {
+                            item_id: item.get("id"),
+                            card_id: item.get("card_id"),
+                            expected_revision: item.get::<i64,_>("revision") as u32,
+                            disposition: TtsDisposition::Failed,
+                            resulting_revision: None,
+                            asset_id: None,
+                            error_code,
+                        };
+                        sqlx::query("UPDATE tts_submission_items SET receipt=$3 WHERE tenant_id=$1 AND item_id=$2 AND receipt IS NULL")
+                            .bind(tenant).bind(&receipt.item_id).bind(serde_json::to_string(&receipt).map_err(CoreError::internal)?)
+                            .execute(&mut **tx).await.map_err(db_error)?;
+                    }
+                    Ok(())
                 }
 
                 async fn attach_speech_tx(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, request: &str) -> CoreResult<memoswish_protocol::Card> {
@@ -332,9 +355,8 @@ macro_rules! speech_impl {
                     Ok(rows.iter().map(|r|(r.get("tenant_id"),r.get("item_id"))).collect())
                 }
                 async fn resolve_speech_attachment(&self,tenant:&str,item:&str)->CoreResult<()> {
-                    use memoswish_protocol::tts::{TtsAttachmentReceipt,TtsDisposition};
                     let mut tx=self.asset_tx().await?;
-                    let row=sqlx::query("SELECT r.*,i.receipt FROM tts_submission_items i JOIN tts_requesters r ON r.tenant_id=i.tenant_id AND r.id=i.item_id WHERE i.tenant_id=$1 AND i.item_id=$2")
+                    let row=sqlx::query("SELECT r.*,i.receipt,j.error AS failure FROM tts_submission_items i JOIN tts_requesters r ON r.tenant_id=i.tenant_id AND r.id=i.item_id LEFT JOIN background_jobs j ON j.tenant_id=r.tenant_id AND j.id=r.synthesis_id WHERE i.tenant_id=$1 AND i.item_id=$2")
                         .bind(tenant).bind(item).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or_else(||CoreError::NotFound("submission item".into()))?;
                     if row.get::<Option<String>,_>("receipt").is_some(){tx.commit().await.map_err(db_error)?;return Ok(())}
                     let outcome:String=row.get("outcome");
@@ -360,7 +382,11 @@ macro_rules! speech_impl {
                     };
                     let asset_id:Option<String>=sqlx::query_scalar("SELECT i.asset_id FROM tts_syntheses s JOIN asset_upload_intents i ON i.tenant_id=s.tenant_id AND i.id=s.upload_id WHERE s.tenant_id=$1 AND s.id=$2 AND i.published_attempt IS NOT NULL")
                         .bind(tenant).bind(row.get::<String,_>("synthesis_id")).fetch_optional(&mut *tx).await.map_err(db_error)?;
-                    let receipt=TtsAttachmentReceipt{item_id:item.into(),card_id:row.get("card_id"),expected_revision:row.get::<i64,_>("revision") as u32,disposition,resulting_revision,asset_id};
+                    // 升级前已失败但尚未写入回执的项目也可读取原有额度分类。
+                    let failure = row.get::<Option<String>,_>("failure");
+                    let error_code = (disposition == TtsDisposition::Failed && failure.as_deref() == Some(CoreError::StorageQuotaExceeded.code()))
+                        .then_some(TtsReceiptErrorCode::StorageQuotaExceeded);
+                    let receipt=TtsAttachmentReceipt{item_id:item.into(),card_id:row.get("card_id"),expected_revision:row.get::<i64,_>("revision") as u32,disposition,resulting_revision,asset_id,error_code};
                     sqlx::query("UPDATE tts_submission_items SET receipt=$3 WHERE tenant_id=$1 AND item_id=$2 AND receipt IS NULL")
                         .bind(tenant).bind(item).bind(serde_json::to_string(&receipt).map_err(|_|CoreError::internal("invalid attachment receipt"))?).execute(&mut *tx).await.map_err(db_error)?;
                     tx.commit().await.map_err(db_error)
@@ -381,7 +407,6 @@ macro_rules! speech_impl {
                     serde_json::from_str(&work).map_err(|_|CoreError::internal("invalid stored synthesis work"))
                 }
                 async fn retire_invalid_speech(&self,tenant:&str,id:&str,policy:&memoswish_protocol::PrivacyPolicy,external:bool)->CoreResult<bool>{
-                    use memoswish_protocol::tts::{TtsAttachmentReceipt,TtsDisposition};
                     let mut tx=self.asset_tx().await?;
                     let row=sqlx::query("SELECT work,upload_id FROM tts_syntheses WHERE tenant_id=$1 AND id=$2")
                         .bind(tenant).bind(id).fetch_one(&mut *tx).await.map_err(db_error)?;
@@ -412,13 +437,7 @@ macro_rules! speech_impl {
                         .bind(tenant).bind(id).execute(&mut *tx).await.map_err(db_error)?;
                     sqlx::query("UPDATE tts_requesters SET outcome='failed' WHERE tenant_id=$1 AND synthesis_id=$2 AND outcome='pending'")
                         .bind(tenant).bind(id).execute(&mut *tx).await.map_err(db_error)?;
-                    let items=sqlx::query("SELECT r.* FROM tts_requesters r JOIN tts_submission_items i ON i.tenant_id=r.tenant_id AND i.item_id=r.id WHERE r.tenant_id=$1 AND r.synthesis_id=$2 AND r.outcome='failed' AND i.receipt IS NULL")
-                        .bind(tenant).bind(id).fetch_all(&mut *tx).await.map_err(db_error)?;
-                    for item in items {
-                        let receipt=TtsAttachmentReceipt{item_id:item.get("id"),card_id:item.get("card_id"),expected_revision:item.get::<i64,_>("revision") as u32,disposition:TtsDisposition::Failed,resulting_revision:None,asset_id:None};
-                        sqlx::query("UPDATE tts_submission_items SET receipt=$3 WHERE tenant_id=$1 AND item_id=$2 AND receipt IS NULL")
-                            .bind(tenant).bind(&receipt.item_id).bind(serde_json::to_string(&receipt).map_err(CoreError::internal)?).execute(&mut *tx).await.map_err(db_error)?;
-                    }
+                    Self::record_failed_speech_receipts_tx(&mut tx, tenant, id, None).await?;
                     tx.commit().await.map_err(db_error)?;Ok(true)
                 }
                 async fn claim_speech(&self,tenant:&str,id:&str,lease_ms:i64)->CoreResult<Option<JobClaim>>{
@@ -468,10 +487,25 @@ macro_rules! speech_impl {
                     let mut tx=self.asset_tx().await?;Self::speech_fence(&mut tx,tenant,claim).await?;
                     // 业务记录约束已接纳的其他执行者；崩溃过期路径不写入此节流。
                     let now=Self::asset_now(&mut tx).await?;
-                    sqlx::query("UPDATE background_jobs SET error=$3,state=CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'queued' END,available_at_ms=$4,token=NULL,worker=NULL,lease_until_ms=0 WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(&claim.job_id).bind(failure.map(|f|f.error().code())).bind(now+memoswish_core::maintenance::CADENCE_MS).execute(&mut *tx).await.map_err(db_error)?;
+                    let storage_quota = failure == Some(SpeechFailure::StorageQuota);
+                    sqlx::query("UPDATE background_jobs SET error=$3,state=CASE WHEN $5 OR attempts>=max_attempts THEN 'dead' ELSE 'queued' END,available_at_ms=$4,token=NULL,worker=NULL,lease_until_ms=0 WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(&claim.job_id).bind(failure.map(|f|f.error().code())).bind(now+memoswish_core::maintenance::CADENCE_MS).bind(storage_quota).execute(&mut *tx).await.map_err(db_error)?;
+                    let quota_synthesis = if storage_quota {
+                        let synthesis: String = sqlx::query_scalar("UPDATE tts_syntheses SET audio=NULL WHERE tenant_id=$1 AND (id=$2 OR upload_id=$2) RETURNING id")
+                            .bind(tenant).bind(&claim.job_id).fetch_one(&mut *tx).await.map_err(db_error)?;
+                        // 原请求保留终态，释放合成缓存键供新请求使用。
+                        sqlx::query("UPDATE background_jobs SET error=$3,idempotency_key=id WHERE tenant_id=$1 AND id=$2")
+                            .bind(tenant).bind(&synthesis).bind(CoreError::StorageQuotaExceeded.code())
+                            .execute(&mut *tx).await.map_err(db_error)?;
+                        Some(synthesis)
+                    } else {
+                        None
+                    };
                     // 没有 provider 调用证据的终态才可释放；uncertain 不因耗尽消失。
                     sqlx::query("UPDATE quota_operations SET state='released' WHERE tenant_id=$1 AND operation_id=$2 AND state='reserved' AND EXISTS(SELECT 1 FROM background_jobs j WHERE j.tenant_id=$1 AND j.id=$2 AND j.state='dead') AND NOT EXISTS(SELECT 1 FROM tts_provider_attempts p WHERE p.tenant_id=$1 AND p.synthesis_id=$2)").bind(tenant).bind(&claim.job_id).execute(&mut *tx).await.map_err(db_error)?;
                     sqlx::query("UPDATE tts_requesters SET outcome='failed' WHERE tenant_id=$1 AND outcome='pending' AND synthesis_id IN (SELECT s.id FROM tts_syntheses s JOIN background_jobs j ON j.tenant_id=s.tenant_id AND (j.id=s.id OR j.id=s.upload_id) WHERE s.tenant_id=$1 AND j.id=$2 AND j.state='dead')").bind(tenant).bind(&claim.job_id).execute(&mut *tx).await.map_err(db_error)?;
+                    if let Some(synthesis) = quota_synthesis {
+                        Self::record_failed_speech_receipts_tx(&mut tx, tenant, &synthesis, Some(TtsReceiptErrorCode::StorageQuotaExceeded)).await?;
+                    }
                     tx.commit().await.map_err(db_error)
                 }
                 async fn materialize_speech(&self,tenant:&str,claim:&JobClaim,bytes:&[u8],spec:&AssetSpec,metadata:&SpeechMetadata,legacy:bool)->CoreResult<()>{

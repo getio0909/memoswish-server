@@ -940,16 +940,29 @@ pub fn sample_tts_submission() -> crate::TtsSubmission {
         disposition: crate::TtsDisposition::Attached,
         resulting_revision: Some(2),
         asset_id: Some("asset-1".into()),
+        error_code: None,
+    };
+    let quota_failure = crate::TtsAttachmentReceipt {
+        item_id: "item-2".into(),
+        card_id: "card-2".into(),
+        expected_revision: 1,
+        disposition: crate::TtsDisposition::Failed,
+        resulting_revision: None,
+        asset_id: None,
+        error_code: Some(crate::TtsReceiptErrorCode::StorageQuotaExceeded),
     };
     crate::TtsSubmission {
         request_id: "request-1".into(),
         complete: true,
-        items: vec![crate::TtsSubmissionItem {
-            item_id: "item-1".into(),
-            card_id: "card-1".into(),
-            expected_revision: 1,
-            receipt: Some(receipt),
-        }],
+        items: [receipt, quota_failure]
+            .into_iter()
+            .map(|receipt| crate::TtsSubmissionItem {
+                item_id: receipt.item_id.clone(),
+                card_id: receipt.card_id.clone(),
+                expected_revision: receipt.expected_revision,
+                receipt: Some(receipt),
+            })
+            .collect(),
     }
 }
 

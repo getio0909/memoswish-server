@@ -80,6 +80,7 @@ pub struct AuthAdmission {
     sources: Arc<dyn RateLimiter>,
     accounts: Arc<dyn RateLimiter>,
     active: Vec<Arc<Semaphore>>,
+    retry_after: axum::http::HeaderValue,
 }
 impl AuthAdmission {
     pub fn build(config: &crate::admission::AdmissionConfig) -> anyhow::Result<Self> {
@@ -93,6 +94,10 @@ impl AuthAdmission {
         use memoswish_core::rate_limit::FailureMode;
         anyhow::ensure!(config.max_keys >= SLOTS, "authentication admission max_keys must be at least 4096");
         anyhow::ensure!(
+            (1..=3600).contains(&config.password_source_refill_secs),
+            "admission.password_source_refill_secs must be 1..=3600"
+        );
+        anyhow::ensure!(
             matches!(config.auth_failure, FailureMode::Closed),
             "authentication admission must fail closed"
         );
@@ -100,8 +105,8 @@ impl AuthAdmission {
             sources: crate::admission::build_observed(
                 config,
                 "password-source",
-                20,
-                0.2,
+                config.password_source_burst,
+                1.0 / f64::from(config.password_source_refill_secs),
                 FailureMode::Closed,
                 observer.clone(),
             )?,
@@ -115,6 +120,7 @@ impl AuthAdmission {
             )?,
             observer,
             active: (0..SLOTS).map(|_| Arc::new(Semaphore::new(1))).collect(),
+            retry_after: axum::http::HeaderValue::from(config.password_source_refill_secs.max(10)),
         })
     }
     #[cfg(test)]
@@ -124,6 +130,7 @@ impl AuthAdmission {
             sources: backend.clone(),
             accounts: backend,
             active: (0..SLOTS).map(|_| Arc::new(Semaphore::new(1))).collect(),
+            retry_after: axum::http::HeaderValue::from_static("10"),
         }
     }
     async fn source(&self, source: &str) -> CoreResult<tokio::sync::OwnedSemaphorePermit> {
@@ -233,8 +240,8 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
             .insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
     }
     if response.status() == axum::http::StatusCode::TOO_MANY_REQUESTS {
-        // 最慢账户维度每十秒恢复一次额度；这是保守的重试提示。
-        response.headers_mut().insert(axum::http::header::RETRY_AFTER, axum::http::HeaderValue::from_static("10"));
+        // 取来源与账户补回单次额度所需时间中的较长者。
+        response.headers_mut().insert(axum::http::header::RETRY_AFTER, state.auth_admission.retry_after.clone());
     }
     response
 }

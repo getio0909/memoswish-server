@@ -122,6 +122,7 @@
     "TransferOwnershipRequest": "server/crates/memoswish-protocol/src/lifecycle.rs",
     "TtsAttachmentReceipt": "server/crates/memoswish-protocol/src/tts.rs",
     "TtsDisposition": "server/crates/memoswish-protocol/src/tts.rs",
+    "TtsReceiptErrorCode": "server/crates/memoswish-protocol/src/tts.rs",
     "TtsSubmission": "server/crates/memoswish-protocol/src/tts.rs",
     "TtsSubmissionItem": "server/crates/memoswish-protocol/src/tts.rs",
     "TtsTrack": "server/crates/memoswish-protocol/src/card.rs",

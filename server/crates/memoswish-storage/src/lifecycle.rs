@@ -21,6 +21,66 @@ macro_rules! lifecycle_impl {
                 }
 
 
+                async fn lifecycle_close_account(&self, user_id: &str, authority: Option<&AccountAuthority>, command: &CloseAccount) -> CoreResult<Vec<ErasureJob>> {
+                    let mut tx = self.lifecycle_tx(&[]).await?;
+                    let rows = sqlx::query("SELECT tenant_id,role FROM tenant_memberships WHERE user_id=$1 ORDER BY tenant_id")
+                        .bind(user_id)
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(db_err)?;
+                    let tenants: Vec<String> = rows.iter().map(|r| r.get("tenant_id")).collect();
+                    Self::lifecycle_lock_tenants(&mut tx, &tenants).await?;
+                    let generation = if let Some(authority) = authority {
+                        Self::lifecycle_account_authorize(&mut tx, authority).await?;
+                        authority.generation()?
+                    } else {
+                        sqlx::query_scalar("SELECT generation FROM account_auth_epochs WHERE user_id=$1")
+                            .bind(user_id)
+                            .fetch_optional(&mut *tx)
+                            .await
+                            .map_err(db_err)?
+                            .ok_or_else(|| CoreError::NotFound("account".into()))?
+                    };
+                    let mut exclusive = std::collections::BTreeSet::new();
+                    // 在任何删除或任务插入前检查完整集合，禁止先删除可行工作区再拒绝后续工作区。
+                    for row in &rows {
+                        let tenant: String = row.get("tenant_id");
+                        if row.get::<String, _>("role") == "owner" && Self::lifecycle_owner_count(&mut tx, &tenant).await? == 1
+                        {
+                            let members: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tenant_memberships WHERE tenant_id=$1")
+                                .bind(&tenant)
+                                .fetch_one(&mut *tx)
+                                .await
+                                .map_err(db_err)?;
+                            if members != 1 {
+                                return Err(CoreError::Conflict(
+                                    "sole owner of shared workspace must transfer ownership or delete workspace".into(),
+                                ));
+                            }
+                            exclusive.insert(tenant);
+                        }
+                    }
+                    let confirmed: std::collections::BTreeSet<_> =
+                        command.confirmed_exclusive_workspaces.iter().cloned().collect();
+                    if confirmed.len() != command.confirmed_exclusive_workspaces.len() || confirmed != exclusive {
+                        return Err(CoreError::invalid(
+                            "account closure requires exact exclusive workspace confirmations",
+                        ));
+                    }
+                    let mut jobs = Vec::new();
+                    for tenant in &tenants {
+                        if exclusive.contains(tenant) {
+                            jobs.push(Self::lifecycle_delete_tx(&mut tx, tenant).await?);
+                        } else {
+                            Self::lifecycle_leave_tx(&mut tx, tenant, user_id).await?;
+                        }
+                    }
+                    // 复用 S4 的规范身份屏障与全局 user_id 凭据收集，仍在同一事务中。
+                    jobs.push(Self::close_account_tx(&mut tx, user_id, generation).await?);
+                    self.lifecycle_commit(tx).await?;
+                    Ok(jobs)
+                }
+
                 pub(crate) async fn lifecycle_account_authorize(tx: &mut sqlx::Transaction<'_, $db>, authority: &AccountAuthority) -> CoreResult<()> {
                     let p = match authority {
                         AccountAuthority::Workspace(p) => {
@@ -379,55 +439,14 @@ macro_rules! lifecycle_impl {
                 }
 
                 async fn close_account_authorized(&self, p: &AccountAuthority, command: &CloseAccount) -> CoreResult<Vec<ErasureJob>> {
-                    let user_id = p.user_id();
-                    let generation = p.generation()?;
-                    let mut tx = self.lifecycle_tx(&[]).await?;
-                    let rows = sqlx::query("SELECT tenant_id,role FROM tenant_memberships WHERE user_id=$1 ORDER BY tenant_id")
-                        .bind(user_id)
-                        .fetch_all(&mut *tx)
-                        .await
-                        .map_err(db_err)?;
-                    let tenants: Vec<String> = rows.iter().map(|r| r.get("tenant_id")).collect();
-                    Self::lifecycle_lock_tenants(&mut tx, &tenants).await?;
-                    Self::lifecycle_account_authorize(&mut tx, p).await?;
-                    let mut exclusive = std::collections::BTreeSet::new();
-                    // 在任何删除或任务插入前检查完整集合，禁止先删除可行工作区再拒绝后续工作区。
-                    for row in &rows {
-                        let tenant: String = row.get("tenant_id");
-                        if row.get::<String, _>("role") == "owner" && Self::lifecycle_owner_count(&mut tx, &tenant).await? == 1
-                        {
-                            let members: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tenant_memberships WHERE tenant_id=$1")
-                                .bind(&tenant)
-                                .fetch_one(&mut *tx)
-                                .await
-                                .map_err(db_err)?;
-                            if members != 1 {
-                                return Err(CoreError::Conflict(
-                                    "sole owner of shared workspace must transfer ownership or delete workspace".into(),
-                                ));
-                            }
-                            exclusive.insert(tenant);
-                        }
+                    self.lifecycle_close_account(p.user_id(), Some(p), command).await
+                }
+
+                async fn operator_delete_account(&self, user_id: &str, command: &CloseAccount) -> CoreResult<Vec<ErasureJob>> {
+                    if user_id == memoswish_core::ids::LOCAL_USER_ID {
+                        return Err(CoreError::Forbidden("the built-in local account cannot be deleted by this command".into()));
                     }
-                    let confirmed: std::collections::BTreeSet<_> =
-                        command.confirmed_exclusive_workspaces.iter().cloned().collect();
-                    if confirmed.len() != command.confirmed_exclusive_workspaces.len() || confirmed != exclusive {
-                        return Err(CoreError::invalid(
-                            "account closure requires exact exclusive workspace confirmations",
-                        ));
-                    }
-                    let mut jobs = Vec::new();
-                    for tenant in &tenants {
-                        if exclusive.contains(tenant) {
-                            jobs.push(Self::lifecycle_delete_tx(&mut tx, tenant).await?);
-                        } else {
-                            Self::lifecycle_leave_tx(&mut tx, tenant, user_id).await?;
-                        }
-                    }
-                    // 复用 S4 的规范身份屏障与全局 user_id 凭据收集，仍在同一事务中。
-                    jobs.push(Self::close_account_tx(&mut tx, user_id, generation).await?);
-                    self.lifecycle_commit(tx).await?;
-                    Ok(jobs)
+                    self.lifecycle_close_account(user_id, None, command).await
                 }
             }
         };

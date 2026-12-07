@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=${1:-.}
+target=${2:-HEAD}
+line=refs/remotes/origin/release/1.0
+git -C "$repo" fetch --no-tags --no-recurse-submodules origin "+refs/heads/release/1.0:$line"
+if ! git -C "$repo" merge-base --is-ancestor "$target" "$line"; then
+  echo "::error::$repo: the selected tag commit is not reachable from origin/release/1.0."
+  exit 1
+fi

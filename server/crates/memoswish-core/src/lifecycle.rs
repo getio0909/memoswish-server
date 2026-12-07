@@ -47,6 +47,8 @@ pub trait LifecycleRepo: Send + Sync {
     async fn delete_workspace(&self, p: &Principal, command: &DeleteWorkspace) -> CoreResult<ErasureJob>;
     async fn transfer_ownership(&self, p: &Principal, command: &TransferOwnership) -> CoreResult<()>;
     async fn close_account(&self, p: &AccountPrincipal, command: &CloseAccount) -> CoreResult<Vec<ErasureJob>>;
+    /// 仅供持有安装写锁的本地运维命令使用。
+    async fn operator_delete_account(&self, user_id: &str, command: &CloseAccount) -> CoreResult<Vec<ErasureJob>>;
 }
 
 /// 保留原始第一方凭据；工作区权限不能通过重读当前账户世代升级。

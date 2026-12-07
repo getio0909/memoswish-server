@@ -182,6 +182,8 @@ pub trait AssetRepo: AssetJobRepo + crate::tts::SpeechRepo + crate::bgm::BgmPubl
     /// 晚到回执可补充原 attempt 证据，但不获得新 claim 的发布权限。
     async fn record_upload(&self, tenant_id: &str, attempt: &UploadAttempt, version: &ObjectVersion) -> CoreResult<()>;
     async fn mark_upload_uncertain(&self, tenant_id: &str, attempt: &UploadAttempt) -> CoreResult<()>;
+    /// 仅在存储明确拒绝写入且没有物理副作用时撤下预登记。
+    async fn discard_unwritten_upload(&self, tenant_id: &str, attempt: &UploadAttempt) -> CoreResult<()>;
     async fn upload_attempts(&self, tenant_id: &str, intent_id: &str) -> CoreResult<Vec<UploadAttempt>>;
     async fn publish_asset(
         &self,

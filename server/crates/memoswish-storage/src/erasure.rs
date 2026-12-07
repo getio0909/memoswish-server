@@ -283,6 +283,20 @@ macro_rules! erasure_impl {
                     sqlx::query("UPDATE background_jobs SET state='succeeded' WHERE tenant_id=$1 AND id=$2 AND kind='managed_put'").bind(&object.tenant_id).bind(&object.id).execute(&mut *tx).await.map_err(db_error)?;
                     tx.commit().await.map_err(db_error)
                 }
+                async fn discard_unwritten_managed_put(&self,object:&ErasureObject)->CoreResult<()>{
+                    if object.source!="managed" || object.version!=ObjectVersion::Unknown {
+                        return Err(CoreError::invalid("unwritten managed PUT requires the initial identity"));
+                    }
+                    let mut tx=self.asset_tx().await?;
+                    if Self::erasure_match_object(&mut tx,object).await?!="uncertain" {
+                        return Err(CoreError::Conflict("managed PUT already has a write receipt".into()));
+                    }
+                    sqlx::query("DELETE FROM managed_object_writes WHERE tenant_id=$1 AND id=$2")
+                        .bind(&object.tenant_id).bind(&object.id).execute(&mut *tx).await.map_err(db_error)?;
+                    sqlx::query("DELETE FROM background_jobs WHERE tenant_id=$1 AND id=$2 AND kind='managed_put'")
+                        .bind(&object.tenant_id).bind(&object.id).execute(&mut *tx).await.map_err(db_error)?;
+                    tx.commit().await.map_err(db_error)
+                }
             }
         };
     };

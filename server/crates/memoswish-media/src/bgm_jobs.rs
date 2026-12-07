@@ -55,8 +55,12 @@ impl MediaService {
                 |attempt| async move { self.repo.publish_bgm(tenant, claim, &attempt).await },
             )
             .await;
-            if result.is_err() {
-                let _ = self.repo.retry_asset_job(tenant, claim, 0).await;
+            match &result {
+                Err(CoreError::StorageQuotaExceeded) => self.repo.reject_bgm_storage_quota(tenant, claim).await?,
+                Err(_) => {
+                    let _ = self.repo.retry_asset_job(tenant, claim, 0).await;
+                }
+                Ok(_) => {}
             }
             return result;
         }

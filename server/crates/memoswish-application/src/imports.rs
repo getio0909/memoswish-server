@@ -54,15 +54,7 @@ impl Services {
                         let work = preparation.as_ref().unwrap().work()?;
                         let limit = services.quota.card_write_limit(&p.tenant_id).await?;
                         control.begin_acceptance()?;
-                        repo.accept_import(
-                            &authority,
-                            &key,
-                            &fingerprint,
-                            &work,
-                            limit,
-                            services.content.import_staging_limit(),
-                        )
-                        .await?
+                        services.content.accept_import(&authority, &key, &fingerprint, &work, limit).await?
                     }
                 };
                 control.accepted();
@@ -113,15 +105,7 @@ impl Services {
                         let work = services.content.prepare_deck_pack(&p, pack, auto_tts)?;
                         let limit = services.quota.card_write_limit(&p.tenant_id).await?;
                         control.begin_acceptance()?;
-                        repo.accept_import(
-                            &authority,
-                            &key,
-                            &fingerprint,
-                            &work,
-                            limit,
-                            services.content.import_staging_limit(),
-                        )
-                        .await?
+                        services.content.accept_import(&authority, &key, &fingerprint, &work, limit).await?
                     }
                 };
                 control.accepted();
@@ -192,7 +176,8 @@ impl Services {
                     | CoreError::Conflict(_)
                     | CoreError::NotFound(_)
                     | CoreError::Invalid(_)
-                    | CoreError::QuotaExceeded(_),
+                    | CoreError::QuotaExceeded(_)
+                    | CoreError::StorageQuotaExceeded,
                 ) => "failed",
                 // SQL 与存储故障不伪装终态，重启仍能发现原交接身份。
                 Err(_) => "retry",

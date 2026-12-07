@@ -58,6 +58,26 @@ pub mod maintenance {
     pub use crate::retention_maintenance::{register_retention, restore_suppressions, retention_sweep};
     pub use crate::snapshot::write_profile_config;
 
+    /// 已有嵌入式安装的离线账户删除，后续对象及上游凭据清理由原有任务接管。
+    pub async fn delete_account(
+        config: &crate::Config,
+        user_id: &str,
+        workspaces: Vec<String>,
+    ) -> anyhow::Result<usize> {
+        use memoswish_core::lifecycle::CloseAccount;
+        use memoswish_protocol::DeploymentMode;
+        config.validate()?;
+        anyhow::ensure!(
+            config.profile == crate::deployment::Profile::Embedded && config.mode == DeploymentMode::MultiTenant,
+            "account deletion requires an embedded multi-tenant installation with stopped writers"
+        );
+        crate::directory_lock::acquire_existing(&config.data_dir)?;
+        let repo = memoswish_storage::open_runtime(&config.database_url(), 1).await?;
+        let jobs =
+            repo.operator_delete_account(user_id, &CloseAccount { confirmed_exclusive_workspaces: workspaces }).await?;
+        Ok(jobs.len())
+    }
+
     /// 比较观察到的修订版本重排耗尽任务，不消费外部证据或执行恢复。
     pub async fn requeue_erasure(config: &crate::Config, job_id: &str, expected_revision: i64) -> anyhow::Result<()> {
         config.validate()?;

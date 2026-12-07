@@ -24,6 +24,10 @@ mod explanation_tests;
 pub struct Config {
     /// 每租户可同时保留的未完成导入数量。
     pub import_staging_limit: i64,
+    /// 每个租户本地对象的逻辑字节上限，零表示不限。
+    pub tenant_asset_quota_bytes: u64,
+    /// 导入受理时每个租户数据库正文与暂存的字节上限，零表示不限。
+    pub tenant_import_quota_bytes: i64,
     pub profile: crate::deployment::Profile,
     pub role: crate::deployment::Role,
     pub admission: crate::admission::AdmissionConfig,
@@ -136,6 +140,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             import_staging_limit: 2,
+            tenant_asset_quota_bytes: 0,
+            tenant_import_quota_bytes: 0,
             profile: Default::default(),
             role: Default::default(),
             admission: Default::default(),

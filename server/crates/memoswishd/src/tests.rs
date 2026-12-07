@@ -1929,3 +1929,5 @@ mod learning_controls;
 
 #[path = "tests/hf12.rs"]
 mod hf12;
+
+mod signup;

@@ -7,7 +7,7 @@
   "name": "memoswishd",
   "oidc_providers": [],
   "opaque_sessions": true,
-  "protocol_version": "2.22.0",
+  "protocol_version": "2.23.0",
   "registration_open": false,
   "tts_engines": [
     "placeholder"

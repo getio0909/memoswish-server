@@ -71,6 +71,17 @@ impl Config {
         self.proxy_trust.validate()?;
         crate::auth_defenses::AuthAdmission::build(&self.admission)?;
         anyhow::ensure!((1..=100).contains(&self.import_staging_limit), "import staging limit must be 1..=100");
+        anyhow::ensure!(self.tenant_import_quota_bytes >= 0, "tenant_import_quota_bytes must be nonnegative");
+        anyhow::ensure!(
+            self.tenant_asset_quota_bytes == 0
+                || (self.profile == Profile::Embedded && self.object_store.backend == "local"),
+            "tenant_asset_quota_bytes requires embedded profile and local object storage"
+        );
+        anyhow::ensure!(
+            (self.tenant_asset_quota_bytes == 0 && self.tenant_import_quota_bytes == 0)
+                || self.mode == memoswish_protocol::DeploymentMode::MultiTenant,
+            "tenant storage quotas require multi_tenant mode"
+        );
         let db = memoswish_storage::DatabaseKind::from_url(&self.database_url())
             .map_err(|_| anyhow::anyhow!("unsupported database URL"))?;
         anyhow::ensure!(

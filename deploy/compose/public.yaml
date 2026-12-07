@@ -6,14 +6,17 @@ services:
         condition: service_started
     environment:
       MEMOSWISH_BIND: 127.0.0.1:8787
+      PUBLIC_PATH: ${MEMOSWISH_BASE_PATH:-}
       PUBLIC_HOST: ${MEMOSWISH_DOMAIN:?Set MEMOSWISH_DOMAIN in .env}
-    entrypoint: ["/bin/sh", "/etc/memoswish/public.sh"]
+    entrypoint: ["/bin/sh", "/etc/memoswish/with-public-path.sh", "/bin/sh", "/etc/memoswish/public.sh"]
     command: ["serve"]
 
   caddy:
     image: docker.io/library/caddy:2.11.9-alpine
     restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/memoswish/with-public-path.sh"]
     environment:
+      PUBLIC_PATH: ${MEMOSWISH_BASE_PATH:-}
       MEMOSWISH_DOMAIN: ${MEMOSWISH_DOMAIN:?Set MEMOSWISH_DOMAIN in .env}
     ports:
       - "${MEMOSWISH_HTTP_PUBLISH:-80}:80"

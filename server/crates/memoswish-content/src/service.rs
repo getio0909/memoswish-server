@@ -37,6 +37,7 @@ pub struct ContentService {
     pub(crate) import_store: Option<Arc<dyn memoswish_core::store::ObjectStore>>,
     ai: AiExplainConfig,
     pub(crate) import_staging_limit: i64,
+    pub(crate) import_storage_quota: i64,
     privacy: memoswish_protocol::PrivacyPolicy,
     execute_external_ai: bool,
     pub(crate) execute_imports: bool,
@@ -50,6 +51,7 @@ impl ContentService {
             import_store: None,
             ai: AiExplainConfig::default(),
             import_staging_limit: 2,
+            import_storage_quota: 0,
             privacy: Default::default(),
             execute_external_ai: true,
             execute_imports: true,
@@ -265,8 +267,7 @@ impl ContentService {
         let authority = memoswish_core::imports::ImportAuthority::capture(p, None);
         let key = new_id();
         let fingerprint = crate::imports::fingerprint("deckpack", &work, false)?;
-        let operation =
-            self.repo.accept_import(&authority, &key, &fingerprint, &work, None, self.import_staging_limit).await?;
+        let operation = self.accept_import(&authority, &key, &fingerprint, &work, None).await?;
         let result = crate::imports::import_result(self.drive_import(&p.tenant_id, &operation.id).await?)?;
         serde_json::from_value(result).map_err(CoreError::internal)
     }

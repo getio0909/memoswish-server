@@ -15,6 +15,16 @@
     "disposition": {
       "$ref": "#/$defs/TtsDisposition"
     },
+    "error_code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TtsReceiptErrorCode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "expected_revision": {
       "type": "integer",
       "format": "uint32",
@@ -47,6 +57,13 @@
         "not_found",
         "requester_revoked",
         "failed",
+        "unknown"
+      ]
+    },
+    "TtsReceiptErrorCode": {
+      "type": "string",
+      "enum": [
+        "storage_quota_exceeded",
         "unknown"
       ]
     }

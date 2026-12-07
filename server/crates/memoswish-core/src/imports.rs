@@ -252,6 +252,19 @@ pub trait ImportRepo: Send + Sync {
         work: &ImportWork,
         limit: Option<i64>,
         staging_limit: i64,
+    ) -> CoreResult<ImportOperation> {
+        self.accept_import_with_storage_quota(authority, key, fingerprint, work, limit, staging_limit, 0).await
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn accept_import_with_storage_quota(
+        &self,
+        authority: &ImportAuthority,
+        key: &str,
+        fingerprint: &str,
+        work: &ImportWork,
+        limit: Option<i64>,
+        staging_limit: i64,
+        storage_limit: i64,
     ) -> CoreResult<ImportOperation>;
     async fn lookup_import(
         &self,
@@ -281,7 +294,15 @@ pub trait ImportRepo: Send + Sync {
     ) -> CoreResult<()>;
     async fn commit_import(&self, tenant_id: &str, claim: &JobClaim) -> CoreResult<ImportOperation>;
     async fn retry_import(&self, tenant_id: &str, claim: &JobClaim) -> CoreResult<()>;
-    async fn fail_import(&self, tenant_id: &str, claim: &JobClaim) -> CoreResult<()>;
+    async fn fail_import(&self, tenant_id: &str, claim: &JobClaim) -> CoreResult<()> {
+        self.fail_import_recording_quota(tenant_id, claim, false).await
+    }
+    async fn fail_import_recording_quota(
+        &self,
+        tenant_id: &str,
+        claim: &JobClaim,
+        storage_quota: bool,
+    ) -> CoreResult<()>;
     async fn pending_imports(&self, after: Option<(&str, &str)>) -> CoreResult<Vec<(String, String)>>;
     async fn import_cleanup(&self, tenant_id: &str, id: &str, store_id: &str) -> CoreResult<Vec<UploadAttempt>>;
     async fn retry_import_cleanup(&self, tenant_id: &str, id: &str, attempt: &UploadAttempt) -> CoreResult<()>;

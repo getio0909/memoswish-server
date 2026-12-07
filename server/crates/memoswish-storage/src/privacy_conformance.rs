@@ -509,6 +509,7 @@ async fn retire_speech_cases(repo: &impl memoswish_core::repo::Repository) -> Ve
                 disposition: memoswish_protocol::tts::TtsDisposition::Failed,
                 resulting_revision: None,
                 asset_id: None,
+                error_code: None,
             });
             cases.push(RetiredSpeech {
                 principal: p,

@@ -70,6 +70,7 @@ pub trait BgmPublicationRepo: Send + Sync {
     async fn bgm_stage(&self, tenant: &str, id: &str) -> CoreResult<Option<Vec<u8>>>;
     async fn claim_bgm(&self, tenant: &str, id: &str, lease_ms: i64) -> CoreResult<Option<JobClaim>>;
     async fn publish_bgm(&self, tenant: &str, claim: &JobClaim, attempt: &str) -> CoreResult<()>;
+    async fn reject_bgm_storage_quota(&self, tenant: &str, claim: &JobClaim) -> CoreResult<()>;
     async fn pending_bgm(&self, after: Option<(&str, &str)>, limit: i64) -> CoreResult<Vec<(String, String)>>;
 }
 
@@ -86,6 +87,7 @@ pub enum BgmFailure {
     NotFound,
     RequesterRevoked,
     Exhausted,
+    StorageQuota,
 }
 impl BgmFailure {
     pub fn error(&self) -> CoreError {
@@ -94,6 +96,7 @@ impl BgmFailure {
             Self::NotFound => CoreError::NotFound("bgm".into()),
             Self::RequesterRevoked => CoreError::Forbidden("BGM original requester is no longer authorized".into()),
             Self::Exhausted => CoreError::Unavailable("BGM publication attempts exhausted; use a new request".into()),
+            Self::StorageQuota => CoreError::StorageQuotaExceeded,
         }
     }
 }

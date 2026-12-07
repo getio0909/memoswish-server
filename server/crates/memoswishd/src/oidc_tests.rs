@@ -72,6 +72,7 @@ struct Mock {
     jwks: Mutex<Value>,
     codes: Mutex<HashMap<String, Value>>,
     pkce: Mutex<HashMap<String, String>>,
+    registered_callback: Option<String>,
     fetches: AtomicUsize,
     tokens: AtomicUsize,
     revocations: AtomicUsize,
@@ -102,6 +103,9 @@ async fn jwks(State(m): State<Arc<Mock>>) -> Response {
 }
 async fn token(State(m): State<Arc<Mock>>, Form(p): Form<HashMap<String, String>>) -> Response {
     m.tokens.fetch_add(1, Ordering::SeqCst);
+    if m.registered_callback.as_ref().is_some_and(|expected| p.get("redirect_uri") != Some(expected)) {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_grant"}))).into_response();
+    }
     if m.kind == "apple" {
         let mut v = jsonwebtoken::Validation::new(Algorithm::ES256);
         v.set_audience(&["https://appleid.apple.com"]);
@@ -155,6 +159,15 @@ async fn fixture_with_alias(kind: &str, alias: bool) -> Fixture {
     fixture_with_database(kind, alias, None).await
 }
 async fn fixture_with_database(kind: &str, alias: bool, database_url: Option<String>) -> Fixture {
+    fixture_at(kind, alias, database_url, "https://learn.example", None).await
+}
+async fn fixture_at(
+    kind: &str,
+    alias: bool,
+    database_url: Option<String>,
+    public_base_url: &str,
+    registered_callback: Option<&str>,
+) -> Fixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let issuer = match kind {
@@ -169,6 +182,7 @@ async fn fixture_with_database(kind: &str, alias: bool, database_url: Option<Str
         jwks: Mutex::new(json!({"keys":[KEYS.jwk.clone(),KEYS.ec_jwk.clone()]})),
         codes: Mutex::new(HashMap::new()),
         pkce: Mutex::new(HashMap::new()),
+        registered_callback: registered_callback.map(str::to_owned),
         fetches: AtomicUsize::new(0),
         tokens: AtomicUsize::new(0),
         revocations: AtomicUsize::new(0),
@@ -203,7 +217,7 @@ async fn fixture_with_database(kind: &str, alias: bool, database_url: Option<Str
         seed_demo: false,
         oidc: OidcConfig {
             enabled: true,
-            public_base_url: "https://learn.example".into(),
+            public_base_url: public_base_url.into(),
             encryption_key: URL_SAFE_NO_PAD.encode([42u8; 32]),
             encryption_key_id: Default::default(),
             encryption_keys: Default::default(),
@@ -273,6 +287,34 @@ struct Browser {
     cookie: String,
     link_jwt: Option<String>,
 }
+#[tokio::test]
+async fn root_oidc_keeps_the_registered_callback_with_an_explicit_default_port() {
+    let expected = "https://learn.example.com:443/v1/auth/oidc/test/callback";
+    let f = fixture_at("generic", false, None, "https://learn.example.com:443", Some(expected)).await;
+    let browser = begin(&f, None).await;
+    assert_eq!(query(&browser, "redirect_uri"), expected);
+    finish_browser(&f, &browser, "root-upgrade", json!({}), None).await;
+    assert_eq!(f.m.tokens.load(Ordering::SeqCst), 1);
+    f.cleanup().await;
+}
+
+#[tokio::test]
+async fn mounted_oidc_launch_and_provider_callback_keep_the_install_path() {
+    let f = fixture_at("generic", false, None, "https://learn.example.com/team/learn/", None).await;
+    let start = "/v1/auth/oidc/test/start";
+    let (status, _, attempt) = send(&f.app, "POST", start, None, None, Some(start_request(false))).await;
+    assert_eq!(status, StatusCode::OK);
+    let launch = url::Url::parse(attempt["launch_url"].as_str().unwrap()).unwrap();
+    assert_eq!(launch.path(), "/team/learn/v1/auth/oidc/test/start");
+    let (status, headers, _) =
+        send(&f.app, "GET", &format!("{start}?{}", launch.query().unwrap()), None, None, None).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let upstream = url::Url::parse(headers[header::LOCATION].to_str().unwrap()).unwrap();
+    assert!(upstream.query_pairs().any(|(name, value)| name == "redirect_uri"
+        && value == "https://learn.example.com/team/learn/v1/auth/oidc/test/callback"));
+    f.cleanup().await;
+}
+
 async fn begin(f: &Fixture, link: Option<&str>) -> Browser {
     begin_provider(f, "test", link).await
 }

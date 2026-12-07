@@ -4518,7 +4518,7 @@
   "combinations": [
     {
       "id": "current",
-      "protocol_version": "2.22.0",
+      "protocol_version": "2.23.0",
       "migration_head": 37
     }
   ]

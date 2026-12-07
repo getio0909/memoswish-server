@@ -13,6 +13,18 @@
         "item_id": "item-1",
         "resulting_revision": 2
       }
+    },
+    {
+      "card_id": "card-2",
+      "expected_revision": 1,
+      "item_id": "item-2",
+      "receipt": {
+        "card_id": "card-2",
+        "disposition": "failed",
+        "error_code": "storage_quota_exceeded",
+        "expected_revision": 1,
+        "item_id": "item-2"
+      }
     }
   ],
   "request_id": "request-1"
