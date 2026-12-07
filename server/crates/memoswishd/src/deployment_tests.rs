@@ -25,6 +25,13 @@ use crate::tests::apkg_support as import_support;
 
 const POLICY_KEY: &str = "/learntok/shared/deployment-v4.resource-policy.sha256";
 
+// 在测试夹具中恢复连续的 0042 边界，同时保留同一个部署标识。0043 只改数据。
+const RESTORE_PLAN_FIXTURE_SCHEMA: &str = "
+    DROP TABLE community_fork_updates;
+    DROP INDEX community_forks_source;
+    DELETE FROM _sqlx_migrations WHERE version >= 43;
+";
+
 #[derive(Clone, Default)]
 struct Objects {
     objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
@@ -205,7 +212,16 @@ async fn sqlite_legacy_upgrade_publishes_policy_before_commit() {
     cfg.object_store.s3.access_key_id = "test".into();
     cfg.object_store.s3.secret_access_key = "test".into();
     let repo = memoswish_storage::sqlite::SqliteRepository::connect(&cfg.database_url()).await.unwrap();
-    sqlx::query("DELETE FROM _sqlx_migrations WHERE version=43").execute(repo.pool()).await.unwrap();
+    sqlx::raw_sql(&format!("{RESTORE_PLAN_FIXTURE_SCHEMA}
+        ALTER TABLE community_forks RENAME TO community_forks_v44;
+        CREATE TABLE community_forks (
+            tenant_id TEXT NOT NULL, public_deck_id TEXT NOT NULL, public_version BIGINT NOT NULL CHECK (public_version > 0),
+            deck_id TEXT NOT NULL, attribution_json TEXT NOT NULL, PRIMARY KEY (tenant_id, public_deck_id, public_version)
+        );
+        INSERT INTO community_forks SELECT tenant_id, public_deck_id, public_version, deck_id, attribution_json
+            FROM community_forks_v44;
+        DROP TABLE community_forks_v44;
+    ")).execute(repo.pool()).await.unwrap();
     sqlx::query(
         "INSERT INTO tenants (id, name, plan, created_at) VALUES ('legacy-upgrade','Legacy','self_hosted','2000-01-01T00:00:00Z')",
     )
@@ -280,7 +296,16 @@ fn horizontal_bootstrap_and_role_isolation() {
         let original = objects.objects.lock().unwrap().get("/learntok/shared/deployment-v1.sha256").unwrap().clone();
         // 0043 只改数据，恢复 0042 的账本边界和旧套餐行以模拟旧横向安装。
         let legacy = fixture.repository(1).await.unwrap();
-        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=43").execute(legacy.pool()).await.unwrap();
+        sqlx::raw_sql(&format!(
+            "{RESTORE_PLAN_FIXTURE_SCHEMA}
+            ALTER TABLE community_forks DROP COLUMN card_map_json;
+            ALTER TABLE community_forks DROP CONSTRAINT community_forks_pkey;
+            ALTER TABLE community_forks ADD PRIMARY KEY (tenant_id, public_deck_id, public_version);
+        "
+        ))
+        .execute(legacy.pool())
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO tenants (id, name, plan, created_at) VALUES ('legacy-upgrade','Legacy','pro','2000-01-01T00:00:00Z')",
         )

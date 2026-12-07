@@ -527,9 +527,9 @@ impl ContentRepo for PostgresRepository {
                 .await
                 .map_err(db_err)?;
             let deck = row.as_ref().map(row_to_deck);
-            let previous_revision = current.as_ref().map(|c| c.revision);
+            let previous = current.as_ref().map(|c| (c.revision, c.deck_id.clone()));
             let card = change.apply(current, deck.as_ref(), Utc::now())?;
-            match previous_revision {
+            match previous {
                 None => {
                     sqlx::query("INSERT INTO cards (id, tenant_id, deck_id, template, revision, body, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
                         .bind(&card.id).bind(tenant_id).bind(&card.deck_id).bind(&card.template)
@@ -537,7 +537,7 @@ impl ContentRepo for PostgresRepository {
             .bind(card.created_at).bind(card.updated_at)
                         .execute(&mut *tx).await.map_err(db_err)?;
                 }
-                Some(revision) => {
+                Some((revision, source_deck)) => {
                     let changed = sqlx::query("UPDATE cards SET deck_id=$1, template=$2, revision=revision+1, body=$3, updated_at=$4 WHERE tenant_id=$5 AND id=$6 AND revision=$7")
                         .bind(&card.deck_id).bind(&card.template).bind(Json(&card))
                         .bind(card.updated_at)
@@ -545,6 +545,7 @@ impl ContentRepo for PostgresRepository {
                     if changed.rows_affected() != 1 {
                         return Err(CoreError::Conflict(format!("card changed; current revision {revision}")));
                     }
+                    Self::copy_moved_card_notice_tx(&mut tx, tenant_id, &source_deck, &card).await?;
                 }
             }
             out.push(card);
@@ -2002,13 +2003,15 @@ impl PostgresRepository {
             let Some(card) = card else {
                 return Ok(LearningEventOutcome::MissingCard);
             };
-            if card.get::<String, _>("publication") != "published" {
-                return Ok(LearningEventOutcome::MissingCard);
-            }
             // 重复事件已经恢复；新事件在同一个接受事务核验不可变绑定。
             let body: Option<String> = sqlx::query_scalar("SELECT body FROM feed_deliveries WHERE tenant_id=$1 AND user_id=$2 AND session_id=$3 AND slot=$4")
                 .bind(&rec.tenant_id).bind(&rec.user_id).bind(&rec.session_id).bind(i64::try_from(rec.event.slot).unwrap_or(-1))
                 .fetch_optional(&mut *tx).await?;
+            // 已归档的卡只接受归档前实际投递的反馈，旧会话的槽位范围不能证明绑定。
+            let publication: String = card.get("publication");
+            if publication != "published" && !(publication == "archived" && body.is_some()) {
+                return Ok(LearningEventOutcome::MissingCard);
+            }
             let legacy_limit: Option<i64> = sqlx::query_scalar("SELECT COALESCE(attribution_start_slot,next_slot) FROM feed_sessions WHERE tenant_id=$1 AND user_id=$2 AND id=$3")
                 .bind(&rec.tenant_id).bind(&rec.user_id).bind(&rec.session_id).fetch_optional(&mut *tx).await?;
             if !crate::learning::valid_delivery(rec, body.as_deref(), legacy_limit, principal.is_none())? {

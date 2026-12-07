@@ -29,6 +29,16 @@ pub struct DeckRef {
     pub deck_id: String,
 }
 
+/// 便携卡组导出参数。
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PortableExportArgs {
+    /// 卡组 ID。
+    pub deck_id: String,
+    /// 在应用卡数及字节预算前排除归档卡。默认保留归档卡。
+    #[serde(default)]
+    pub exclude_archived: bool,
+}
+
 /// 按 ID 引用卡片。
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CardRef {
@@ -421,7 +431,7 @@ pub fn catalog() -> Vec<ToolDef> {
             false,
             false,
         ),
-        def::<DeckRef>(
+        def::<PortableExportArgs>(
             "deck_export_portable",
             "Export portable deck",
             "Export bounded self-contained DeckPack 2.0 including media.",
@@ -760,8 +770,8 @@ pub(crate) async fn call_configured(
             to_value(s.explain_card(p, &a.card_id, &req).await?)
         }
         "deck_export_portable" => {
-            let a: DeckRef = parse(args)?;
-            to_value(s.export_portable_deck(p, &a.deck_id, token_hash).await?)
+            let a: PortableExportArgs = parse(args)?;
+            to_value(s.export_portable_deck_filtered(p, &a.deck_id, token_hash, a.exclude_archived).await?)
         }
         "deck_import_portable" => {
             let pack = args["pack"].clone();

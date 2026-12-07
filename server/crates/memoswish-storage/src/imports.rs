@@ -172,26 +172,29 @@ macro_rules! imports_impl {
                     Self::content_authorize(&mut tx,a,Permission::ContentRead,false).await?;
                     tx.commit().await.map_err(db_error)
                 }
-                async fn portable_snapshot(&self,a:&ImportAuthority,id:&str)->CoreResult<memoswish_protocol::DeckPack> {
+                async fn portable_snapshot(&self,a:&ImportAuthority,id:&str,exclude_archived:bool)->CoreResult<memoswish_protocol::DeckPack> {
                     let mut tx=self.asset_tx().await?;
                     let p=Self::content_authorize(&mut tx,a,Permission::ContentRead,false).await?;
                     // 先查询字节预算，再读取正文，避免不支持的历史大内容造成无界分配。
-                    let size:i64=sqlx::query_scalar(if <$db as sqlx::Database>::NAME=="PostgreSQL" {"SELECT CAST(COALESCE(SUM(octet_length(CAST(body AS TEXT))),0) AS BIGINT) FROM (SELECT body FROM cards WHERE tenant_id=$1 AND deck_id=$2 LIMIT 501) c"}else{"SELECT CAST(COALESCE(SUM(length(CAST(body AS BLOB))),0) AS BIGINT) FROM (SELECT body FROM cards WHERE tenant_id=$1 AND deck_id=$2 LIMIT 501) c"}).bind(&p.tenant_id).bind(id).fetch_one(&mut *tx).await.map_err(db_error)?;
+                    let size:i64=sqlx::query_scalar(if <$db as sqlx::Database>::NAME=="PostgreSQL" {"SELECT CAST(COALESCE(SUM(octet_length(CAST(body AS TEXT))),0) AS BIGINT) FROM (SELECT body FROM cards WHERE tenant_id=$1 AND deck_id=$2 AND (NOT $3 OR publication IS DISTINCT FROM 'archived') LIMIT $4) c"}else{"SELECT CAST(COALESCE(SUM(length(CAST(body AS BLOB))),0) AS BIGINT) FROM (SELECT body FROM cards WHERE tenant_id=$1 AND deck_id=$2 AND (NOT $3 OR publication IS DISTINCT FROM 'archived') LIMIT $4) c"}).bind(&p.tenant_id).bind(id).bind(exclude_archived).bind(PORTABLE_CARD_LIMIT + 1).fetch_one(&mut *tx).await.map_err(db_error)?;
                     let deck_size:Option<i64>=sqlx::query_scalar(if <$db as sqlx::Database>::NAME=="PostgreSQL" {"SELECT CAST(octet_length(title||description||language||CAST(tags AS TEXT)||COALESCE(community_notice,'')) AS BIGINT) FROM decks WHERE tenant_id=$1 AND id=$2"}else{"SELECT length(CAST(title||description||language||CAST(tags AS TEXT)||COALESCE(community_notice,'') AS BLOB)) FROM decks WHERE tenant_id=$1 AND id=$2"}).bind(&p.tenant_id).bind(id).fetch_optional(&mut *tx).await.map_err(db_error)?;
                     // JSONB 文本最多在每个紧凑 JSON 字节旁增加一个分隔空格。
                     // 内部身份扩展与 PG 展示空格不占公开包预算；包内键替换后再验 8 MiB。
                     let snapshot_limit=PORTABLE_SNAPSHOT_BYTES as i64 * if <$db as sqlx::Database>::NAME=="PostgreSQL" {2} else {1};
                     if size>snapshot_limit || deck_size.is_some_and(|n|n>snapshot_limit-size) {return Err(CoreError::Unsupported("portable stored content exceeds bounded snapshot size".into()));}
                     let r=sqlx::query("SELECT id,title,description,language,CAST(tags AS TEXT) AS tags,created_at,revision FROM decks WHERE tenant_id=$1 AND id=$2").bind(&p.tenant_id).bind(id).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or_else(||CoreError::NotFound("deck".into()))?;
-                    let bodies:Vec<String>=sqlx::query_scalar("SELECT CAST(body AS TEXT) FROM cards WHERE tenant_id=$1 AND deck_id=$2 ORDER BY created_at,id LIMIT 501").bind(&p.tenant_id).bind(id).fetch_all(&mut *tx).await.map_err(db_error)?;
-                    if bodies.len()>500{return Err(CoreError::Unsupported("portable DeckPack exceeds 500 cards".into()));}
+                    let bodies:Vec<String>=sqlx::query_scalar("SELECT CAST(body AS TEXT) FROM cards WHERE tenant_id=$1 AND deck_id=$2 AND (NOT $3 OR publication IS DISTINCT FROM 'archived') ORDER BY created_at,id LIMIT $4").bind(&p.tenant_id).bind(id).bind(exclude_archived).bind(PORTABLE_CARD_LIMIT + 1).fetch_all(&mut *tx).await.map_err(db_error)?;
+                    if bodies.len()>PORTABLE_CARD_LIMIT as usize{return Err(CoreError::Unsupported("portable DeckPack exceeds 500 cards".into()));}
                     let mut cards:Vec<memoswish_protocol::Card>=bodies.into_iter().map(|s|serde_json::from_str(&s).map_err(|_|CoreError::internal("invalid stored card"))).collect::<CoreResult<Vec<_>>>()?.into_iter().filter(|c| p.can(Permission::ContentWrite) || memoswish_core::content_lifecycle::published(c)).collect();
                     let deck=memoswish_protocol::Deck{revision:Some(r.get::<i64,_>("revision") as u32),id:r.get("id"),title:r.get("title"),description:r.get("description"),language:r.get("language"),tags:serde_json::from_str(&r.get::<String,_>("tags")).map_err(|_|CoreError::internal("invalid deck tags"))?,created_at:r.get("created_at"),card_count:cards.len() as u32};
-                    let community_notice = Self::deck_notice_tx(&mut tx, &p.tenant_id, id).await?
-                        .or_else(|| memoswish_core::community::legacy_deck_notice(&cards));
-                    memoswish_core::community::export_deck_notice(community_notice.as_ref(), &mut cards)?;
+                    let (primary, imported) = Self::deck_notices_tx(&mut tx, &p.tenant_id, id).await?;
+                    let community_notice = primary.or_else(|| memoswish_core::community::legacy_deck_notice(&cards));
+                    let versions = Self::fork_export_notices_tx(&mut tx, &p.tenant_id, id, &cards).await?;
+                    let community_notices = memoswish_core::community::export_deck_notices(
+                        community_notice.as_ref(), versions, imported, &mut cards,
+                    )?;
                     tx.commit().await.map_err(db_error)?;
-                    Ok(memoswish_protocol::DeckPack{community_notice,version:if cards.iter().any(memoswish_core::bgm::has_media_metadata) {"1.2"}else if cards.iter().any(|c|c.content.is_some()) {"1.1"}else{"1.0"}.into(),deck,cards,exported_at:chrono::Utc::now()})
+                    Ok(memoswish_protocol::DeckPack{community_notice,community_notices,version:if cards.iter().any(memoswish_core::bgm::has_media_metadata) {"1.2"}else if cards.iter().any(|c|c.content.is_some()) {"1.1"}else{"1.0"}.into(),deck,cards,exported_at:chrono::Utc::now()})
                 }
 
                 async fn lookup_import(&self,a:&ImportAuthority,key:&str,fingerprint:&str)->CoreResult<Option<ImportOperation>> {
@@ -361,7 +364,7 @@ macro_rules! imports_impl {
                         memoswish_core::content_validation::validate_card(card)?;
                     }
                     let deck=&e.work.deck;
-                    let notice = e.work.community_notice.as_ref().map(serde_json::to_string).transpose().map_err(CoreError::internal)?;
+                    let notice = Self::encode_deck_notices(e.work.community_notice, e.work.community_notices)?;
                     sqlx::query("INSERT INTO decks(id,tenant_id,title,description,language,tags,created_at,community_notice) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(&deck.id).bind(tenant).bind(&deck.title).bind(&deck.description).bind(&deck.language).bind(Json(&deck.tags)).bind(($ts)(&deck.created_at)).bind(notice).execute(&mut *tx).await.map_err(db_error)?;
                     for c in &e.work.cards {
                         sqlx::query("INSERT INTO cards(id,tenant_id,deck_id,template,revision,body,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(&c.id).bind(tenant).bind(&c.deck_id).bind(&c.template).bind(i64::from(c.revision)).bind(Json(c)).bind(($ts)(&c.created_at)).bind(($ts)(&c.updated_at)).execute(&mut *tx).await.map_err(db_error)?;

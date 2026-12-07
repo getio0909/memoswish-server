@@ -76,6 +76,17 @@ pub(super) fn fixtures() -> Vec<(&'static str, serde_json::Value)> {
             ..snapshot.attribution.clone()
         },
     });
+    let v1 = CommunityFork { public_deck_id: public_deck_id.clone(), public_version: 1 };
+    let digest = "f70a2030c0d73abfbf68a14eee79234dc213e6d4eed5d187d1cf3ddcbe717bfa";
+    pack.cards[0].attributes.insert("community_origin".into(), serde_json::to_value(&v1).unwrap());
+    pack.cards[0].attributes.insert("community_attribution".into(), digest.into());
+    pack.community_notices.insert(
+        digest.into(),
+        CommunityAttributionNotice {
+            origins: vec![v1],
+            attribution: pack.community_notice.as_ref().unwrap().attribution.clone(),
+        },
+    );
     vec![
         ("deck-pack-community", serde_json::to_value(pack).unwrap()),
         (
@@ -198,6 +209,28 @@ pub(super) fn fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 public_deck_id: public_deck_id.clone(),
                 public_version: 2,
                 deck_id: "copy".into(),
+            })
+            .unwrap(),
+        ),
+        (
+            "community-fork-update",
+            serde_json::to_value(CommunityForkUpdate {
+                deck_id: "copy".into(),
+                public_deck_id: public_deck_id.clone(),
+                public_version: 3,
+            })
+            .unwrap(),
+        ),
+        (
+            "community-fork-update-receipt",
+            serde_json::to_value(CommunityForkUpdateReceipt {
+                deck_id: "copy".into(),
+                public_deck_id: public_deck_id.clone(),
+                public_version: 3,
+                updated: 2,
+                added: 1,
+                archived: 1,
+                kept_local: 1,
             })
             .unwrap(),
         ),

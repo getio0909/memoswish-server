@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CommunityForkUpdateReceipt",
+  "type": "object",
+  "properties": {
+    "added": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "archived": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "deck_id": {
+      "type": "string"
+    },
+    "kept_local": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "public_deck_id": {
+      "type": "string"
+    },
+    "public_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "updated": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "deck_id",
+    "public_deck_id",
+    "public_version",
+    "updated",
+    "added",
+    "archived",
+    "kept_local"
+  ]
+}

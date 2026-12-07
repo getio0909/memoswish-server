@@ -124,6 +124,7 @@ macro_rules! library_impl {
                         items.push(LibraryEntry{control,favorite:FavoriteState{card_id:card.id.clone(),starred:row.get("starred"),revision:u32::try_from(row.get::<i64,_>("revision")).map_err(CoreError::internal)?},card});
                     }
                     let next_cursor=if more {items.last().map(|e|crate::library::cursor(p,q,&kind,String::new(),e.card.id.clone())).transpose()?}else{None};
+                    Self::hydrate_historical_fork_credits_tx(&mut tx,&p.tenant_id,items.iter_mut().map(|entry|&mut entry.card)).await?;
                     tx.commit().await.map_err(db_error)?;
                     Ok(LibraryPage{items,next_cursor})
                 }
@@ -135,10 +136,10 @@ macro_rules! library_impl {
                     let kind=format!("history:{namespace}");
                     let (limit,after)=crate::library::validate(p,q,&kind)?;
                     let mut sql=sqlx::QueryBuilder::<$db>::new("SELECT h.event_id,h.card_id,h.received_at,");
-                    sql.push($history_key).push(" AS accepted_key,CAST(h.application_provenance AS TEXT) AS application_provenance,c.id AS live_id FROM feedback_events h LEFT JOIN cards c ON c.tenant_id=h.tenant_id AND c.id=h.card_id WHERE h.tenant_id=");
+                    sql.push($history_key).push(" AS accepted_key,CAST(h.application_provenance AS TEXT) AS application_provenance,CASE WHEN c.publication='published' THEN c.id END AS live_id FROM feedback_events h LEFT JOIN cards c ON c.tenant_id=h.tenant_id AND c.id=h.card_id WHERE h.tenant_id=");
                     sql.push_bind(&p.tenant_id).push(" AND h.user_id=").push_bind(&p.user_id);
-                    // 删除后的事件保留归档身份，现存草稿及未知发布状态不进入学习历史。
-                    sql.push(" AND (c.id IS NULL OR c.publication='published')");
+                    // 删除及社区归档后的事件保留归档身份，草稿及未知状态继续过滤。
+                    sql.push(" AND (c.id IS NULL OR c.publication IN ('published','archived'))");
                     if let Some(c)=&after {sql.push(" AND (").push($history_key).push(",h.event_id)<(").push_bind(&c.key).push(",").push_bind(&c.id).push(")");}
                     sql.push(" ORDER BY ").push($history_key).push(" DESC,h.event_id DESC LIMIT ").push_bind(i64::from(limit)+1);
                     let rows=sql.build().fetch_all(&mut *tx).await.map_err(db_error)?;

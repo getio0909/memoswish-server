@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml/badge.svg)](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **只读镜像仓库：** 本仓库是服务端的只读镜像。完整公开源码见 [**getio0909/memoswish**](https://github.com/getio0909/memoswish)。请通过下方的 Issues 和 Discussions 链接提交反馈，漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。在完成单一公开上游切换（OPEN7）前，代码变更经由唯一可写上游合入，公开仓库暂不接收直接的 Pull Request。本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 当前提供 `v1.0.0-rc.1`；最终 `1.0.0` Linux 服务端发行包和 GHCR 容器镜像文档将在资格验证并推广后在此发布。
+> **只读镜像仓库：** 本仓库是服务端的只读镜像。完整公开源码见 [**getio0909/memoswish**](https://github.com/getio0909/memoswish)。请通过下方的 Issues 和 Discussions 链接提交反馈，漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。在完成单一公开上游切换前，代码变更经由唯一可写上游合入，公开仓库暂不接收直接的 Pull Request。本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 当前提供 `v1.0.0-rc.1`；最终 `1.0.0` Linux 服务端发行包和 GHCR 容器镜像文档将在资格验证并推广后在此发布。
 
 官网与文档：<https://getio0909.github.io/memoswish-website/zh-cn/>
 
@@ -71,7 +71,7 @@ make server-check
 
 ## 贡献、支持与安全
 
-请在公开主仓库 [getio0909/memoswish](https://github.com/getio0909/memoswish) 提交 [Issue](https://github.com/getio0909/memoswish/issues) 或参与 [Discussions](https://github.com/getio0909/memoswish/discussions)；在完成单一公开上游切换（OPEN7）前，代码变更经由唯一可写上游合入，公开仓库暂不接收直接的 Pull Request。请阅读[贡献指南](CONTRIBUTING.md)、[支持说明](SUPPORT.md)、[维护者说明](MAINTAINERS.md)和[行为准则](CODE_OF_CONDUCT.md)（[官方简体中文译本](https://www.contributor-covenant.org/zh-cn/version/2/1/code_of_conduct/)）。请按[安全政策](SECURITY.md)私下报告漏洞。
+请在公开主仓库 [getio0909/memoswish](https://github.com/getio0909/memoswish) 提交 [Issue](https://github.com/getio0909/memoswish/issues) 或参与 [Discussions](https://github.com/getio0909/memoswish/discussions)；在完成单一公开上游切换前，代码变更经由唯一可写上游合入，公开仓库暂不接收直接的 Pull Request。请阅读[贡献指南](CONTRIBUTING.md)、[支持说明](SUPPORT.md)、[维护者说明](MAINTAINERS.md)和[行为准则](CODE_OF_CONDUCT.md)（[官方简体中文译本](https://www.contributor-covenant.org/zh-cn/version/2/1/code_of_conduct/)）。请按[安全政策](SECURITY.md)私下报告漏洞。
 
 ## 许可证
 

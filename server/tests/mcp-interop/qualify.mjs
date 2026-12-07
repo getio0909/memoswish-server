@@ -42,6 +42,10 @@ async function qualify(transport, revision, label) {
     for (const unsupported of ['logging', 'tasks', 'elicitation']) assert.equal(capabilities[unsupported], undefined);
     const tools = await client.listTools();
     assert.ok(tools.tools.some(t => t.name === 'deck_import_status' && t.inputSchema.type === 'object'));
+    const portableExport = tools.tools.find(t => t.name === 'deck_export_portable');
+    assert.equal(portableExport.inputSchema.properties.exclude_archived.type, 'boolean');
+    assert.equal(portableExport.inputSchema.properties.exclude_archived.default, false);
+    assert.deepEqual(portableExport.inputSchema.required, ['deck_id']);
     const result = await client.callTool({ name: 'deck_list', arguments: {} });
     assert.equal(result.isError, false);
     assert.ok(Array.isArray(result.structuredContent.result));
@@ -62,6 +66,9 @@ async function qualify(transport, revision, label) {
       assert.equal(published.revision, saved.revision + 1);
       const report = await call('card_report', { card_id: saved.id, observed_revision: published.revision, text: 'Verify this answer', sources: [] });
       assert.equal(report.observed_revision, published.revision);
+      const exported = await call('deck_export_portable', { deck_id: deck.id, exclude_archived: true });
+      assert.deepEqual(exported.content.cards.map(card => card.front.title), [draft.front.title]);
+      assert.equal(exported.content.cards[0].content.publication, 'published');
       for (const publish of [false, true]) {
         const batch = await call('card_upsert', { cards: [draft], content_lifecycle: true, publish });
         assert.equal(batch.result[0].content.publication, publish ? 'published' : 'draft');

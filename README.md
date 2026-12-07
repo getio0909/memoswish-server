@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml/badge.svg)](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Read-only mirror:** This repository is a read-only mirror of `server/`. For the full public source, see [**getio0909/memoswish**](https://github.com/getio0909/memoswish). Use the Issues and Discussions links below for feedback and [SECURITY.md](SECURITY.md) for private vulnerability reports. Until the single public-upstream cutover (OPEN7), code changes land through the single writable upstream rather than direct pull requests on the public repositories. [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) in this repository currently publish `v1.0.0-rc.1`; final `1.0.0` Linux server tarballs and GHCR container image release documentation will be published here after qualification and promotion.
+> **Read-only mirror:** This repository is a read-only mirror of `server/`. For the full public source, see [**getio0909/memoswish**](https://github.com/getio0909/memoswish). Use the Issues and Discussions links below for feedback and [SECURITY.md](SECURITY.md) for private vulnerability reports. Until the single public-upstream cutover, code changes land through the single writable upstream rather than direct pull requests on the public repositories. [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) in this repository currently publish `v1.0.0-rc.1`; final `1.0.0` Linux server tarballs and GHCR container image release documentation will be published here after qualification and promotion.
 
 Website and docs: <https://getio0909.github.io/memoswish-website/>
 
@@ -71,7 +71,7 @@ The default workspace tests use SQLite. Ignored integration tests have separate 
 
 ## Contributing, support, and security
 
-Open [Issues](https://github.com/getio0909/memoswish/issues) or [Discussions](https://github.com/getio0909/memoswish/discussions) in the canonical public repository [getio0909/memoswish](https://github.com/getio0909/memoswish); until the single public-upstream cutover (OPEN7), code changes land through the single writable upstream rather than direct pull requests on the public repositories. Read [CONTRIBUTING.md](CONTRIBUTING.md), [SUPPORT.md](SUPPORT.md), [MAINTAINERS.md](MAINTAINERS.md), and the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+Open [Issues](https://github.com/getio0909/memoswish/issues) or [Discussions](https://github.com/getio0909/memoswish/discussions) in the canonical public repository [getio0909/memoswish](https://github.com/getio0909/memoswish); until the single public-upstream cutover, code changes land through the single writable upstream rather than direct pull requests on the public repositories. Read [CONTRIBUTING.md](CONTRIBUTING.md), [SUPPORT.md](SUPPORT.md), [MAINTAINERS.md](MAINTAINERS.md), and the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

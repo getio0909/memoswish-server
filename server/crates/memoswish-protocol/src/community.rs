@@ -147,6 +147,15 @@ pub struct CommunityDeckNotice {
     pub attribution: PublicAttribution,
 }
 
+/// 相同署名正文可用于多个来源版本，摘要只对正文计算。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityAttributionNotice {
+    pub origins: Vec<CommunityFork>,
+    pub attribution: PublicAttribution,
+}
+
+pub type CommunityNotices = std::collections::BTreeMap<String, CommunityAttributionNotice>;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicCardSnapshot {
     pub front: Vec<PublicBlock>,
@@ -287,6 +296,25 @@ pub struct CommunityForkReceipt {
     pub public_deck_id: String,
     pub public_version: u32,
     pub deck_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommunityForkUpdate {
+    pub deck_id: String,
+    pub public_deck_id: String,
+    pub public_version: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityForkUpdateReceipt {
+    pub deck_id: String,
+    pub public_deck_id: String,
+    pub public_version: u32,
+    pub updated: u32,
+    pub added: u32,
+    pub archived: u32,
+    pub kept_local: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

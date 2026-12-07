@@ -97,6 +97,13 @@ impl CardMutation {
                 if c.front != draft.front || c.back != draft.back || c.language != language {
                     c.tts = None;
                 }
+                if !draft.attributes.is_empty() {
+                    let mut attributes = draft.attributes.clone();
+                    if let Some(digest) = crate::community::round_trip_fork_credit_digest(&c, draft) {
+                        attributes.insert("community_attribution".into(), digest.clone());
+                    }
+                    c.attributes = attributes;
+                }
                 c.deck_id = draft.deck_id.clone();
                 c.language = language;
                 c.front = draft.front.clone();
@@ -104,9 +111,6 @@ impl CardMutation {
                 c.tags = draft.tags.clone();
                 if let Some(template) = &draft.template {
                     c.template = template.clone();
-                }
-                if !draft.attributes.is_empty() {
-                    c.attributes = draft.attributes.clone();
                 }
                 if let Some(ducking) = &draft.ducking {
                     c.ducking = *ducking;

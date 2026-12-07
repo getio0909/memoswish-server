@@ -84,7 +84,9 @@ macro_rules! feed_candidate_repo {
                 sql.push(" AND id IN (").push(candidate_ids_sql());
                 sql.push_bind(serde_json::json!(card_ids)).push("))");
                 let rows = sql.build().fetch_all(&self.pool).await.map_err(crate::feed_candidates::query_error)?;
-                rows.iter().map(candidate_card).collect()
+                let mut cards = rows.iter().map(candidate_card).collect::<CoreResult<Vec<_>>>()?;
+                self.hydrate_historical_fork_credits(tenant_id, &mut cards).await?;
+                Ok(cards)
             }
 
             async fn feed_summary(

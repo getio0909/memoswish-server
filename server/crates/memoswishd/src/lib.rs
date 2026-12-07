@@ -1,5 +1,11 @@
 //! 可复用的服务端组装入口；宿主拥有 Tokio 运行时、监听器和关闭信号。
 //! embedded 安装写锁持续至进程退出；horizontal 角色不创建本地安装。
+//!
+//! 外部宿主通过 [`Daemon`] 组装服务，不能导入内部应用状态。
+//!
+//! ```compile_fail
+//! use memoswishd::app::AppState;
+//! ```
 
 mod account;
 mod admin;

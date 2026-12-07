@@ -1,6 +1,13 @@
 {
   "cards": [
     {
+      "attributes": {
+        "community_attribution": "f70a2030c0d73abfbf68a14eee79234dc213e6d4eed5d187d1cf3ddcbe717bfa",
+        "community_origin": {
+          "public_deck_id": "public-deck-7",
+          "public_version": 1
+        }
+      },
       "back": {
         "blocks": [
           {
@@ -138,6 +145,30 @@
     "origin": {
       "public_deck_id": "public-deck-7",
       "public_version": 2
+    }
+  },
+  "community_notices": {
+    "f70a2030c0d73abfbf68a14eee79234dc213e6d4eed5d187d1cf3ddcbe717bfa": {
+      "attribution": {
+        "author": {
+          "pseudonym": "Paper Kite",
+          "public_author_id": "author-8c9"
+        },
+        "credits": "Paper Kite",
+        "license": "CC-BY-SA-4.0",
+        "modification_note": "Added a table",
+        "rights_statement": "Original text and examples",
+        "source_url": "https://example.com/instance/c/public-deck-7",
+        "sources": [
+          "Original lesson"
+        ]
+      },
+      "origins": [
+        {
+          "public_deck_id": "public-deck-7",
+          "public_version": 1
+        }
+      ]
     }
   },
   "deck": {

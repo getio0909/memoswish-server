@@ -22,6 +22,7 @@
   "community_bans",
   "community_blocked_authors",
   "community_catalog",
+  "community_fork_updates",
   "community_forks",
   "community_hidden_decks",
   "community_moderation_audit",

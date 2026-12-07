@@ -369,6 +369,9 @@ pub struct DeckPack {
     /// 卡组级社区来源；删卡或导出空卡组时仍保留完整署名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub community_notice: Option<crate::CommunityDeckNotice>,
+    /// 顶层通知之外的逐版署名，以署名正文的 SHA-256 为键。
+    #[serde(default, skip_serializing_if = "crate::CommunityNotices::is_empty")]
+    pub community_notices: crate::CommunityNotices,
     /// 导出时间（UTC）。
     pub exported_at: DateTime<Utc>,
 }

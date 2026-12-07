@@ -116,6 +116,8 @@ fn compatibility_all_current_fixtures_have_typed_roundtrip_and_recursive_schema(
         CommunityUnpublish => "community-unpublish",
         CommunityFork => "community-fork",
         CommunityForkReceipt => "community-fork-receipt",
+        CommunityForkUpdate => "community-fork-update",
+        CommunityForkUpdateReceipt => "community-fork-update-receipt",
         CommunityListQuery => "community-list-query",
         CommunitySubscriptionsPage => "community-subscriptions-page",
         CommunityAuthorProfile => "community-author-profile",

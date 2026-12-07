@@ -369,6 +369,7 @@ pub fn sample_card_explanation() -> CardExplanation {
 pub fn sample_deck_pack() -> DeckPack {
     DeckPack {
         community_notice: None,
+        community_notices: Default::default(),
         version: "1.0".into(),
         deck: sample_deck(),
         cards: vec![sample_card()],

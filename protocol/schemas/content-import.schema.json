@@ -383,6 +383,25 @@
         "accent"
       ]
     },
+    "CommunityAttributionNotice": {
+      "description": "相同署名正文可用于多个来源版本，摘要只对正文计算。",
+      "type": "object",
+      "properties": {
+        "attribution": {
+          "$ref": "#/$defs/PublicAttribution"
+        },
+        "origins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommunityFork"
+          }
+        }
+      },
+      "required": [
+        "origins",
+        "attribution"
+      ]
+    },
     "CommunityDeckNotice": {
       "description": "便携卡组独立保存所复制的公开版本和对应署名。",
       "type": "object",
@@ -779,6 +798,13 @@
               "type": "null"
             }
           ]
+        },
+        "community_notices": {
+          "description": "顶层通知之外的逐版署名，以署名正文的 SHA-256 为键。",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/CommunityAttributionNotice"
+          }
         },
         "deck": {
           "description": "卡组定义。",

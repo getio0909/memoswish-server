@@ -76,6 +76,8 @@ pub fn router(cfg: &CommunityConfig) -> Router<AppState> {
         .route("/v1/community/approvals", post(approve))
         .route("/v1/community/unpublish", post(unpublish))
         .route("/v1/community/forks", post(fork))
+        .route("/v1/community/forks/{id}", get(current_fork))
+        .route("/v1/community/fork-updates", post(update_fork))
         .route("/v1/community/reports", post(report))
         .route("/v1/community/hidden-deck", put(hide))
         .route("/v1/community/blocked-author", put(block))
@@ -322,6 +324,33 @@ async fn fork(
         s.services
             .community()
             .fork(&p.tenant_id, &p, &command, limit, s.config.community.public_base_url.as_deref())
+            .await?,
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CurrentForkQuery {
+    deck_id: Option<String>,
+}
+async fn current_fork(
+    State(s): State<AppState>,
+    Auth(p): Auth,
+    Path(id): Path<String>,
+    q: Params<CurrentForkQuery>,
+) -> ApiResult<Json<Option<CommunityForkReceipt>>> {
+    Ok(Json(s.services.community().current_fork(&p.tenant_id, &p, &id, query(q)?.deck_id.as_deref()).await?))
+}
+async fn update_fork(
+    State(s): State<AppState>,
+    Auth(p): Auth,
+    q: Body<CommunityForkUpdate>,
+) -> ApiResult<Json<CommunityForkUpdateReceipt>> {
+    let command = body(q)?;
+    let limit = s.services.quota.card_write_limit(&p.tenant_id).await?;
+    Ok(Json(
+        s.services
+            .community()
+            .update_fork(&p.tenant_id, &p, &command, limit, s.config.community.public_base_url.as_deref())
             .await?,
     ))
 }

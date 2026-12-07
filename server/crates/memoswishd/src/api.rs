@@ -826,17 +826,25 @@ fn if_range(headers: &HeaderMap, etag: &str) -> bool {
     headers.get(header::IF_RANGE).is_none_or(|value| value.to_str().ok() == Some(etag))
 }
 
+#[derive(Deserialize)]
+struct PortableExportQuery {
+    #[serde(default)]
+    exclude_archived: bool,
+}
+
 async fn export_portable(
     State(st): State<AppState>,
     Auth(p): Auth,
     Path(id): Path<String>,
+    query: Result<Query<PortableExportQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> ApiResult<impl IntoResponse> {
+    let query = query.map_err(|_| CoreError::invalid("invalid portable export query"))?.0;
     let credential = Some(st.services.auth.import_credential(
         &p,
         headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")),
     )?);
-    Ok(Json(st.services.export_portable_deck(&p, &id, credential).await?))
+    Ok(Json(st.services.export_portable_deck_filtered(&p, &id, credential, query.exclude_archived).await?))
 }
 async fn import_portable(
     State(st): State<AppState>,

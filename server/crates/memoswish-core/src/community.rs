@@ -2,6 +2,7 @@
 use async_trait::async_trait;
 use memoswish_protocol::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::{AccountPrincipal, CoreResult, Principal};
 
@@ -10,6 +11,9 @@ pub const PRIVATE_ATTRIBUTION_MESSAGE: &str = "required public attribution conta
 
 pub const PROPOSAL_PSEUDONYM_MESSAGE: &str =
     "Ask the publisher to save a public pseudonym in the app and use that exact pseudonym in the proposal.";
+
+pub const FORK_UPDATE_EXPORT_LIMIT_MESSAGE: &str =
+    "This update would leave more than 500 non-archived cards. Move cards to split the deck, then retry the update.";
 
 // 仅列出社区复制和 Anki 导入实际写入的键；属性名由用户自由定义。
 pub fn is_system_card_attribute(key: &str) -> bool {
@@ -37,19 +41,28 @@ pub fn legacy_deck_notice(cards: &[Card]) -> Option<CommunityDeckNotice> {
 /// 旧读取器从卡片属性取署名。导出时为同一来源保留一份正文，不改写存储修订或不匹配的摘要。
 pub fn export_deck_notice(notice: Option<&CommunityDeckNotice>, cards: &mut [Card]) -> CoreResult<()> {
     let Some(notice) = notice else { return Ok(()) };
-    let origin = serde_json::to_value(&notice.origin).map_err(crate::CoreError::internal)?;
-    let full = serde_json::to_value(&notice.attribution).map_err(crate::CoreError::internal)?;
+    let digest = attribution_digest(&notice.attribution)?;
+    export_credit_carrier(&notice.origin, &notice.attribution, &digest, cards)
+}
+
+fn export_credit_carrier(
+    origin: &CommunityFork,
+    attribution: &PublicAttribution,
+    digest: &str,
+    cards: &mut [Card],
+) -> CoreResult<()> {
+    let origin = serde_json::to_value(origin).map_err(crate::CoreError::internal)?;
+    let full = serde_json::to_value(attribution).map_err(crate::CoreError::internal)?;
     let references = cards
         .iter_mut()
         .filter(|c| c.attributes.get("community_origin") == Some(&origin))
         .filter_map(|c| c.attributes.get_mut("community_attribution"));
-    let digest = crate::ids::sha256_hex(&serde_json::to_vec(&notice.attribution).map_err(crate::CoreError::internal)?);
     let mut carrier = None;
     for value in references {
         if value == &full {
             return Ok(());
         }
-        if carrier.is_none() && value.as_str() == Some(&digest) {
+        if carrier.is_none() && value.as_str() == Some(digest) {
             carrier = Some(value);
         }
     }
@@ -57,6 +70,183 @@ pub fn export_deck_notice(notice: Option<&CommunityDeckNotice>, cards: &mut [Car
         *value = full;
     }
     Ok(())
+}
+
+fn attribution_digest(attribution: &PublicAttribution) -> CoreResult<String> {
+    Ok(crate::ids::sha256_hex(&serde_json::to_vec(attribution).map_err(crate::CoreError::internal)?))
+}
+
+fn valid_notice_origin(origin: &CommunityFork) -> bool {
+    !origin.public_deck_id.trim().is_empty() && origin.public_version > 0
+}
+
+fn credit_references(cards: &[Card]) -> BTreeMap<&str, Vec<CommunityFork>> {
+    let mut references = BTreeMap::<_, Vec<_>>::new();
+    for card in cards {
+        let Some(digest) = card.attributes.get("community_attribution").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(origin) = card
+            .attributes
+            .get("community_origin")
+            .and_then(|value| serde_json::from_value::<CommunityFork>(value.clone()).ok())
+            .filter(valid_notice_origin)
+        else {
+            continue;
+        };
+        let origins = references.entry(digest).or_default();
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    references
+}
+
+fn collect_referenced_notices(
+    primary: Option<&CommunityDeckNotice>,
+    candidates: impl IntoIterator<Item = CommunityDeckNotice>,
+    mut references: BTreeMap<&str, Vec<CommunityFork>>,
+    notices: &mut CommunityNotices,
+) -> CoreResult<()> {
+    if let Some(primary) = primary
+        && let Some(origins) = references.get_mut(attribution_digest(&primary.attribution)?.as_str())
+    {
+        origins.retain(|origin| origin != &primary.origin);
+    }
+    for (digest, origins) in &mut references {
+        if let Some(notice) = notices.get(*digest) {
+            origins.retain(|origin| !notice.origins.contains(origin));
+        }
+    }
+    references.retain(|_, origins| !origins.is_empty());
+    for candidate in candidates {
+        if references.is_empty() {
+            break;
+        }
+        let digest = attribution_digest(&candidate.attribution)?;
+        if let Some(origins) = references.get_mut(digest.as_str())
+            && let Some(index) = origins.iter().position(|origin| origin == &candidate.origin)
+        {
+            origins.swap_remove(index);
+            notices
+                .entry(digest)
+                .or_insert_with(|| CommunityAttributionNotice { origins: vec![], attribution: candidate.attribution })
+                .origins
+                .push(candidate.origin);
+        }
+    }
+    for notice in notices.values_mut() {
+        notice
+            .origins
+            .sort_by(|a, b| (&a.public_deck_id, a.public_version).cmp(&(&b.public_deck_id, b.public_version)));
+        notice.origins.dedup();
+    }
+    Ok(())
+}
+
+/// 只挑选与卡片来源和摘要相符的通知，未解析的旧卡引用保留原样。
+pub fn referenced_deck_notices(
+    primary: Option<&CommunityDeckNotice>,
+    candidates: impl IntoIterator<Item = CommunityDeckNotice>,
+    mut notices: CommunityNotices,
+    cards: &[Card],
+) -> CoreResult<CommunityNotices> {
+    let references = credit_references(cards);
+    notices.retain(|digest, notice| {
+        let Some(origins) = references.get(digest.as_str()) else { return false };
+        notice.origins.retain(|origin| origins.contains(origin));
+        !notice.origins.is_empty() && attribution_digest(&notice.attribution).is_ok_and(|hash| &hash == digest)
+    });
+    collect_referenced_notices(primary, candidates, references, &mut notices)?;
+    Ok(notices)
+}
+
+pub fn export_deck_notices(
+    primary: Option<&CommunityDeckNotice>,
+    candidates: Vec<CommunityDeckNotice>,
+    notices: CommunityNotices,
+    cards: &mut [Card],
+) -> CoreResult<CommunityNotices> {
+    let notices = referenced_deck_notices(primary, candidates, notices, cards)?;
+    // 旧客户端忽略摘要索引，仍可从旧版卡片属性读取完整署名。
+    for (digest, notice) in &notices {
+        for origin in &notice.origins {
+            export_credit_carrier(origin, &notice.attribution, digest, cards)?;
+        }
+    }
+    export_deck_notice(primary, cards)?;
+    Ok(notices)
+}
+
+pub fn import_deck_notices(
+    primary: Option<&CommunityDeckNotice>,
+    notices: &mut CommunityNotices,
+    cards: &[Card],
+) -> CoreResult<()> {
+    if let Some(primary) = primary {
+        if !valid_notice_origin(&primary.origin) {
+            return Err(crate::CoreError::invalid("invalid community notice origin"));
+        }
+        crate::imports::json_bytes(&primary.attribution, 128 * 1024)?;
+    }
+    for (digest, notice) in notices.iter() {
+        if notice.origins.is_empty() || !notice.origins.iter().all(valid_notice_origin) {
+            return Err(crate::CoreError::invalid("invalid community notice origin"));
+        }
+        crate::imports::json_bytes(&notice.attribution, 128 * 1024)?;
+        if &attribution_digest(&notice.attribution)? != digest {
+            return Err(crate::CoreError::invalid("community notice digest mismatch"));
+        }
+    }
+    // 旧包可以用一张卡携带正文，只有与实际摘要和来源匹配的正文才补入卡组。
+    let inline = cards.iter().filter_map(inline_deck_notice);
+    collect_referenced_notices(primary, inline, credit_references(cards), notices)
+}
+
+fn inline_deck_notice(card: &Card) -> Option<CommunityDeckNotice> {
+    let attribution = card.attributes.get("community_attribution")?;
+    if !attribution.is_object() {
+        return None;
+    }
+    Some(CommunityDeckNotice {
+        origin: serde_json::from_value(card.attributes.get("community_origin")?.clone()).ok()?,
+        attribution: serde_json::from_value(attribution.clone()).ok()?,
+    })
+}
+
+pub fn hydrate_deck_credit(notices: &CommunityNotices, card: &mut Card) -> CoreResult<()> {
+    if let Some(digest) = card.attributes.get("community_attribution").and_then(serde_json::Value::as_str)
+        && let Some(notice) = notices.get(digest)
+        && let Some(origin) = card
+            .attributes
+            .get("community_origin")
+            .and_then(|value| serde_json::from_value::<CommunityFork>(value.clone()).ok())
+        && notice.origins.contains(&origin)
+        && attribution_digest(&notice.attribution)? == digest
+    {
+        card.attributes.insert(
+            "community_attribution".into(),
+            serde_json::to_value(&notice.attribution).map_err(crate::CoreError::internal)?,
+        );
+    }
+    Ok(())
+}
+
+/// 客户端编辑时可能原样回传响应展开的署名，仍保留该卡的已存储摘要。
+pub(crate) fn round_trip_fork_credit_digest<'a>(card: &'a Card, draft: &CardDraft) -> Option<&'a serde_json::Value> {
+    let origin = card.attributes.get("community_origin")?;
+    let stored = card.attributes.get("community_attribution")?;
+    let digest = stored.as_str()?;
+    let returned = draft.attributes.get("community_attribution")?;
+    if card.deck_id != draft.deck_id
+        || draft.attributes.get("community_origin") != Some(origin)
+        || !returned.is_object()
+    {
+        return None;
+    }
+    let attribution: PublicAttribution = serde_json::from_value(returned.clone()).ok()?;
+    let bytes = serde_json::to_vec(&attribution).ok()?;
+    (crate::ids::sha256_hex(&bytes) == digest && serde_json::to_value(attribution).ok()?.eq(returned)).then_some(stored)
 }
 
 /// 从署名正文识别仓储使用的 UUID 表示，包括嵌在路径里的标识。
@@ -121,7 +311,11 @@ pub const DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES: u32 = 10;
 #[async_trait]
 pub trait CommunityPublicationRepo: Send + Sync {
     /// 只读取该工作区卡组保存的署名，供普通内容包导出。
-    async fn deck_notice(&self, tenant_id: &str, deck_id: &str) -> CoreResult<Option<CommunityDeckNotice>>;
+    async fn deck_notices(
+        &self,
+        tenant_id: &str,
+        deck_id: &str,
+    ) -> CoreResult<(Option<CommunityDeckNotice>, Vec<CommunityDeckNotice>, CommunityNotices)>;
     async fn propose(
         &self,
         tenant_id: &str,
@@ -161,6 +355,23 @@ pub trait CommunityPublicationRepo: Send + Sync {
         card_write_limit: Option<i64>,
         public_base_url: Option<&str>,
     ) -> CoreResult<CommunityForkReceipt>;
+    async fn current_fork(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        public_deck_id: &str,
+        deck_id: Option<&str>,
+    ) -> CoreResult<Option<CommunityForkReceipt>>;
+    async fn update_fork(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        command: &CommunityForkUpdate,
+        card_write_limit: Option<i64>,
+        public_base_url: Option<&str>,
+    ) -> CoreResult<CommunityForkUpdateReceipt>;
+    /// 为已获授权的响应卡片解析逐版署名，存储的卡片修订保持原样。
+    async fn hydrate_historical_fork_credits(&self, tenant_id: &str, cards: &mut [Card]) -> CoreResult<()>;
 }
 
 #[async_trait]
@@ -294,5 +505,25 @@ mod tests {
         let attribution = pack.community_notice.unwrap().attribution;
         let bytes = serde_json::to_vec(&attribution).unwrap();
         assert_eq!(crate::ids::sha256_hex(&bytes), "f70a2030c0d73abfbf68a14eee79234dc213e6d4eed5d187d1cf3ddcbe717bfa");
+    }
+
+    #[test]
+    fn identical_credits_use_one_digest_for_multiple_versions() {
+        let (_, fixture) =
+            examples::all_fixtures().into_iter().find(|(name, _)| *name == "deck-pack-community").unwrap();
+        let pack: DeckPack = serde_json::from_value(fixture).unwrap();
+        let v2 = pack.community_notice.unwrap();
+        let v1 = CommunityDeckNotice {
+            origin: CommunityFork { public_version: 1, ..v2.origin.clone() },
+            attribution: v2.attribution.clone(),
+        };
+        let mut cards = vec![pack.cards[0].clone(); 2];
+        cards[1].attributes.insert("community_origin".into(), serde_json::to_value(&v2.origin).unwrap());
+        let digest = attribution_digest(&v1.attribution).unwrap();
+        let notices =
+            export_deck_notices(None, vec![v2.clone(), v1.clone()], CommunityNotices::new(), &mut cards).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[&digest].origins, [v1.origin, v2.origin]);
+        assert_eq!(notices[&digest].attribution, v1.attribution);
     }
 }

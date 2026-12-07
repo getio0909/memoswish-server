@@ -71,6 +71,9 @@ impl CoreError {
                 crate::community::PRIVATE_ATTRIBUTION_MESSAGE
             }
             Self::Invalid(message) if message == crate::community::PROPOSAL_PSEUDONYM_MESSAGE => crate::community::PROPOSAL_PSEUDONYM_MESSAGE,
+            Self::Invalid(message) if message == crate::community::FORK_UPDATE_EXPORT_LIMIT_MESSAGE => {
+                crate::community::FORK_UPDATE_EXPORT_LIMIT_MESSAGE
+            }
             Self::Invalid(_) => "invalid input",
             Self::CommunityDrafts(ids) => {
                 let cards = serde_json::to_string(ids).expect("string list serializes");

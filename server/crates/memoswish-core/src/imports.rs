@@ -57,6 +57,8 @@ pub struct ImportMedia {
 pub struct ImportWork {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub community_notice: Option<memoswish_protocol::CommunityDeckNotice>,
+    #[serde(default, skip_serializing_if = "memoswish_protocol::CommunityNotices::is_empty")]
+    pub community_notices: memoswish_protocol::CommunityNotices,
     pub deck: Deck,
     pub cards: Vec<Card>,
     pub media: Vec<ImportMedia>,
@@ -73,6 +75,7 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+pub const PORTABLE_CARD_LIMIT: i64 = 500;
 pub const IMPORT_CONTENT_BYTES: usize = 8 * 1024 * 1024;
 // 每卡最多两面各 32 张图及 visual/TTS/BGM；对象键上限为 512 字节。
 // 新 UUID 最多三个，重置的两个时间戳每个最多 35 字节。
@@ -81,8 +84,10 @@ pub const PORTABLE_IDENTITY_BYTES_PER_CARD: usize =
 // 来源上限沿用既有 16 KiB；额外部分仅为服务端固定元数据封套。
 pub const IMPORT_PROVENANCE_BYTES_PER_CARD: usize =
     16_384 + b",\"content\":{\"publication\":\"published\",\"provenance\":}".len();
-pub const PORTABLE_SNAPSHOT_BYTES: usize =
-    IMPORT_CONTENT_BYTES + 500 * (PORTABLE_IDENTITY_BYTES_PER_CARD + IMPORT_PROVENANCE_BYTES_PER_CARD) + 36 + 35;
+pub const PORTABLE_SNAPSHOT_BYTES: usize = IMPORT_CONTENT_BYTES
+    + PORTABLE_CARD_LIMIT as usize * (PORTABLE_IDENTITY_BYTES_PER_CARD + IMPORT_PROVENANCE_BYTES_PER_CARD)
+    + 36
+    + 35;
 
 // JSON 中单字节且无需转义的全部字符；卡片与 BGM 身份允许空串。
 static PORTABLE_ALPHABET: std::sync::LazyLock<Vec<u8>> =
@@ -249,6 +254,7 @@ pub trait ImportRepo: Send + Sync {
         &self,
         authority: &ImportAuthority,
         deck_id: &str,
+        exclude_archived: bool,
     ) -> CoreResult<memoswish_protocol::DeckPack>;
     /// 释放导出前复核原始凭据和当前内容读取权限，包含无媒体的包。
     async fn revalidate_portable_export(&self, authority: &ImportAuthority) -> CoreResult<()>;

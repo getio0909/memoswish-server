@@ -151,7 +151,7 @@ macro_rules! default_plan_upgrade_keeps_unlimited_metering {
         assert_eq!(state.repo.get_tenant("legacy").await.unwrap().unwrap().plan, "self_hosted");
         let version: i64 =
             sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations").fetch_one(&pool).await.unwrap();
-        assert_eq!(version, 43);
+        assert_eq!(version, full.iter().last().unwrap().version);
         assert_eq!(state.repo.get_usage("legacy", "mcp_calls", &period).await.unwrap(), 7);
 
         let principal = memoswish_core::Principal {

@@ -11,6 +11,12 @@ global-timeout = "5m"
 status-level = "all"
 final-status-level = "slow"
 
+# 协议回放和 stdio 启动会反复初始化 SQLite。OIDC JWKS 用例还依赖本地 HTTP。
+# 共享主机争用时保留 5 秒慢测提示，将这些用例的终止时间延至 120 秒。
+[[profile.default.overrides]]
+filter = 'package(memoswishd) & (test(/^tests::compatibility::compatibility_wire_/) | test(/^oidc_tests::oidc_jwks_/) | test(/^stdio_tests::([a-z0-9]+_)?stdio_startup_/))'
+slow-timeout = { period = "5s", terminate-after = 24, grace-period = "2s" }
+
 [profile.fast-default.junit]
 path = "junit.xml"
 report-skipped = "all"
@@ -25,6 +31,11 @@ flaky-result = "fail"
 test-threads = "num-cpus"
 slow-timeout = { period = "30s", terminate-after = 4, grace-period = "5s" }
 global-timeout = "30m"
+
+# CI 的普通用例已有 120 秒限额。对同一批用例保留 30 秒提示，180 秒终止。
+[[profile.ci.overrides]]
+filter = 'package(memoswishd) & (test(/^tests::compatibility::compatibility_wire_/) | test(/^oidc_tests::oidc_jwks_/) | test(/^stdio_tests::([a-z0-9]+_)?stdio_startup_/))'
+slow-timeout = { period = "30s", terminate-after = 6, grace-period = "5s" }
 
 [profile.ci.junit]
 path = "junit.xml"

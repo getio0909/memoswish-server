@@ -737,6 +737,7 @@ async fn community_rest_boundaries_require_first_party_credentials_except_guest_
         ("GET", "/v1/community/decks", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/decks/starter-grid-walk", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/feed", StatusCode::OK),
+        ("GET", "/v1/community/forks/starter-grid-walk?deck_id=sample-copy", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/proposals", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/proposals/absent-proposal", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/subscriptions", StatusCode::UNAUTHORIZED),
@@ -744,6 +745,7 @@ async fn community_rest_boundaries_require_first_party_credentials_except_guest_
         ("PATCH", "/v1/community/author-profile", StatusCode::UNAUTHORIZED),
         ("PATCH", "/v1/me/feed-preferences", StatusCode::UNAUTHORIZED),
         ("POST", "/v1/community/approvals", StatusCode::UNAUTHORIZED),
+        ("POST", "/v1/community/fork-updates", StatusCode::UNAUTHORIZED),
         ("POST", "/v1/community/forks", StatusCode::UNAUTHORIZED),
         ("POST", "/v1/community/proposals", StatusCode::UNAUTHORIZED),
         ("POST", "/v1/community/unpublish", StatusCode::UNAUTHORIZED),
@@ -774,3 +776,5 @@ async fn community_rest_boundaries_require_first_party_credentials_except_guest_
     drop(state);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+mod fork_updates;

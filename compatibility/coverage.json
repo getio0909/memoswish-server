@@ -9,6 +9,7 @@
     "server/crates/memoswishd/src/api.rs::AssetQuery": "{ # [doc = \" 只在 deprecated bridge 接受历史 query token。\"] access_token : Option < String > , delivery : Option < u8 > , surface : Option < String > , owner : Option < String > , }",
     "server/crates/memoswishd/src/api.rs::DeckFilter": "{ deck_id : Option < String > , }",
     "server/crates/memoswishd/src/api.rs::Page": "{ limit : Option < u32 > , offset : Option < u32 > , }",
+    "server/crates/memoswishd/src/api.rs::PortableExportQuery": "{ # [serde (default)] exclude_archived : bool , }",
     "server/crates/memoswishd/src/learning_controls.rs::Page": "{ after : Option < String > , limit : Option < u32 > , }"
   },
   "protocol_types": {
@@ -41,6 +42,7 @@
     "CardVisual": "server/crates/memoswish-protocol/src/card.rs",
     "CloseAccountRequest": "server/crates/memoswish-protocol/src/lifecycle.rs",
     "CommunityApproval": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityAttributionNotice": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityAuthorProfile": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityAuthorProfileUpdate": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityBgmPreset": "server/crates/memoswish-protocol/src/community.rs",
@@ -49,6 +51,8 @@
     "CommunityDeckNotice": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityFork": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityForkReceipt": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityForkUpdate": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityForkUpdateReceipt": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityHiddenDecksPage": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityHide": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityLicense": "server/crates/memoswish-protocol/src/community.rs",
@@ -482,6 +486,12 @@
     [
       "server/crates/memoswishd/src/community.rs",
       "GET",
+      "/v1/community/forks/{id}",
+      "current_fork"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
       "/v1/community/hidden-decks",
       "hidden_decks"
     ],
@@ -526,6 +536,12 @@
       "POST",
       "/v1/community/approvals",
       "approve"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "POST",
+      "/v1/community/fork-updates",
+      "update_fork"
     ],
     [
       "server/crates/memoswishd/src/community.rs",

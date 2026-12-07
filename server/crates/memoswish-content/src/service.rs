@@ -246,14 +246,13 @@ impl ContentService {
         let mut cards =
             self.repo.visible_cards(&p.tenant_id, Some(deck_id), p.can(Permission::ContentWrite), 5_000, 0).await?;
         deck.card_count = cards.len() as u32;
-        let community_notice = self
-            .repo
-            .deck_notice(&p.tenant_id, deck_id)
-            .await?
-            .or_else(|| memoswish_core::community::legacy_deck_notice(&cards));
-        memoswish_core::community::export_deck_notice(community_notice.as_ref(), &mut cards)?;
+        let (primary, versions, imported) = self.repo.deck_notices(&p.tenant_id, deck_id).await?;
+        let community_notice = primary.or_else(|| memoswish_core::community::legacy_deck_notice(&cards));
+        let community_notices =
+            memoswish_core::community::export_deck_notices(community_notice.as_ref(), versions, imported, &mut cards)?;
         Ok(DeckPack {
             community_notice,
+            community_notices,
             version: if cards.iter().any(memoswish_core::bgm::has_media_metadata) {
                 "1.2"
             } else if cards.iter().any(|c| c.content.is_some()) {

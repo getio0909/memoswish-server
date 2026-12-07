@@ -3,6 +3,16 @@ use super::*;
 use crate::community::privacy::SnapshotPrivacy;
 use std::collections::{BTreeMap, HashSet};
 
+mod forks {
+    include!("forks.rs");
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredDeckNotices {
+    primary: Option<CommunityDeckNotice>,
+    versions: CommunityNotices,
+}
+
 fn forbidden() -> CoreError {
     CoreError::Forbidden("source workspace owner or admin required".into())
 }
@@ -338,6 +348,7 @@ pub(super) enum Access {
     Publication,
     AgentProposal,
     Fork,
+    ForkUpdate,
     Profile,
 }
 impl Repo {
@@ -349,11 +360,15 @@ impl Repo {
         }
         let mut tx = self.lifecycle_tx(&[tenant.to_owned()]).await?;
         let required: &[Permission] = match access {
-            Access::Publication | Access::Fork => &[Permission::ContentWrite],
+            Access::Publication | Access::Fork | Access::ForkUpdate => &[Permission::ContentWrite],
             Access::AgentProposal => &[Permission::CommunityPublish],
             Access::Profile => &[],
         };
         let current = Self::author_authorize(&mut tx, tenant, p, required).await?;
+        // 私有卡组归工作区所有，只有当前工作区所有者可原地升级。
+        if matches!(access, Access::ForkUpdate) && current.role != Role::Owner {
+            return Err(CoreError::Forbidden("fork updates require the workspace owner".into()));
+        }
         let publish = matches!(access, Access::Publication | Access::AgentProposal);
         if publish && !matches!(current.role, Role::Owner | Role::Admin) {
             return Err(forbidden());
@@ -385,8 +400,11 @@ impl Repo {
         sqlx::query_as(
             "SELECT public_deck_id,public_version,attribution_json
              FROM community_forks
-             WHERE tenant_id=$1
-             AND deck_id=$2",
+             WHERE tenant_id=$1 AND deck_id=$2
+             UNION ALL
+             SELECT public_deck_id,public_version,attribution_json FROM community_fork_updates
+             WHERE tenant_id=$1 AND deck_id=$2
+             ORDER BY public_version DESC LIMIT 1",
         )
         .bind(tenant)
         .bind(deck)
@@ -395,20 +413,27 @@ impl Repo {
         .map_err(db)
     }
 
-    pub(crate) async fn deck_notice_tx(
+    pub(crate) async fn deck_notices_tx(
         tx: &mut Tx<'_>,
         tenant: &str,
         deck: &str,
-    ) -> CoreResult<Option<CommunityDeckNotice>> {
+    ) -> CoreResult<(Option<CommunityDeckNotice>, CommunityNotices)> {
+        let (primary, versions) = Self::stored_deck_notices_tx(tx, tenant, deck).await?;
         if let Some((id, version, raw)) = Self::fork_origin(tx, tenant, deck).await? {
-            return Ok(Some(CommunityDeckNotice {
+            return Ok((Some(CommunityDeckNotice {
                 origin: CommunityFork {
                     public_deck_id: id,
                     public_version: version.try_into().map_err(CoreError::internal)?,
                 },
                 attribution: parse(&raw)?,
-            }));
+            }), versions));
         }
+        Ok((primary, versions))
+    }
+
+    pub(crate) async fn stored_deck_notices_tx(
+        tx: &mut Tx<'_>, tenant: &str, deck: &str,
+    ) -> CoreResult<(Option<CommunityDeckNotice>, CommunityNotices)> {
         let raw: Option<String> = sqlx::query_scalar("SELECT community_notice FROM decks WHERE tenant_id=$1 AND id=$2")
             .bind(tenant)
             .bind(deck)
@@ -416,7 +441,22 @@ impl Repo {
             .await
             .map_err(db)?
             .flatten();
-        raw.as_deref().map(parse).transpose()
+        let Some(raw) = raw else { return Ok((None, CommunityNotices::new())) };
+        if let Ok(notice) = serde_json::from_str::<CommunityDeckNotice>(&raw) {
+            return Ok((Some(notice), CommunityNotices::new()));
+        }
+        let notices: StoredDeckNotices = parse(&raw)?;
+        Ok((notices.primary, notices.versions))
+    }
+
+    pub(crate) fn encode_deck_notices(
+        primary: Option<CommunityDeckNotice>, versions: CommunityNotices,
+    ) -> CoreResult<Option<String>> {
+        if versions.is_empty() {
+            return primary.as_ref().map(json).transpose();
+        }
+        // 逐版署名随卡组保存，沿用旧版卡组通知的列及清理边界。
+        Ok(Some(json(&StoredDeckNotices { primary, versions })?))
     }
 
     async fn inherited_attributions(
@@ -426,12 +466,15 @@ impl Repo {
         cards: &[Card],
     ) -> CoreResult<BTreeMap<(String, u32), PublicAttribution>> {
         let mut origins = BTreeMap::new();
-        if let Some(notice) = Self::deck_notice_tx(tx, tenant, deck).await? {
+        let (primary, imported) = Self::deck_notices_tx(tx, tenant, deck).await?;
+        if let Some(notice) = primary {
             if notice.origin.public_deck_id.trim().is_empty() || notice.origin.public_version == 0 {
                 return Err(CoreError::invalid("invalid inherited community attribution"));
             }
             origins.insert((notice.origin.public_deck_id, notice.origin.public_version), notice.attribution);
         }
+        let mut fork_attributions: BTreeMap<_, _> = Self::fork_notices_tx(tx, tenant, deck).await?
+            .into_iter().map(|notice| ((notice.origin.public_deck_id, notice.origin.public_version), notice.attribution)).collect();
         let invalid = || CoreError::invalid("invalid inherited community attribution");
         for card in cards {
             let origin = card.attributes.get("community_origin");
@@ -448,6 +491,14 @@ impl Repo {
             let value = attribution.ok_or_else(invalid)?;
             if let Some(digest) = value.as_str() {
                 // 长署名只存一份。即使只选择引用卡，也能从同一卡组取回且核对原文。
+                if let Some(stored) = fork_attributions.remove(&key) {
+                    origins.entry(key.clone()).or_insert(stored);
+                }
+                if let Some(notice) = imported.get(digest)
+                    && notice.origins.iter().any(|origin| origin.public_deck_id == key.0 && origin.public_version == key.1)
+                {
+                    origins.entry(key.clone()).or_insert_with(|| notice.attribution.clone());
+                }
                 if !origins.contains_key(&key) {
                     let raw: String = sqlx::query_scalar(
                         "SELECT CAST(body->'attributes'->'community_attribution' AS TEXT) FROM cards
@@ -563,9 +614,10 @@ fn preview(id: &str, (canonical, digest, omitted, expires): Stored) -> CoreResul
 }
 #[async_trait]
 impl CommunityPublicationRepo for Repo {
-    async fn deck_notice(&self, tenant: &str, deck: &str) -> CoreResult<Option<CommunityDeckNotice>> {
+    async fn deck_notices(&self, tenant: &str, deck: &str) -> CoreResult<(Option<CommunityDeckNotice>, Vec<CommunityDeckNotice>, CommunityNotices)> {
         let mut tx = self.pool().begin().await.map_err(db)?;
-        Self::deck_notice_tx(&mut tx, tenant, deck).await
+        let (primary, imported) = Self::deck_notices_tx(&mut tx, tenant, deck).await?;
+        Ok((primary, Self::fork_notices_tx(&mut tx, tenant, deck).await?, imported))
     }
 
     async fn propose(
@@ -1028,9 +1080,9 @@ impl CommunityPublicationRepo for Repo {
         let existing: Option<String> = sqlx::query_scalar(
             "SELECT f.deck_id
              FROM community_forks f JOIN decks d ON d.tenant_id=f.tenant_id AND d.id=f.deck_id
-             WHERE f.tenant_id=$1
-             AND public_deck_id=$2
-             AND public_version=$3",
+             WHERE f.tenant_id=$1 AND f.public_deck_id=$2 AND f.public_version=$3
+             AND NOT EXISTS (SELECT 1 FROM community_fork_updates u WHERE u.tenant_id=f.tenant_id AND u.deck_id=f.deck_id)
+             ORDER BY f.deck_id LIMIT 1",
         )
         .bind(tenant)
         .bind(&q.public_deck_id)
@@ -1041,21 +1093,7 @@ impl CommunityPublicationRepo for Repo {
         let deck_id = match existing {
             Some(id) => id,
             None => {
-                let now = Self::asset_now(&mut tx).await?;
-                let period = chrono::DateTime::from_timestamp_millis(now)
-                    .ok_or_else(|| CoreError::internal("invalid database clock"))?
-                    .format("%Y-%m")
-                    .to_string();
-                Self::try_usage_tx(
-                    &mut tx,
-                    tenant,
-                    "card_writes",
-                    &period,
-                    d.snapshot.cards.len() as i64,
-                    card_write_limit,
-                )
-                .await?
-                .ok_or_else(|| CoreError::QuotaExceeded("card_writes monthly limit reached".into()))?;
+                Self::measure_fork_writes(&mut tx, tenant, d.snapshot.cards.len() as i64, card_write_limit).await?;
                 Self::copy_snapshot(&mut tx, tenant, &d, public_base_url).await?
             }
         };
@@ -1077,6 +1115,22 @@ impl CommunityPublicationRepo for Repo {
         tx.commit().await.map_err(db)?;
         Ok(CommunityForkReceipt { public_deck_id: q.public_deck_id.clone(), public_version: q.public_version, deck_id })
     }
+    async fn current_fork(
+        &self, tenant: &str, p: &Principal, id: &str, deck: Option<&str>,
+    ) -> CoreResult<Option<CommunityForkReceipt>> {
+        self.find_fork(tenant, p, id, deck).await
+    }
+
+    async fn update_fork(
+        &self, tenant: &str, p: &Principal, q: &CommunityForkUpdate,
+        card_write_limit: Option<i64>, public_base_url: Option<&str>,
+    ) -> CoreResult<CommunityForkUpdateReceipt> {
+        self.apply_fork_update(tenant, p, q, card_write_limit, public_base_url).await
+    }
+
+    async fn hydrate_historical_fork_credits(&self, tenant: &str, cards: &mut [Card]) -> CoreResult<()> {
+        Repo::hydrate_historical_fork_credits(self, tenant, cards).await
+    }
 }
 fn private_face(blocks: &[PublicBlock], fallback: &str) -> CoreResult<CardFace> {
     use memoswish_core::content_validation::{MAX_SUBTITLE_CHARS, MAX_TITLE_CHARS};
@@ -1091,122 +1145,6 @@ fn private_face(blocks: &[PublicBlock], fallback: &str) -> CoreResult<CardFace> 
     let title = take_text(MAX_TITLE_CHARS).unwrap_or_else(|| fallback.trim().chars().take(MAX_TITLE_CHARS).collect());
     let subtitle = take_text(MAX_SUBTITLE_CHARS);
     Ok(CardFace { title, subtitle, blocks: parse(&json(&remaining)?)? })
-}
-
-impl Repo {
-    async fn copy_snapshot(
-        tx: &mut Tx<'_>,
-        tenant: &str,
-        d: &PublicDeckDetail,
-        public_base_url: Option<&str>,
-    ) -> CoreResult<String> {
-        let deck = new_id();
-        let s = &d.snapshot;
-        let now = Utc::now();
-        sqlx::query(
-            "INSERT INTO decks(id,tenant_id,title,description,language,tags,created_at)
-             VALUES($1,$2,$3,$4,$5,$6,$7)",
-        )
-        .bind(&deck)
-        .bind(tenant)
-        .bind(&s.title)
-        .bind(&s.description)
-        .bind(&s.language)
-        .bind(Json(&s.tags))
-        .bind(now)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
-        // 短署名随卡保存；长署名由卡组携带，每张卡只需保存校验摘要。
-        let attribution = PublicAttribution {
-            source_url: public_base_url.map(|base| format!("{}/c/{}", base.trim_end_matches('/'), d.public_deck_id)),
-            ..s.attribution.clone()
-        };
-        let raw_attribution = json(&attribution)?;
-        let inline = raw_attribution.len() <= 8 * 1024;
-        let provenance = ContentProvenance {
-            method: "import".into(),
-            source_id: Some(d.public_deck_id.clone()),
-            source_revision: Some(d.public_version),
-            attribution: if inline { s.attribution.credits.clone() } else { s.attribution.author.pseudonym.clone() },
-            rights: if inline {
-                format!("CC-BY-SA-4.0\n{}", s.attribution.rights_statement)
-            } else {
-                "CC-BY-SA-4.0".into()
-            },
-            ..Default::default()
-        };
-        memoswish_core::content_lifecycle::validate_provenance(&provenance)?;
-        let attributes = serde_json::Map::from_iter([
-            (
-                "community_attribution".into(),
-                if inline {
-                    serde_json::to_value(&attribution).map_err(CoreError::internal)?
-                } else {
-                    sha256_hex(raw_attribution.as_bytes()).into()
-                },
-            ),
-            (
-                "community_origin".into(),
-                serde_json::json!({"public_deck_id": d.public_deck_id, "public_version": d.public_version}),
-            ),
-        ]);
-        // 长标签列表保留在卡组；逐卡复制不能耗尽便携包的正文预算。
-        let inline_tags = json(&s.tags)?.len() * s.cards.len() <= memoswish_core::imports::IMPORT_CONTENT_BYTES / 2;
-        for src in &s.cards {
-            let card = Card {
-                id: new_id(),
-                deck_id: deck.clone(),
-                revision: 1,
-                template: "basic".into(),
-                language: s.language.clone(),
-                front: private_face(&src.front, &s.title)?,
-                back: private_face(&src.back, "")?,
-                tags: if inline_tags { s.tags.clone() } else { vec![] },
-                content: Some(ContentMetadata {
-                    observed_generation: None,
-                    publication: "published".into(),
-                    provenance: provenance.clone(),
-                }),
-                attributes: attributes.clone(),
-                tts: None,
-                bgm: None,
-                ducking: Default::default(),
-                visual: Default::default(),
-                created_at: now,
-                updated_at: now,
-            };
-            memoswish_core::content_validation::validate_card(&card)?;
-            sqlx::query(
-                "INSERT INTO cards(id,tenant_id,deck_id,template,revision,body,created_at,updated_at)
-             VALUES($1,$2,$3,$4,1,$5,$6,$6)",
-            )
-            .bind(&card.id)
-            .bind(tenant)
-            .bind(&deck)
-            .bind(&card.template)
-            .bind(Json(&card))
-            .bind(now)
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
-        }
-        sqlx::query(
-            "INSERT INTO community_forks(tenant_id,public_deck_id,public_version,deck_id,attribution_json)
-             VALUES($1,$2,$3,$4,$5)
-             ON CONFLICT(tenant_id,public_deck_id,public_version) DO UPDATE
-             SET deck_id=excluded.deck_id,attribution_json=excluded.attribution_json",
-        )
-        .bind(tenant)
-        .bind(&d.public_deck_id)
-        .bind(i64::from(d.public_version))
-        .bind(&deck)
-        .bind(raw_attribution)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
-        Ok(deck)
-    }
 }
 
 #[cfg(test)]

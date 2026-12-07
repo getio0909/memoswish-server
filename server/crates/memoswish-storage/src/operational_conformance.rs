@@ -691,11 +691,11 @@ mod postgres {
             pressure(reopened).await;
             let recorder = Recording::default();
             let target = fixture.repository(1).await.unwrap().with_observer(Arc::new(recorder.clone()));
-            sqlx::query("SET lock_timeout='20ms'").execute(target.pool()).await.unwrap();
             let peer = fixture.repository(1).await.unwrap();
             let owner = crate::asset_conformance::seed(&target).await;
             let locked = peer.asset_tx().await.unwrap();
             use memoswish_core::erasure::ErasureRepo;
+            sqlx::query("SET lock_timeout='20ms'").execute(target.pool()).await.unwrap();
             assert!(
                 target
                     .register_managed_put(&owner.tenant_id, "disk", &format!("tenants/{}/pending", owner.tenant_id))
@@ -704,6 +704,8 @@ mod postgres {
             );
             assert!(recorder.0.lock().unwrap().contains(&(Operation::DbWrite, Outcome::Busy)));
             locked.rollback().await.unwrap();
+            // 关闭写入断言使用的会话锁超时，让快照持续等待，直到观测连接终止它。
+            sqlx::query("SET lock_timeout=0").execute(target.pool()).await.unwrap();
             // 只终止本夹具已确认正等待锁的后端，证明真实断连也改变观察结果。
             let control = fixture.repository(1).await.unwrap();
             let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(target.pool()).await.unwrap();
@@ -711,14 +713,37 @@ mod postgres {
             sqlx::query("LOCK TABLE background_jobs IN ACCESS EXCLUSIVE MODE").execute(&mut *locked).await.unwrap();
             let reader = target.clone();
             let disconnected = tokio::spawn(async move { reader.operational_snapshot().await });
-            tokio::time::timeout(std::time::Duration::from_secs(2),async {
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
                 loop {
-                    let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND application_name=$2 AND usename=current_user AND wait_event_type='Lock')").bind(pid).bind(&fixture.schema).fetch_one(control.pool()).await.unwrap();
-                    if waiting {break;}
+                    let waiting: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a
+                         JOIN pg_locks l ON l.pid=a.pid AND l.database=a.datid
+                         WHERE a.pid=$1 AND a.application_name=$2 AND a.usename=current_user
+                         AND a.datname=current_database() AND l.locktype='relation'
+                         AND l.relation='background_jobs'::regclass AND NOT l.granted)",
+                    )
+                    .bind(pid)
+                    .bind(&fixture.schema)
+                    .fetch_one(control.pool())
+                    .await
+                    .unwrap();
+                    if waiting {
+                        break;
+                    }
                     tokio::task::yield_now().await;
                 }
-            }).await.expect("owned snapshot backend must reach the lock");
-            let killed:bool=sqlx::query_scalar("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid=$1 AND application_name=$2 AND usename=current_user AND datname=current_database()").bind(pid).bind(&fixture.schema).fetch_one(control.pool()).await.unwrap();
+            })
+            .await
+            .expect("owned snapshot backend must wait for the background_jobs lock");
+            let killed: bool = sqlx::query_scalar(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                 WHERE pid=$1 AND application_name=$2 AND usename=current_user AND datname=current_database()",
+            )
+            .bind(pid)
+            .bind(&fixture.schema)
+            .fetch_one(control.pool())
+            .await
+            .unwrap();
             assert!(killed);
             assert!(disconnected.await.unwrap().is_err());
             assert!(recorder.0.lock().unwrap().contains(&(Operation::DbSample, Outcome::Error)));
