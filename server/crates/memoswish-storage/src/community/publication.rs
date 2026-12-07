@@ -312,6 +312,8 @@ async fn inherited_notice(
     let source = if local {
         let original: PublicDeckSnapshot =
             parse(&raw.ok_or_else(|| CoreError::invalid("invalid community origin version"))?)?;
+        // 分享地址来自复制时的实例配置，不属于发布者确认的快照。
+        previous.source_url = None;
         if previous != original.attribution {
             return Err(CoreError::invalid("community origin attribution does not match the published version"));
         }
@@ -334,21 +336,25 @@ async fn inherited_notice(
 
 pub(super) enum Access {
     Publication,
+    AgentProposal,
     Fork,
     Profile,
 }
 impl Repo {
     pub(super) async fn community_workspace(&self, tenant: &str, p: &Principal, access: Access) -> CoreResult<Tx<'_>> {
-        if p.via != "session" || p.scopes.is_some() {
+        if matches!(access, Access::AgentProposal) {
+            p.require(Permission::CommunityPublish)?;
+        } else if p.via != "session" || p.scopes.is_some() {
             return Err(CoreError::Forbidden("first-party workspace session required".into()));
         }
         let mut tx = self.lifecycle_tx(&[tenant.to_owned()]).await?;
         let required: &[Permission] = match access {
             Access::Publication | Access::Fork => &[Permission::ContentWrite],
+            Access::AgentProposal => &[Permission::CommunityPublish],
             Access::Profile => &[],
         };
         let current = Self::author_authorize(&mut tx, tenant, p, required).await?;
-        let publish = matches!(access, Access::Publication);
+        let publish = matches!(access, Access::Publication | Access::AgentProposal);
         if publish && !matches!(current.role, Role::Owner | Role::Admin) {
             return Err(forbidden());
         }
@@ -491,12 +497,19 @@ impl Repo {
             return Err(changed());
         }
         let mut selected = Vec::new();
+        let mut drafts = Vec::new();
         for r in cards {
             let c = Self::author_current(tx, tenant, &r.card_id).await?.ok_or_else(missing)?;
-            if c.deck_id != deck || c.revision != r.revision || !memoswish_core::content_lifecycle::published(&c) {
+            if c.deck_id != deck || c.revision != r.revision {
                 return Err(changed());
             }
+            if !memoswish_core::content_lifecycle::published(&c) {
+                drafts.push(c.id.clone());
+            }
             selected.push(c)
+        }
+        if !drafts.is_empty() {
+            return Err(CoreError::CommunityDrafts(drafts));
         }
         Ok(selected)
     }
@@ -562,7 +575,16 @@ impl CommunityPublicationRepo for Repo {
         q: &CommunityProposalRequest,
         base: Option<&str>,
     ) -> CoreResult<CommunityProposalPreview> {
-        let mut tx = self.community_workspace(tenant, p, Access::Publication).await?;
+        let delegated = p.via == "mcp_oauth";
+        let access = if delegated { Access::AgentProposal } else { Access::Publication };
+        let mut tx = self.community_workspace(tenant, p, access).await?;
+        let binding = if delegated {
+            let binding = Self::proposal_binding(&mut tx, tenant, p).await?;
+            Self::check_proposal_budget(&mut tx, &p.user_id).await?;
+            Some(binding)
+        } else {
+            None
+        };
         let mut unique = HashSet::new();
         if q.cards.is_empty()
             || q.cards.len() > 100
@@ -573,7 +595,12 @@ impl CommunityPublicationRepo for Repo {
         {
             return Err(CoreError::invalid("unique cards, public metadata and rights declarations required"));
         }
-        let author = Self::remember_author(&mut tx, tenant, p, &q.pseudonym).await?;
+        let cards = Self::source_cards(&mut tx, tenant, &q.source_deck_id, q.source_deck_revision, &q.cards).await?;
+        let author = if delegated {
+            Self::proposal_author(&mut tx, tenant, p, &q.pseudonym).await?
+        } else {
+            Self::remember_author(&mut tx, tenant, p, &q.pseudonym).await?
+        };
         let mut snapshot = PublicDeckSnapshot {
             title: q.title.clone(),
             description: q.description.clone(),
@@ -589,10 +616,10 @@ impl CommunityPublicationRepo for Repo {
                 sources: q.sources.clone(),
                 rights_statement: q.rights_statement.clone(),
                 modification_note: q.modification_note.clone(),
+                source_url: None,
             },
         };
         let mut omitted = Vec::new();
-        let cards = Self::source_cards(&mut tx, tenant, &q.source_deck_id, q.source_deck_revision, &q.cards).await?;
         let origins = Self::inherited_attributions(&mut tx, tenant, &q.source_deck_id, &cards).await?;
         let privacy = workspace_privacy(&mut tx, tenant, &p.user_id, base).await?;
         let mut credits = HashSet::from([q.credits.clone()]);
@@ -648,11 +675,12 @@ impl CommunityPublicationRepo for Repo {
             notices.push(previous);
         }
         validate(&privacy, &mut tx, &snapshot, &notices).await?;
+        let (client_id, grant_id) = binding.unzip();
         let c = CanonicalCommunityProposal {
             tenant_id: tenant.into(),
             user_id: p.user_id.clone(),
-            client_id: None,
-            grant_id: None,
+            client_id: client_id.clone(),
+            grant_id: grant_id.clone(),
             target: q.target.clone(),
             source_deck_id: q.source_deck_id.clone(),
             source_deck_revision: q.source_deck_revision,
@@ -693,9 +721,17 @@ impl CommunityPublicationRepo for Repo {
             return Err(CoreError::QuotaExceeded("pending community proposal limit reached".into()));
         }
         let expires = now + 900_000;
+        if delegated {
+            sqlx::query("INSERT INTO community_proposal_usage(user_id, expires_at_ms) VALUES($1,$2)")
+                .bind(&p.user_id)
+                .bind(expires)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
         let omitted = json(&omitted)?;
-        sqlx::query("INSERT INTO community_proposals(proposal_id,tenant_id,user_id,canonical_json,snapshot_digest,omitted_items_json,expires_at_ms,status)
-             VALUES($1,$2,$3,$4,$5,$6,$7,'pending')")
+        sqlx::query("INSERT INTO community_proposals(proposal_id,tenant_id,user_id,canonical_json,snapshot_digest,omitted_items_json,expires_at_ms,status,client_id,grant_id)
+             VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9)")
  .bind(&id)
             .bind(tenant)
             .bind(&p.user_id)
@@ -703,9 +739,32 @@ impl CommunityPublicationRepo for Repo {
             .bind(&digest)
             .bind(&omitted)
             .bind(expires)
+            .bind(client_id)
+            .bind(grant_id)
             .execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         preview(&id, (canonical, digest, omitted, expires))
+    }
+    async fn publication_status(
+        &self,
+        tenant: &str,
+        p: &Principal,
+        id: &str,
+    ) -> CoreResult<CommunityPublicationStatus> {
+        let mut tx = self.community_workspace(tenant, p, Access::AgentProposal).await?;
+        let (client, grant) = Self::proposal_binding(&mut tx, tenant, p).await?;
+        let now = Self::asset_now(&mut tx).await?;
+        let (status, receipt): (String, Option<String>) = sqlx::query_as(
+            "SELECT CASE WHEN status='pending' AND expires_at_ms<=$6 THEN 'expired' ELSE status END,receipt_json
+             FROM community_proposals WHERE tenant_id=$1 AND user_id=$2 AND client_id=$3 AND grant_id=$4 AND proposal_id=$5"
+        ).bind(tenant).bind(&p.user_id).bind(client).bind(grant).bind(id).bind(now)
+            .fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(missing)?;
+        let publication = receipt
+            .as_deref()
+            .map(parse::<PublicDeckDetail>)
+            .transpose()?
+            .map(|d| CommunityFork { public_deck_id: d.public_deck_id, public_version: d.public_version });
+        Ok(CommunityPublicationStatus { status, publication })
     }
     async fn pending(&self, tenant: &str, p: &Principal) -> CoreResult<Vec<CommunityProposalPreview>> {
         let mut tx = self.community_workspace(tenant, p, Access::Publication).await?;
@@ -756,13 +815,11 @@ impl CommunityPublicationRepo for Repo {
     ) -> CoreResult<PublicDeckDetail> {
         let mut tx = self.community_workspace(tenant, p, Access::Publication).await?;
         let r = sqlx::query(
-            "SELECT canonical_json,snapshot_digest,status,receipt_json,expires_at_ms
+            "SELECT canonical_json,snapshot_digest,status,receipt_json,expires_at_ms,client_id,grant_id
              FROM community_proposals
              WHERE tenant_id=$1
              AND user_id=$2
-             AND proposal_id=$3
-             AND client_id IS NULL
-             AND grant_id IS NULL",
+             AND proposal_id=$3",
         )
         .bind(tenant)
         .bind(&p.user_id)
@@ -778,8 +835,8 @@ impl CommunityPublicationRepo for Repo {
             || q.license != c.snapshot.attribution.license
             || c.user_id != p.user_id
             || c.tenant_id != tenant
-            || c.client_id.is_some()
-            || c.grant_id.is_some()
+            || c.client_id != r.get::<Option<String>, _>(5)
+            || c.grant_id != r.get::<Option<String>, _>(6)
         {
             return Err(changed());
         }
@@ -798,6 +855,9 @@ impl CommunityPublicationRepo for Repo {
         let now = Self::asset_now(&mut tx).await?;
         if r.get::<&str, _>(2) != "pending" || now >= r.get::<i64, _>(4) {
             return Err(changed());
+        }
+        if let (Some(client), Some(grant)) = (&c.client_id, &c.grant_id) {
+            Self::check_proposal_grant(&mut tx, tenant, p, client, grant).await?;
         }
         let cards = Self::source_cards(&mut tx, tenant, &c.source_deck_id, c.source_deck_revision, &c.cards).await?;
         let attribution = &c.snapshot.attribution;
@@ -953,6 +1013,7 @@ impl CommunityPublicationRepo for Repo {
         p: &Principal,
         q: &CommunityFork,
         card_write_limit: Option<i64>,
+        public_base_url: Option<&str>,
     ) -> CoreResult<CommunityForkReceipt> {
         let mut tx = self.community_workspace(tenant, p, Access::Fork).await?;
         let d = Self::visible_detail(
@@ -994,7 +1055,7 @@ impl CommunityPublicationRepo for Repo {
                 )
                 .await?
                 .ok_or_else(|| CoreError::QuotaExceeded("card_writes monthly limit reached".into()))?;
-                Self::copy_snapshot(&mut tx, tenant, &d).await?
+                Self::copy_snapshot(&mut tx, tenant, &d, public_base_url).await?
             }
         };
         let added =
@@ -1032,7 +1093,12 @@ fn private_face(blocks: &[PublicBlock], fallback: &str) -> CoreResult<CardFace> 
 }
 
 impl Repo {
-    async fn copy_snapshot(tx: &mut Tx<'_>, tenant: &str, d: &PublicDeckDetail) -> CoreResult<String> {
+    async fn copy_snapshot(
+        tx: &mut Tx<'_>,
+        tenant: &str,
+        d: &PublicDeckDetail,
+        public_base_url: Option<&str>,
+    ) -> CoreResult<String> {
         let deck = new_id();
         let s = &d.snapshot;
         let now = Utc::now();
@@ -1051,7 +1117,11 @@ impl Repo {
         .await
         .map_err(db)?;
         // 短署名随卡保存；长署名由卡组携带，每张卡只需保存校验摘要。
-        let raw_attribution = json(&s.attribution)?;
+        let attribution = PublicAttribution {
+            source_url: public_base_url.map(|base| format!("{}/c/{}", base.trim_end_matches('/'), d.public_deck_id)),
+            ..s.attribution.clone()
+        };
+        let raw_attribution = json(&attribution)?;
         let inline = raw_attribution.len() <= 8 * 1024;
         let provenance = ContentProvenance {
             method: "import".into(),
@@ -1070,7 +1140,7 @@ impl Repo {
             (
                 "community_attribution".into(),
                 if inline {
-                    serde_json::to_value(&s.attribution).map_err(CoreError::internal)?
+                    serde_json::to_value(&attribution).map_err(CoreError::internal)?
                 } else {
                     sha256_hex(raw_attribution.as_bytes()).into()
                 },
@@ -1130,7 +1200,7 @@ impl Repo {
         .bind(&d.public_deck_id)
         .bind(i64::from(d.public_version))
         .bind(&deck)
-        .bind(json(&s.attribution)?)
+        .bind(raw_attribution)
         .execute(&mut **tx)
         .await
         .map_err(db)?;

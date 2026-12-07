@@ -66,6 +66,7 @@ impl Role {
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
     AccountExport,
+    CommunityPublish,
     FeedRead,
     FeedbackWrite,
     ContentRead,
@@ -80,8 +81,9 @@ pub enum Permission {
 
 impl Permission {
     /// 可投影到 scope 的完整权限集；实际授权仍复用角色与 scope 的交集。
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::AccountExport,
+        Self::CommunityPublish,
         Self::FeedRead,
         Self::FeedbackWrite,
         Self::ContentRead,
@@ -94,8 +96,9 @@ impl Permission {
         Self::BillingManage,
     ];
     /// 用于 API Token scope 的字符串形式，例如 `content:write`。
-    pub fn as_scope(&self) -> &'static str {
+    pub const fn as_scope(&self) -> &'static str {
         match self {
+            Permission::CommunityPublish => "community:publish",
             Permission::AccountExport => "account:export",
             Permission::FeedRead => "feed:read",
             Permission::FeedbackWrite => "feedback:write",
@@ -163,6 +166,11 @@ impl Principal {
 
     /// 是否拥有某权限（角色矩阵 ∩ Token scope）。
     pub fn can(&self, p: Permission) -> bool {
+        if p == Permission::CommunityPublish {
+            return self.via == "mcp_oauth"
+                && self.scopes.as_ref().is_some_and(|s| s.iter().any(|v| v == p.as_scope()))
+                && self.role.allows(p);
+        }
         if !self.role.allows(p) {
             return false;
         }
@@ -194,6 +202,23 @@ mod tests {
         assert!(Role::Editor.allows(Permission::TtsGenerate));
         assert!(!Role::Editor.allows(Permission::TokenManage));
         assert!(!Role::Learner.allows(Permission::ContentWrite));
+    }
+
+    #[test]
+    fn community_publication_requires_an_explicit_owner_or_admin_oauth_grant() {
+        let permission = Permission::CommunityPublish;
+        for via in ["api_token", "jwt", "stdio", "session", "single_user", "mcp_oauth"] {
+            let mut p = Principal::local_owner(via);
+            for scopes in [None, Some(vec!["*".into()]), Some(vec!["content:write".into()])] {
+                p.scopes = scopes;
+                assert!(!p.can(permission));
+            }
+            p.scopes = Some(vec![permission.as_scope().into()]);
+            for role in [Role::Owner, Role::Admin, Role::Editor, Role::Learner] {
+                p.role = role;
+                assert_eq!(p.can(permission), via == "mcp_oauth" && matches!(role, Role::Owner | Role::Admin));
+            }
+        }
     }
 
     #[test]

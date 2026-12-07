@@ -48,7 +48,7 @@ base64 = { workspace = true, optional = true }
 url.workspace = true
 percent-encoding.workspace = true
 memoswish-protocol.workspace = true
-memoswish-core.workspace = true
+memoswish-core = { workspace = true, features = ["outbound-tls"] }
 memoswish-storage.workspace = true
 memoswish-auth.workspace = true
 memoswish-content.workspace = true
@@ -86,7 +86,7 @@ base64.workspace = true
 quote = "1"
 syn = { version = "2", features = ["full", "visit"] }
 tokio = { workspace = true, features = ["test-util"] }
-rsa = "0.9"
+aws-lc-rs = { version = "1", features = ["ring-io"] }
 p256 = { version = "0.14", features = ["pem"] }
 rand = "0.8"
 jsonwebtoken.workspace = true

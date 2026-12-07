@@ -59,7 +59,20 @@
 
       <section class="panel">
         <h2>卡组内容包导入 / 导出 (DeckPack JSON)</h2>
-        <textarea id="pack-json" placeholder="在此粘贴 DeckPack JSON 以导入新卡组，或点击左侧卡组的「导出」按钮获取 JSON..."></textarea>
+        <details id="pack-preview-panel" open hidden>
+          <summary>卡组预览</summary>
+          <pre id="pack-preview" aria-label="卡组导出预览"></pre>
+        </details>
+        <details id="pack-raw-panel" hidden>
+          <summary>Raw package for import/backup / 原始数据包（导入或备份用）</summary>
+          <button id="pack-copy" type="button" class="secondary">Copy / 复制</button>
+          <a id="pack-download" download="deck-pack.json">下载 DeckPack</a>
+          <span id="pack-copy-status" role="status"></span>
+          <textarea id="pack-raw" aria-label="完整 DeckPack JSON" rows="10" readonly></textarea>
+        </details>
+        <textarea id="pack-json" aria-label="粘贴完整 DeckPack JSON" placeholder="在此粘贴 DeckPack JSON 以导入新卡组…"></textarea>
+        <label for="pack-file">或选择 DeckPack JSON 文件（选中文件时优先导入文件）</label>
+        <input id="pack-file" type="file" accept=".json,application/json" />
         <div class="input-row end">
           <button id="import-button">导入 DeckPack</button>
         </div>

@@ -18,13 +18,12 @@ self-hosted = []
 test-support = []
 # 认证能力独立于付费套餐策略；两个流程复用相同的密码学辅助函数。
 mcp-oauth = ["dep:subtle"]
-oidc = ["dep:subtle", "dep:openidconnect", "dep:reqwest", "dep:aes-gcm", "dep:serde_json"]
+oidc = ["dep:subtle", "memoswish-core/outbound-tls", "dep:reqwest", "dep:aes-gcm", "dep:serde_json"]
 commercial-quota = []
 # 已弃用的兼容别名；OSS 1.x 保留原有认证及付费策略集合。
 commercial-saas = ["mcp-oauth", "oidc", "commercial-quota"]
 
 [dependencies]
-openidconnect = { workspace = true, optional = true }
 governor.workspace = true
 aes-gcm = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }

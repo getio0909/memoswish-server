@@ -212,6 +212,7 @@ mod privacy_conformance;
 #[cfg(feature = "postgres")]
 pub async fn lock_bootstrap(url: &str) -> CoreResult<sqlx::PgConnection> {
     use sqlx::Connection;
+    memoswish_core::outbound_tls::ensure_default_provider();
     let mut connection = sqlx::PgConnection::connect(url).await.map_err(|error| {
         let state = error
             .as_database_error()

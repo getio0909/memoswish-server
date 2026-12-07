@@ -36,6 +36,9 @@ async fn ownership(repo: &impl Repository, peer: &impl Repository) -> Maintenanc
 macro_rules! suite {
     ($repo:ty,$pool:ty,$migrations:literal,$fail:literal,$unfail:literal) => {
         async fn fences_and_rollback(repo:&$repo,peer:&$repo) {
+            let account = crate::asset_conformance::seed(repo).await;
+            sqlx::query("INSERT INTO community_proposal_usage(user_id,expires_at_ms) VALUES($1,0),($1,$2)")
+                .bind(&account.user_id).bind(i64::MAX).execute(repo.pool()).await.unwrap();
             let claim=super::ownership(repo,peer).await;
             sqlx::query("INSERT INTO identity_events(issuer,event_hash,expires_at) VALUES('expired','event',0)").execute(repo.pool()).await.unwrap();
             // 完成页时注入失败，已经发生的删除及 cycle 更新必须一起回滚。
@@ -55,6 +58,9 @@ macro_rules! suite {
             peer.maintenance_sql_page(&takeover).await.unwrap();
             let remains:i64=sqlx::query_scalar("SELECT COUNT(*) FROM identity_events WHERE issuer='expired'").fetch_one(repo.pool()).await.unwrap();
             assert_eq!(remains,0);
+            let remaining:Vec<i64>=sqlx::query_scalar("SELECT expires_at_ms FROM community_proposal_usage WHERE user_id=$1")
+                .bind(&account.user_id).fetch_all(repo.pool()).await.unwrap();
+            assert_eq!(remaining,vec![i64::MAX]);
             let due:(i64,String,i64)=sqlx::query_as("SELECT available_at_ms,state,attempts FROM background_jobs WHERE tenant_id='' AND id=$1").bind(&claim.task_id).fetch_one(repo.pool()).await.unwrap();
             assert_eq!(due.1,"queued");assert_eq!(due.2,0);
             assert!(repo.claim_maintenance(&claim.task_id,"too-soon").await.unwrap().is_none());

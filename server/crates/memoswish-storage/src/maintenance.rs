@@ -71,7 +71,11 @@ macro_rules! maintenance_impl {
                 }
 
                 async fn maintenance_identity_tx(tx: &mut sqlx::Transaction<'_, $db>) -> CoreResult<()> {
-                    let now=Self::asset_now(tx).await?/1000;
+                    let now_ms=Self::asset_now(tx).await?;
+                    // 身份维护分批清理过期用量；停用 OAuth 或删除源工作区后仍会执行。
+                    sqlx::query("DELETE FROM community_proposal_usage WHERE id IN (SELECT id FROM community_proposal_usage WHERE expires_at_ms<=$1 ORDER BY expires_at_ms,id LIMIT $2)")
+                        .bind(now_ms).bind(PAGE_SIZE).execute(&mut **tx).await.map_err(db_error)?;
+                    let now=now_ms/1000;
                     for expiry in &crate::recovery::IDENTITY_EXPIRY[..3] {
                         let (table,key)=(expiry.table,expiry.key);
                         let predicate=expiry.predicate("$1");

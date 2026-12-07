@@ -55,6 +55,7 @@ impl PostgresRepository {
     }
 
     pub(crate) async fn connect_mode(opts: PgConnectOptions, max_connections: u32, migrate: bool) -> CoreResult<Self> {
+        memoswish_core::outbound_tls::ensure_default_provider();
         let pool =
             PgPoolOptions::new().max_connections(max_connections.max(1)).connect_with(opts).await.map_err(db_err)?;
         if migrate {

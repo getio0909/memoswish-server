@@ -1,21 +1,7 @@
 //! 两个 SQL 后端共享 OAuth 事务；只使用两端一致支持的语句与绑定参数。
 // 权限字符串复用核心矩阵，未知 scope 在事务边界拒绝。
 pub(crate) fn role_allows_scopes(role: memoswish_core::Role, scopes: &[String]) -> bool {
-    use memoswish_core::Permission::*;
-    let permissions = [
-        AccountExport,
-        FeedRead,
-        FeedbackWrite,
-        ContentRead,
-        ContentWrite,
-        MediaRead,
-        MediaWrite,
-        TtsGenerate,
-        TokenManage,
-        MemberManage,
-        BillingManage,
-    ];
-    scopes.iter().all(|s| permissions.iter().any(|p| s == p.as_scope() && role.allows(*p)))
+    scopes.iter().all(|s| memoswish_core::Permission::ALL.iter().any(|p| s == p.as_scope() && role.allows(*p)))
 }
 
 pub(crate) fn encode<T: serde::Serialize>(value: &T) -> memoswish_core::CoreResult<String> {

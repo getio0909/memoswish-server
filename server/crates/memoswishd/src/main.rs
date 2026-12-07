@@ -207,6 +207,7 @@ fn init_tracing() {
 }
 
 fn main() -> anyhow::Result<()> {
+    memoswish_core::outbound_tls::ensure_default_provider();
     Config::reject_legacy_environment()?;
     init_tracing();
     let cli = match Cli::try_parse() {

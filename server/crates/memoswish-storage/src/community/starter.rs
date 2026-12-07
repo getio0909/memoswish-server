@@ -24,6 +24,7 @@ fn lesson(
             sources: vec!["Original starter lesson".into()],
             rights_statement: "Original text released under CC BY-SA 4.0.".into(),
             modification_note: "First edition".into(),
+            source_url: None,
         },
     };
     (id.into(), snapshot)

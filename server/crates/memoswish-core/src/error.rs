@@ -14,6 +14,8 @@ pub enum CoreError {
     Forbidden(String),
     #[error("invalid input: {0}")]
     Invalid(String),
+    #[error("workspace drafts require review")]
+    CommunityDrafts(Vec<String>),
     #[error("conflict: {0}")]
     Conflict(String),
     #[error("use LeaveWorkspace, DeleteWorkspace or CloseAccount")]
@@ -68,7 +70,14 @@ impl CoreError {
             Self::Invalid(message) if message == crate::community::PRIVATE_ATTRIBUTION_MESSAGE => {
                 crate::community::PRIVATE_ATTRIBUTION_MESSAGE
             }
+            Self::Invalid(message) if message == crate::community::PROPOSAL_PSEUDONYM_MESSAGE => crate::community::PROPOSAL_PSEUDONYM_MESSAGE,
             Self::Invalid(_) => "invalid input",
+            Self::CommunityDrafts(ids) => {
+                let cards = serde_json::to_string(ids).expect("string list serializes");
+                return format!(
+                    "Review and publish these workspace drafts with card_publish, then retry with their new revisions: {cards}"
+                ).into();
+            }
             Self::Conflict(_) => "resource conflict",
             Self::QuotaExceeded(_) => "quota exceeded",
             Self::StorageQuotaExceeded => "workspace storage quota exceeded",
@@ -97,7 +106,7 @@ impl CoreError {
             CoreError::Unauthorized(_) => "unauthorized",
             CoreError::Forbidden(_) => "forbidden",
             CoreError::Invalid(_) => "bad_request",
-            CoreError::Conflict(_) => "conflict",
+            CoreError::Conflict(_) | CoreError::CommunityDrafts(_) => "conflict",
             CoreError::QuotaExceeded(_) => "quota_exceeded",
             CoreError::StorageQuotaExceeded => "storage_quota_exceeded",
             CoreError::SpeechUnconfigured => "speech_unconfigured",
@@ -117,7 +126,7 @@ impl CoreError {
             CoreError::Unauthorized(_) => 401,
             CoreError::Forbidden(_) => 403,
             CoreError::Invalid(_) => 400,
-            CoreError::Conflict(_) | CoreError::UseExplicitCommand => 409,
+            CoreError::Conflict(_) | CoreError::CommunityDrafts(_) | CoreError::UseExplicitCommand => 409,
             CoreError::QuotaExceeded(_) | CoreError::StorageQuotaExceeded => 429,
             CoreError::SpeechUnconfigured
             | CoreError::SpeechEngineUnavailable

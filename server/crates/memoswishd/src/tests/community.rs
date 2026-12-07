@@ -373,8 +373,9 @@ async fn publication_and_fork(database_url: Option<String>, independent_url: Opt
     // 按首张公开卡的独有正文定位，不能用数据库返回的随机卡片 ID 排序。
     let first = copied.iter().find(|c| c.back.blocks.contains(&ContentBlock::text(sentence))).unwrap();
     assert!(state.repo.delete_card(&destination.tenant_id, &first.id).await.unwrap());
+    let original_attribution = fork_attribution(&source);
     let expected = json!({"origin":{"public_deck_id":source.public_deck_id,"public_version":source.public_version},
-        "attribution":source.snapshot.attribution});
+        "attribution":original_attribution});
     let pack = export_pack(&app, &editor.access_token, &fork_id, "portable").await;
     assert_eq!(pack["content"]["community_notice"], expected);
     assert_eq!(pack["content"]["cards"].as_array().unwrap().len(), copied.len() - 1);
@@ -393,6 +394,8 @@ async fn publication_and_fork(database_url: Option<String>, independent_url: Opt
     assert_eq!(legacy_carriers.len(), 1);
     assert!(state.repo.delete_card(&destination.tenant_id, &legacy_carriers[0].id).await.unwrap());
     let reference = cards.iter().find(|card| card.attributes["community_attribution"].is_string()).unwrap();
+    let digest = memoswish_core::ids::sha256_hex(&serde_json::to_vec(&original_attribution).unwrap());
+    assert_eq!(reference.attributes["community_attribution"], digest);
     let adaptation =
         republish(&app, &editor.access_token, &imported, std::slice::from_ref(reference), &source, false).await;
     let adapted_fork = fork_public_deck(&state, &app, tenant, &workspace.access_token, &adaptation).await;
@@ -485,7 +488,11 @@ async fn independent_upgrade(
         mode: DeploymentMode::MultiTenant,
         registration_open: true,
         seed_demo: false,
-        community: crate::community::CommunityConfig { enabled: true, seed_starters: false, ..Default::default() },
+        community: crate::community::CommunityConfig {
+            enabled: true,
+            public_base_url: Some("https://mirror.example.com/study".into()),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let url = cfg.database_url();
@@ -521,6 +528,9 @@ async fn independent_upgrade(
     let app = Router::new().nest("/study", crate::auth_defenses::test_router(state.clone()));
     let bearer = &session.access_token;
     let direct = import_pack(&app, bearer, pack).await;
+    let reexport = export_pack(&app, bearer, &direct.id, "").await;
+    assert_eq!(reexport["community_notice"], pack["content"]["community_notice"]);
+    assert_eq!(reexport["community_notice"]["attribution"], json!(fork_attribution(source)));
     let selected = state.repo.list_cards(tenant, Some(&direct.id), 1, 0).await.unwrap();
     let approved = republish(&app, bearer, &direct, &selected, source, true).await;
     let public = state.repo.detail(CatalogViewer::Anonymous, &approved.public_deck_id, None).await.unwrap().unwrap();
@@ -582,6 +592,7 @@ async fn starter_round_trip(state: &AppState, app: &Router, tenant: &str, bearer
     let public = &detail.snapshot;
     let (imported, cards) = portable_round_trip(state, app, tenant, bearer, &detail).await;
     let command = json!({"public_deck_id":id,"public_version":1});
+    let attribution = fork_attribution(&detail);
     for expected in &public.cards {
         let [PublicBlock::Text { text: title }] = expected.front.as_slice() else {
             panic!("expected starter question")
@@ -589,7 +600,7 @@ async fn starter_round_trip(state: &AppState, app: &Router, tenant: &str, bearer
         let [PublicBlock::Text { text: answer }] = expected.back.as_slice() else { panic!("expected starter answer") };
         let card = cards.iter().find(|card| &card.front.title == title).unwrap();
         assert_eq!(&card.back.title, answer);
-        assert_eq!(card.attributes["community_attribution"], json!(public.attribution));
+        assert_eq!(card.attributes["community_attribution"], json!(attribution));
         assert_eq!(card.attributes["community_origin"], command);
         let provenance = &card.content.as_ref().unwrap().provenance;
         assert_eq!(provenance.attribution, public.attribution.credits);
@@ -614,6 +625,14 @@ async fn portable_round_trip(
     let cards = state.repo.list_cards(tenant, Some(&imported.id), 100, 0).await.unwrap();
     assert_eq!(cards.len(), public.cards.len());
     (imported, cards)
+}
+
+fn fork_attribution(source: &memoswish_protocol::PublicDeckDetail) -> memoswish_protocol::PublicAttribution {
+    assert!(source.snapshot.attribution.source_url.is_none());
+    memoswish_protocol::PublicAttribution {
+        source_url: Some(format!("https://example.com/study/c/{}", source.public_deck_id)),
+        ..source.snapshot.attribution.clone()
+    }
 }
 
 async fn fork_public_deck(

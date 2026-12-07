@@ -1,5 +1,10 @@
 //! 测试时生成 RSA-2048 / P-256 密钥，所有上游调用仅访问本地 mock。
 use super::{app::AppState, config::Config};
+use aws_lc_rs::{
+    encoding::AsDer,
+    rsa::{KeyPair, KeySize, PublicKeyComponents},
+    signature::KeyPair as _,
+};
 use axum::{
     Json, Router,
     body::Body,
@@ -17,7 +22,7 @@ use memoswish_auth::{
 };
 use memoswish_protocol::*;
 use p256::pkcs8::{EncodePrivateKey, LineEnding};
-use rsa::{pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
+use p256::pkcs8::{PrivateKeyInfoRef, der::Decode};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -41,8 +46,14 @@ struct Keys {
 static KEYS: LazyLock<Keys> = LazyLock::new(|| keys("one"));
 static ROTATED: LazyLock<Keys> = LazyLock::new(|| keys("two"));
 fn keys(kid: &str) -> Keys {
-    let rsa = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).unwrap();
-    let jwk = json!({"kty":"RSA","alg":"RS256","use":"sig","kid":kid,"n":URL_SAFE_NO_PAD.encode(rsa.n().to_bytes_be()),"e":URL_SAFE_NO_PAD.encode(rsa.e().to_bytes_be())});
+    keys_with_size(kid, KeySize::Rsa2048)
+}
+fn keys_with_size(kid: &str, size: KeySize) -> Keys {
+    let rsa = KeyPair::generate(size).unwrap();
+    let public = PublicKeyComponents::<Vec<u8>>::from(rsa.public_key());
+    let pkcs8 = rsa.as_der().unwrap();
+    let rsa_der = PrivateKeyInfoRef::from_der(pkcs8.as_ref()).unwrap();
+    let jwk = json!({"kty":"RSA","alg":"RS256","use":"sig","kid":kid,"n":URL_SAFE_NO_PAD.encode(public.n),"e":URL_SAFE_NO_PAD.encode(public.e)});
     let mut secret = [0; 32];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
     let ec = p256::SecretKey::from_slice(&secret).unwrap();
@@ -50,7 +61,7 @@ fn keys(kid: &str) -> Keys {
     use p256::elliptic_curve::sec1::ToSec1Point;
     let point = pk.to_sec1_point(false);
     Keys {
-        rsa: EncodingKey::from_rsa_der(rsa.to_pkcs1_der().unwrap().as_bytes()),
+        rsa: EncodingKey::from_rsa_der(rsa_der.private_key.as_bytes()),
         jwk,
         ec: EncodingKey::from_ec_der(ec.to_pkcs8_der().unwrap().as_bytes()),
         ec_jwk: json!({"kty":"EC","crv":"P-256","alg":"ES256","kid":kid,"x":URL_SAFE_NO_PAD.encode(point.x().unwrap()),"y":URL_SAFE_NO_PAD.encode(point.y().unwrap())}),
@@ -533,6 +544,66 @@ async fn oidc_id_token_validation_rejects_all_required_claim_failures() {
     assert!(svc.validate_id_token("test", &confused, "nonce", "browser-client").await.is_err());
     assert!(svc.validate_id_token("test", "a.b.c.d.e", "nonce", "browser-client").await.is_err());
     assert!(svc.validate_id_token("test", &signed(&good, &KEYS, false), "nonce", "unconfigured-native").await.is_err());
+    f.cleanup().await;
+}
+
+#[tokio::test]
+async fn oidc_rejects_other_token_profiles_before_fetching_keys() {
+    let f = fixture("generic").await;
+    let svc = f.st.oidc.as_ref().unwrap();
+    let good = claims(&f.m.issuer, "n", "s");
+    let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&good).unwrap());
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","kid":"one"}"#);
+    let jwt = format!("{header}.{payload}.");
+    assert!(svc.validate_id_token("test", &jwt, "n", "browser-client").await.is_err());
+    for alg in [Algorithm::HS256, Algorithm::HS384, Algorithm::HS512] {
+        let mut h = Header::new(alg);
+        h.kid = Some("one".into());
+        let key = EncodingKey::from_secret(KEYS.jwk["n"].as_str().unwrap().as_bytes());
+        let jwt = jsonwebtoken::encode(&h, &good, &key).unwrap();
+        assert!(svc.validate_id_token("test", &jwt, "n", "browser-client").await.is_err());
+    }
+    for field in ["typ", "cty", "crit"] {
+        let mut h = Header::new(Algorithm::RS256);
+        h.kid = Some("one".into());
+        match field {
+            "typ" => h.typ = Some("at+jwt".into()),
+            "cty" => h.cty = Some("JWT".into()),
+            _ => h.crit = Some(vec![]),
+        }
+        let jwt = jsonwebtoken::encode(&h, &good, &KEYS.rsa).unwrap();
+        assert!(svc.validate_id_token("test", &jwt, "n", "browser-client").await.is_err(), "{field}");
+    }
+    assert_eq!(f.m.fetches.load(Ordering::SeqCst), 0);
+    f.cleanup().await;
+}
+
+#[tokio::test]
+async fn oidc_rotates_from_rs256_to_es256_and_checks_signed_claims() {
+    let f = fixture("generic").await;
+    let svc = f.st.oidc.as_ref().unwrap();
+    let good = claims(&f.m.issuer, "n", "s");
+    svc.validate_id_token("test", &signed(&good, &KEYS, false), "n", "browser-client").await.unwrap();
+    *f.m.jwks.lock().unwrap() = json!({"keys":[ROTATED.ec_jwk.clone()]});
+    svc.validate_id_token("test", &signed(&good, &ROTATED, true), "n", "browser-client").await.unwrap();
+    for (field, value) in [
+        ("iss", json!("https://example.com")),
+        ("aud", json!("native-client")),
+        ("exp", json!(now() - 90)),
+        ("nonce", json!("other")),
+        ("email_verified", json!(1)),
+        ("amr", json!("pwd")),
+        ("name#zh", json!(1)),
+    ] {
+        let mut bad = good.clone();
+        bad["iat"] = json!(now() - 600);
+        bad[field] = value;
+        assert!(
+            svc.validate_id_token("test", &signed(&bad, &ROTATED, true), "n", "browser-client").await.is_err(),
+            "{field}"
+        );
+    }
+    assert_eq!(f.m.fetches.load(Ordering::SeqCst), 2);
     f.cleanup().await;
 }
 
@@ -1848,3 +1919,65 @@ async fn s21b_link_ack_preserves_session_and_rejects_wrong_bindings() {
 
 #[path = "tests/privacy_oidc.rs"]
 mod privacy_oidc;
+
+#[tokio::test]
+async fn oidc_signed_standard_claims_preserve_locales_and_reject_ambiguity() {
+    let f = fixture("generic").await;
+    let svc = f.st.oidc.as_ref().unwrap();
+    let mut base = claims(&f.m.issuer, "nonce", "sub");
+    let fields = base.as_object_mut().unwrap();
+    for field in ["name", "email", "email_verified"] {
+        fields.remove(field);
+    }
+    let base = base.to_string();
+    let mut mismatches = Vec::new();
+    for (additional, valid) in [
+        (r#""name":"Ada","name#zh":"艾达","name#fr":"Ada""#, true),
+        (r#""name#":"Ada","email#":"ada@example.com","locale#":"zh""#, true),
+        (r#""name":"Ada","name#":null"#, false),
+        (r#""name#":null,"name":"Ada""#, false),
+        (r#""name#zh":null,"name#zh":"艾达""#, false),
+        (r#""email":null,"email#":"ada@example.com""#, false),
+        (r#""address":{"country":null,"country":"DE"}"#, false),
+        (r#""address#":{"region":"NW","region":"BY"}"#, false),
+        (r#""address":{"region":null,"country":"DE","extension":{"x":1}}"#, true),
+    ] {
+        let raw = format!("{},{additional}}}", base.strip_suffix('}').unwrap());
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","kid":"one"}"#);
+        let message = format!("{header}.{}", URL_SAFE_NO_PAD.encode(&raw));
+        let signature = jsonwebtoken::crypto::sign(message.as_bytes(), &KEYS.rsa, Algorithm::RS256).unwrap();
+        let token = format!("{message}.{signature}");
+        let result = svc.validate_id_token("test", &token, "nonce", "browser-client").await;
+        if result.is_ok() != valid {
+            mismatches.push(additional);
+        } else if valid {
+            assert_eq!(result.unwrap(), serde_json::from_str::<Value>(&raw).unwrap());
+        }
+    }
+    f.cleanup().await;
+    assert!(mismatches.is_empty(), "claim validation mismatches: {mismatches:?}");
+}
+
+#[tokio::test]
+async fn oidc_rsa_modulus_boundary_is_4096_bits() {
+    let f = fixture("generic").await;
+    let svc = f.st.oidc.as_ref().unwrap();
+    let keys = keys_with_size("boundary", KeySize::Rsa4096);
+    let token = signed(&claims(&f.m.issuer, "n", "s"), &keys, false);
+    let mut oversized = keys.jwk.clone();
+    let mut n = vec![1];
+    n.extend(URL_SAFE_NO_PAD.decode(keys.jwk["n"].as_str().unwrap()).unwrap());
+    oversized["n"] = json!(URL_SAFE_NO_PAD.encode(n));
+    oversized["kid"] = json!("oversized");
+    *f.m.jwks.lock().unwrap() = json!({"keys":[keys.jwk,oversized]});
+    svc.validate_id_token("test", &token, "n", "browser-client").await.unwrap();
+
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("oversized".into());
+    let bad = jsonwebtoken::encode(&header, &claims(&f.m.issuer, "n", "s"), &keys.rsa).unwrap();
+    let fetches = f.m.fetches.load(Ordering::SeqCst);
+    assert!(svc.validate_id_token("test", &bad, "n", "browser-client").await.is_err());
+    // 超限模数应在验签前拒绝，不能作为签名错误触发密钥刷新。
+    assert_eq!(f.m.fetches.load(Ordering::SeqCst), fetches);
+    f.cleanup().await;
+}

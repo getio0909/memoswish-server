@@ -6,10 +6,14 @@
       return h;
     }
 
-    async function api(path, opts = {}) {
+    async function apiResponse(path, opts = {}) {
       const res = await fetch(path, { ...opts, headers: { ...authHeaders(), ...(opts.headers || {}) } });
       if (!res.ok) throw new Error(res.status + " " + (await res.text()));
-      return res.json();
+      return res;
+    }
+
+    async function api(path, opts) {
+      return (await apiResponse(path, opts)).json();
     }
 
     function label(tag, text, className = "") {
@@ -135,17 +139,76 @@
       }
     }
 
+    // 与卡片解析和移动端使用相同的系统属性键，保留其余用户属性。
+    const systemCardAttributes = new Set(["community_attribution", "community_origin", "anki"]);
+
+    // 预览省略必填版本，避免当作完整 DeckPack 导入。
+    function deckPreview({ community_notice, version, cards, ...pack }) {
+      return {
+        ...pack,
+        cards: cards.map(card => ({
+          ...card,
+          attributes: Object.fromEntries(Object.entries(card.attributes ?? {})
+            .filter(([key]) => !systemCardAttributes.has(key))),
+        })),
+      };
+    }
+
+    let packUrl;
+    let rawPack = "";
+    const rawPanel = document.getElementById("pack-raw-panel");
+    const rawOutput = document.getElementById("pack-raw");
+    const copyStatus = document.getElementById("pack-copy-status");
+
+    rawPanel.addEventListener("toggle", () => {
+      rawOutput.value = rawPanel.open ? rawPack : "";
+      copyStatus.textContent = "";
+    });
+
+    document.getElementById("pack-copy").addEventListener("click", async () => {
+      const raw = rawPack;
+      try {
+        await navigator.clipboard.writeText(raw);
+        if (rawPanel.open && rawPack === raw) copyStatus.textContent = "已复制 DeckPack。";
+      } catch {
+        if (!rawPanel.open || rawPack !== raw) return;
+        rawOutput.focus();
+        rawOutput.select();
+        copyStatus.textContent = "请使用浏览器的复制命令复制选中的数据包。";
+      }
+    });
     async function exportDeck(deckId) {
-      const pack = await api(`/v1/decks/${deckId}/export`);
-      document.getElementById("pack-json").value = JSON.stringify(pack, null, 2);
-      document.getElementById("pack-status").textContent = `已导出卡组「${pack.deck.title}」（共 ${pack.cards.length} 张卡片）。`;
+      const status = document.getElementById("pack-status");
+      try {
+        const file = await (await apiResponse("/v1/decks/" + deckId + "/export")).blob();
+        const raw = await file.text();
+        const pack = JSON.parse(raw);
+        const preview = document.getElementById("pack-preview");
+        const download = document.getElementById("pack-download");
+        preview.textContent = JSON.stringify(deckPreview(pack), null, 2);
+        document.getElementById("pack-preview-panel").hidden = false;
+        rawPanel.open = false;
+        rawOutput.value = "";
+        copyStatus.textContent = "";
+        rawPack = raw;
+        if (packUrl) URL.revokeObjectURL(packUrl);
+        packUrl = URL.createObjectURL(file);
+        download.href = packUrl;
+        rawPanel.hidden = false;
+        status.textContent = "已导出卡组「" + pack.deck.title + "」（共 " + pack.cards.length + " 张卡片）。";
+      } catch (e) {
+        status.textContent = "导出失败: " + e.message;
+      }
     }
 
     async function importPack() {
-      const raw = document.getElementById("pack-json").value.trim();
-      if (!raw) return;
+      const input = document.getElementById("pack-file");
+      const file = input.files[0];
+      const raw = document.getElementById("pack-json").value;
+      if (!file && !raw.trim()) return;
       try {
-        const deck = await api("/v1/decks/import", { method: "POST", body: raw });
+        const deck = await api("/v1/decks/import", { method: "POST", body: file ?? raw });
+        if (file && input.files[0] === file) input.value = "";
         document.getElementById("pack-status").textContent = `导入成功：新卡组 ID=${deck.id}，共 ${deck.card_count} 张卡片。`;
         refreshAll();
       } catch (e) {

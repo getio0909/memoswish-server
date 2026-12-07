@@ -152,8 +152,21 @@ macro_rules! checkpoint_tests {
             assert_eq!(rows(pool, if head < 25 {"SELECT id,CAST(drain_until_ms AS TEXT) FROM account_erasure_jobs ORDER BY id"} else {"SELECT id,CAST(assets_ack AS TEXT) FROM account_erasure_jobs ORDER BY id"}).await, drain);
             assert_eq!(responsibility(pool, head).await, pending);
             }
+            // 在最近的历史检查点上填充升级前的代理提案、本人提案和过期提案。
+            if minor == 22 {
+                through(&current, 41).run(pool).await.unwrap();
+                for (id, grant, expires) in [("delegated",Some("grant"),i64::MAX),("expired",Some("grant"),0),("human",None,i64::MAX)] {
+                    sqlx::query("INSERT INTO community_proposals(proposal_id,tenant_id,user_id,client_id,grant_id,canonical_json,snapshot_digest,omitted_items_json,expires_at_ms,status)
+                        VALUES($1,'foundation','account',$2,$3,'{}',$4,'[]',$5,'rejected')")
+                        .bind(id).bind(grant.map(|_| "client")).bind(grant).bind("0".repeat(64)).bind(expires).execute(pool).await.unwrap();
+                }
+            }
             current.run(pool).await.unwrap();
             current.run(pool).await.unwrap();
+            if minor == 22 {
+                let usage:Vec<(String,i64)>=sqlx::query_as("SELECT user_id,expires_at_ms FROM community_proposal_usage").fetch_all(pool).await.unwrap();
+                assert_eq!(usage,vec![("account".into(),i64::MAX)]);
+            }
             erasure_upgrade(pool).await;
             assert_eq!(preserved(pool, target).await, before);
             assert_eq!(responsibility(pool, head).await, pending);

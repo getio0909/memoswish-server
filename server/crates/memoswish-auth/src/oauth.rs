@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 use url::{Host, Url};
 
+/// 发现元数据和默认注册共用的普通权限，公开发布须另外申请。
 pub const SCOPES: &[&str] =
     &["feed:read", "feedback:write", "content:read", "content:write", "media:read", "media:write", "tts:generate"];
 
@@ -29,7 +30,7 @@ fn required<'a>(p: &'a HashMap<String, String>, key: &str) -> CoreResult<&'a str
 pub fn scopes(s: &str) -> CoreResult<Vec<String>> {
     let mut out = Vec::new();
     for word in s.split(' ') {
-        if !SCOPES.contains(&word) {
+        if !SCOPES.contains(&word) && word != Permission::CommunityPublish.as_scope() {
             return Err(invalid("invalid_scope"));
         }
         if !out.iter().any(|x| x == word) {
@@ -135,8 +136,10 @@ impl OAuthService {
         {
             return Err(invalid("invalid_client_metadata"));
         }
-        let allowed =
-            scopes(r.scope.as_deref().unwrap_or(&SCOPES.join(" "))).map_err(|_| invalid("invalid_client_metadata"))?;
+        let allowed = match r.scope {
+            Some(scope) => scopes(&scope).map_err(|_| invalid("invalid_client_metadata"))?,
+            None => SCOPES.iter().copied().map(String::from).collect(),
+        };
         let plaintext = if auth_method == "none" { None } else { Some(secret("lto_cs_")?) };
         let c = OAuthClient {
             id: secret("lto_client_")?,
@@ -493,8 +496,9 @@ impl OAuthService {
         Ok(response)
     }
 }
-pub fn permissions() -> [Permission; 7] {
+pub fn permissions() -> [Permission; 8] {
     [
+        Permission::CommunityPublish,
         Permission::FeedRead,
         Permission::FeedbackWrite,
         Permission::ContentRead,

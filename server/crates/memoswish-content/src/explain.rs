@@ -154,6 +154,7 @@ struct ExplainTransport {
 impl ExplainTransport {
     fn new(slots: usize, timeout: Duration) -> Result<Self, &'static str> {
         let client = reqwest::Client::builder()
+            .use_preconfigured_tls(memoswish_core::outbound_tls::client_config())
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -581,15 +582,16 @@ fn extract_block_points(card: &Card, english: bool) -> Vec<String> {
         }
     }
 
-    if !card.attributes.is_empty() {
-        let kv: Vec<String> = card
-            .attributes
-            .iter()
-            .map(|(k, v)| {
-                let val = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
-                format!("{k}={val}")
-            })
-            .collect();
+    let kv: Vec<String> = card
+        .attributes
+        .iter()
+        .filter(|(key, _)| !memoswish_core::community::is_system_card_attribute(key))
+        .map(|(k, v)| {
+            let val = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+            format!("{k}={val}")
+        })
+        .collect();
+    if !kv.is_empty() {
         if english {
             points.push(format!("Domain metadata: {}", kv.join(", ")));
         } else {

@@ -1,6 +1,7 @@
 //! OIDC 登录识别本地用户，与 MCP 授权同意和令牌发行独立。
 mod network;
 mod verification;
+
 pub use crate::flow::{challenge, digest, equal, now, secret};
 use crate::{AuthService, RateLimiter, oidc_config::*};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -283,6 +284,7 @@ impl OidcService {
         if !p.algorithms.iter().any(|a| a == &format!("{:?}", header.alg))
             || !matches!(header.alg, Algorithm::RS256 | Algorithm::ES256)
             || header.crit.as_ref().is_some_and(|v| !v.is_empty())
+            || (!events && !verification::login_header_allowed(&header))
         {
             return Err(denied());
         }
@@ -321,7 +323,13 @@ impl OidcService {
                     AlgorithmParameters::RSA(rsa) => {
                         let modulus = URL_SAFE_NO_PAD.decode(&rsa.n).map_err(|_| denied())?;
                         let exponent = URL_SAFE_NO_PAD.decode(&rsa.e).map_err(|_| denied())?;
-                        if !(256..=1024).contains(&modulus.len()) || exponent.is_empty() || exponent.len() > 8 {
+                        // 登录沿用原验签器的 4096 位上限，按有效模数计算，通知仍使用原有字节限额。
+                        let significant_bytes = modulus.iter().skip_while(|&&byte| byte == 0).count();
+                        if !(256..=1024).contains(&modulus.len())
+                            || (!events && significant_bytes > 512)
+                            || exponent.is_empty()
+                            || exponent.len() > 8
+                        {
                             return Err(denied());
                         }
                     }
@@ -332,31 +340,24 @@ impl OidcService {
                     }
                     _ => return Err(denied()),
                 }
-                if !events {
-                    match verification::verify(p, client_id, token, nonce, k, header.alg) {
-                        Ok(c) => {
-                            claims = Some(c);
-                            break;
-                        }
-                        Err(true) => continue,
-                        Err(false) => return Err(denied()),
-                    }
-                }
                 let key = DecodingKey::from_jwk(k).map_err(|_| denied())?;
                 let mut validation = Validation::new(header.alg);
                 validation.set_issuer(&[&p.issuer]);
                 validation.set_audience(&[client_id]);
                 validation.leeway = 30;
-                validation.validate_nbf = true;
+                validation.validate_nbf = events;
                 validation.validate_exp = !events;
-                if events {
+                let verified = if events {
                     validation.set_required_spec_claims(&["iss", "aud"]);
+                    jsonwebtoken::decode::<serde_json::Value>(token, &key, &validation).map(|data| data.claims)
                 } else {
                     validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
-                }
-                match jsonwebtoken::decode::<serde_json::Value>(token, &key, &validation) {
-                    Ok(data) => {
-                        claims = Some(data.claims);
+                    jsonwebtoken::decode::<verification::LoginClaims>(token, &key, &validation)
+                        .map(|data| data.claims.0)
+                };
+                match verified {
+                    Ok(value) => {
+                        claims = Some(value);
                         break;
                     }
                     Err(e) if matches!(e.kind(), jsonwebtoken::errors::ErrorKind::InvalidSignature) => continue,
@@ -378,7 +379,7 @@ impl OidcService {
         if !events {
             let exp = c["exp"].as_i64().ok_or_else(denied)?;
             if exp <= iat
-                || exp < now() - 30
+                || exp <= now() - 30
                 || c["sub"].as_str().is_none_or(|s| s.is_empty() || s.len() > 255)
                 || !c["nonce"].as_str().is_some_and(|n| equal(n, nonce))
             {

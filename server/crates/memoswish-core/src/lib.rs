@@ -21,6 +21,8 @@ pub mod imports;
 pub mod jobs;
 pub mod lifecycle;
 pub mod oauth;
+#[cfg(feature = "outbound-tls")]
+pub mod outbound_tls;
 pub mod principal;
 pub mod rate_limit;
 pub mod repo;

@@ -32,6 +32,7 @@ pub(super) fn fixtures() -> Vec<(&'static str, serde_json::Value)> {
             sources: vec!["Original lesson".into()],
             rights_statement: "Original text and examples".into(),
             modification_note: "Added a table".into(),
+            source_url: None,
         },
     };
     let target = PublicationTarget::Update { public_deck_id: public_deck_id.clone(), expected_version: 1 };
@@ -70,7 +71,10 @@ pub(super) fn fixtures() -> Vec<(&'static str, serde_json::Value)> {
     let mut pack = sample_deck_pack();
     pack.community_notice = Some(CommunityDeckNotice {
         origin: CommunityFork { public_deck_id: public_deck_id.clone(), public_version: 2 },
-        attribution: snapshot.attribution.clone(),
+        attribution: PublicAttribution {
+            source_url: Some("https://example.com/instance/c/public-deck-7".into()),
+            ..snapshot.attribution.clone()
+        },
     });
     vec![
         ("deck-pack-community", serde_json::to_value(pack).unwrap()),

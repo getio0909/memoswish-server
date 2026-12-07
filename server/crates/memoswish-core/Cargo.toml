@@ -9,7 +9,12 @@ repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
 
+[features]
+outbound-tls = ["dep:rustls", "dep:webpki-roots"]
+
 [dependencies]
+rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 memoswish-protocol.workspace = true
 async-trait.workspace = true
 chrono.workspace = true

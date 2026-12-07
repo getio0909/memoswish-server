@@ -29,6 +29,7 @@ Use material_slice for quick deterministic slicing of 'term :: definition' lists
 #[derive(Clone)]
 pub struct McpServer {
     pub services: Services,
+    pub community_base_url: Option<String>,
     pub(crate) active_calls: crate::control::ActiveCalls,
     pub server_name: String,
     pub server_version: String,
@@ -38,6 +39,7 @@ impl McpServer {
     pub fn new(services: Services) -> Self {
         Self {
             services,
+            community_base_url: None,
             active_calls: Default::default(),
             server_name: "memoswishd".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),
@@ -66,7 +68,16 @@ impl McpServer {
                     .and_then(Value::as_str)
                     .ok_or((codes::INVALID_PARAMS, "missing tool name".to_string()))?;
                 let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-                match tools::call_with_credential(&self.services, principal, name, args, token_hash).await {
+                match tools::call_configured(
+                    &self.services,
+                    principal,
+                    name,
+                    args,
+                    token_hash,
+                    self.community_base_url.as_deref(),
+                )
+                .await
+                {
                     Ok(v) => {
                         let text = if name == "deck_export_portable" {
                             "Portable DeckPack with embedded media.".into()
@@ -1034,7 +1045,7 @@ mod apkg_tests {
         let p = Principal::local_owner("stdio");
         let list = tools::list_tools_json();
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 32);
+        assert_eq!(tools.len(), 34);
         let tool = tools.iter().find(|t| t["name"] == "deck_import_apkg").unwrap();
         assert_eq!(tool["inputSchema"]["properties"]["apkg_base64"]["type"], "string");
         let args = json!({"apkg_base64":STANDARD.encode(apkg_support::basic().await),"title":"MCP import"});

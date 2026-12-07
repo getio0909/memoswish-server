@@ -944,3 +944,28 @@ async fn signup_operator_deletes_app_account_using_ids_from_registration_log() {
     );
     repo.pool().close().await;
 }
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_verify_ca_daemon_starts_tls_before_database_authentication() {
+    use std::net::Ipv4Addr;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let install = Installation::new();
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let url = format!("postgres://{}/test?sslmode=verify-ca", listener.local_addr().unwrap());
+    let mut daemon = tokio::process::Command::from(install.cli());
+    daemon.args(["--database-url", &url, "seed"]).kill_on_drop(true);
+    let server = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        assert_eq!(stream.read_u32().await.unwrap(), 8);
+        assert_eq!(stream.read_u32().await.unwrap(), 80877103);
+        stream.write_all(b"S").await.unwrap();
+        assert_eq!(stream.read_u8().await.unwrap(), 22);
+        // 握手失败告警使 CLI 正常返回数据库错误。
+        stream.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(daemon.output(), server);
+    let result = result.unwrap();
+    assert_eq!(result.status.code(), Some(1), "{}", String::from_utf8_lossy(&result.stderr));
+}

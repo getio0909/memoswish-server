@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
 
+#[path = "oauth_tests/community.rs"]
+mod community;
+
 struct Fixture {
     app: Router,
     st: AppState,
@@ -40,6 +43,13 @@ async fn fixture_with_database(database_url: Option<String>) -> Fixture {
     fixture_with_oauth(database_url, oauth).await
 }
 async fn fixture_with_oauth(database_url: Option<String>, oauth: OAuthConfig) -> Fixture {
+    fixture_with_community(database_url, oauth, None).await
+}
+async fn fixture_with_community(
+    database_url: Option<String>,
+    oauth: OAuthConfig,
+    community_base: Option<&str>,
+) -> Fixture {
     let dir = std::env::temp_dir().join(format!("memoswish-oauth-{}", memoswish_core::ids::new_id()));
     let config = Config {
         data_dir: dir.clone(),
@@ -48,6 +58,11 @@ async fn fixture_with_oauth(database_url: Option<String>, oauth: OAuthConfig) ->
         registration_open: true,
         seed_demo: false,
         oauth,
+        community: crate::community::CommunityConfig {
+            enabled: community_base.is_some(),
+            public_base_url: community_base.map(String::from),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let st = AppState::build(config).await.unwrap();

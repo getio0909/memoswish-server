@@ -135,6 +135,9 @@ pub struct PublicAttribution {
     pub sources: Vec<String>,
     pub rights_statement: String,
     pub modification_note: String,
+    /// 复制时由来源实例填入的公开分享页；旧副本可能缺少该字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
 }
 
 /// 便携卡组独立保存所复制的公开版本和对应署名。

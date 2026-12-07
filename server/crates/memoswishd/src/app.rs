@@ -315,13 +315,19 @@ impl AppState {
         } else {
             None
         };
+        let mut cfg = cfg;
+        let mut mcp = McpServer::new(services.clone());
+        if cfg.community.enabled && cfg.oauth.enabled {
+            let base = cfg.community.public_base_url.get_or_insert_with(|| cfg.oauth.public_base_url.clone());
+            mcp.community_base_url = Some(base.clone());
+        }
         Ok(Self {
             health,
             #[cfg(feature = "oidc")]
             oidc,
             #[cfg(feature = "mcp-oauth")]
             oauth,
-            mcp: Arc::new(McpServer::new(services.clone())),
+            mcp: Arc::new(mcp),
             services,
             store,
             put_tasks,

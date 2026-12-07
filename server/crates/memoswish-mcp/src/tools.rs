@@ -52,6 +52,12 @@ pub struct ReportArgs {
     pub report: memoswish_protocol::ReportCreate,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProposalRef {
+    pub proposal_id: String,
+}
+
 /// `card_list` 参数。
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CardListArgs {
@@ -243,6 +249,20 @@ fn def<T: JsonSchema>(
 /// 工具目录（唯一登记处）。
 pub fn catalog() -> Vec<ToolDef> {
     vec![
+        def::<memoswish_protocol::CommunityProposalRequest>(
+            "community_publish_propose",
+            "Propose a public community snapshot",
+            "Requires explicit community:publish OAuth consent and the workspace owner or admin. Select workspace-published card revisions and the publisher's saved pseudonym. Return the proposal ID, digest and human confirmation URL. Never approves or publishes drafts.",
+            false,
+            false,
+        ),
+        def::<ProposalRef>(
+            "community_publication_status",
+            "Check a community proposal",
+            "Look up a proposal created by the same OAuth grant and workspace. Returns its approval status and published version when approved.",
+            true,
+            false,
+        ),
         def::<memoswish_protocol::CardSave>(
             "card_save",
             "Save private card",
@@ -511,12 +531,46 @@ pub async fn call_with_credential(
     args: Value,
     token_hash: Option<memoswish_core::imports::ImportCredential>,
 ) -> Result<Value, CallError> {
+    call_configured(s, p, name, args, token_hash, None).await
+}
+
+pub(crate) async fn call_configured(
+    s: &Services,
+    p: &Principal,
+    name: &str,
+    args: Value,
+    token_hash: Option<memoswish_core::imports::ImportCredential>,
+    community_base: Option<&str>,
+) -> Result<Value, CallError> {
     if !catalog().iter().any(|t| t.name == name) {
         return Err(CallError::UnknownTool(name.into()));
     }
     s.admit_mcp_call(p).await?;
     memoswish_application::OperationControl::current().checkpoint()?;
     match name {
+        "community_publish_propose" | "community_publication_status" => {
+            p.require(memoswish_core::Permission::CommunityPublish)?;
+            let base =
+                community_base.ok_or_else(|| CoreError::Unsupported("community publishing is disabled".into()))?;
+            let repo = s.community();
+            if name == "community_publication_status" {
+                return to_value(
+                    repo.publication_status(&p.tenant_id, p, &parse::<ProposalRef>(args)?.proposal_id).await?,
+                );
+            }
+            let preview = repo.propose(&p.tenant_id, p, &parse(args)?, Some(base)).await?;
+            let mut receipt = preview.receipt;
+            receipt.confirmation_url = format!("{}/{}", base.trim_end_matches('/'), receipt.confirmation_url);
+            let mut result = to_value(receipt)?;
+            result["summary"] = json!({
+                "title": preview.snapshot.title,
+                "card_count": preview.snapshot.cards.len(),
+                "omitted_count": preview.omitted_items.len(),
+                "target": preview.target,
+                "license": preview.snapshot.attribution.license,
+            });
+            Ok(result)
+        }
         "deck_import_status" => {
             let a: ExplanationLookupArgs = parse(args)?;
             to_value(s.import_status(p, &a.request_id, token_hash).await?)

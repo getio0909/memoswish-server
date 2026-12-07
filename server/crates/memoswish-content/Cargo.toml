@@ -14,7 +14,7 @@ authors.workspace = true
 fuzzing = []
 
 [dependencies]
-memoswish-core.workspace = true
+memoswish-core = { workspace = true, features = ["outbound-tls"] }
 memoswish-protocol.workspace = true
 base64.workspace = true
 chrono.workspace = true

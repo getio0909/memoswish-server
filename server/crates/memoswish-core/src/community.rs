@@ -8,6 +8,14 @@ use crate::{AccountPrincipal, CoreResult, Principal};
 /// 可向发布者返回的固定错误，不含被拒绝的私有值。
 pub const PRIVATE_ATTRIBUTION_MESSAGE: &str = "required public attribution contains private information";
 
+pub const PROPOSAL_PSEUDONYM_MESSAGE: &str =
+    "Ask the publisher to save a public pseudonym in the app and use that exact pseudonym in the proposal.";
+
+// 仅列出社区复制和 Anki 导入实际写入的键；属性名由用户自由定义。
+pub fn is_system_card_attribute(key: &str) -> bool {
+    matches!(key, "community_attribution" | "community_origin" | "anki")
+}
+
 /// 旧副本包只带卡片属性。仅对同一来源且正文或摘要一致的整组卡恢复卡组级署名。
 pub fn legacy_deck_notice(cards: &[Card]) -> Option<CommunityDeckNotice> {
     let origin = cards.first()?.attributes.get("community_origin")?;
@@ -100,6 +108,13 @@ pub struct CanonicalCommunityProposal {
     pub snapshot: PublicDeckSnapshot,
 }
 
+#[derive(Serialize)]
+pub struct CommunityPublicationStatus {
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication: Option<CommunityFork>,
+}
+
 #[async_trait]
 pub trait CommunityPublicationRepo: Send + Sync {
     /// 只读取该工作区卡组保存的署名，供普通内容包导出。
@@ -111,6 +126,12 @@ pub trait CommunityPublicationRepo: Send + Sync {
         request: &CommunityProposalRequest,
         public_base_url: Option<&str>,
     ) -> CoreResult<CommunityProposalPreview>;
+    async fn publication_status(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        proposal_id: &str,
+    ) -> CoreResult<CommunityPublicationStatus>;
     async fn proposal(
         &self,
         account: &AccountPrincipal,
@@ -134,6 +155,7 @@ pub trait CommunityPublicationRepo: Send + Sync {
         actor: &Principal,
         command: &CommunityFork,
         card_write_limit: Option<i64>,
+        public_base_url: Option<&str>,
     ) -> CoreResult<CommunityForkReceipt>;
 }
 
@@ -258,5 +280,15 @@ mod tests {
         let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes));
         assert_eq!(fixtures["community-approval"]["snapshot_digest"], digest);
         assert_eq!(fixtures["community-proposal-receipt"]["snapshot_digest"], digest);
+    }
+
+    #[test]
+    fn portable_attribution_reference_matches_the_mobile_credit_fixture() {
+        let (_, fixture) =
+            examples::all_fixtures().into_iter().find(|(name, _)| *name == "deck-pack-community").unwrap();
+        let pack: DeckPack = serde_json::from_value(fixture).unwrap();
+        let attribution = pack.community_notice.unwrap().attribution;
+        let bytes = serde_json::to_vec(&attribution).unwrap();
+        assert_eq!(crate::ids::sha256_hex(&bytes), "f70a2030c0d73abfbf68a14eee79234dc213e6d4eed5d187d1cf3ddcbe717bfa");
     }
 }

@@ -17,7 +17,7 @@ macro_rules! speech_impl {
                     Self::credential_current(tx, p, &permissions[..if content {3} else {1}]).await
                 }
                 pub(crate) async fn credential_current(tx: &mut sqlx::Transaction<'_, $db>, p: &Principal, permissions: &[Permission]) -> CoreResult<bool> {
-                    let allows=|scopes:&[String]| permissions.iter().all(|permission|scopes.iter().any(|s|s=="*" || s==permission.as_scope()));
+                    let allows=|scopes:&[String]| permissions.iter().all(|permission|scopes.iter().any(|s|s==permission.as_scope() || s=="*" && *permission!=Permission::CommunityPublish));
                     match p.via.as_str() {
                         "api_token"=>{
                             let Some(hash)=p.session_access_hash.as_deref().and_then(|s|s.strip_prefix("api:")) else {return Ok(false)};

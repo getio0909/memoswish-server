@@ -312,7 +312,12 @@ async fn fork(
 ) -> ApiResult<Json<CommunityForkReceipt>> {
     let command = body(q)?;
     let limit = s.services.quota.card_write_limit(&p.tenant_id).await?;
-    Ok(Json(s.services.community().fork(&p.tenant_id, &p, &command, limit).await?))
+    Ok(Json(
+        s.services
+            .community()
+            .fork(&p.tenant_id, &p, &command, limit, s.config.community.public_base_url.as_deref())
+            .await?,
+    ))
 }
 async fn set_profile(
     State(s): State<AppState>,

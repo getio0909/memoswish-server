@@ -235,7 +235,7 @@ fn page(
         escape(csrf)
     );
     let hostname = Url::parse(&r.redirect_uri).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
-    let details = format!(
+    let mut details = format!(
         "<p>客户端：{}（{}）</p><p>回调主机：{}</p><p>资源：{}</p><p>权限：{}</p>",
         escape(&c.name),
         escape(&c.id),
@@ -243,6 +243,11 @@ fn page(
         escape(&r.resource),
         escape(&r.scopes.join(" "))
     );
+    if r.scopes.iter().any(|s| s == memoswish_core::Permission::CommunityPublish.as_scope()) {
+        details.push_str(
+            "<p>社区发布权限允许此客户端提交公开卡组提案。每一版都需要你在浏览器或 App 中确认后才会公开。</p>",
+        );
+    }
     let body = match p {
         None => format!(
             "<h1>登录{product}以授权</h1>{details}<form method=\"post\" action=\"login\">{hidden}<label>邮箱<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"username\"></label><label>密码<input name=\"password\" type=\"password\" required maxlength=\"1024\" autocomplete=\"current-password\"></label><label>工作区 ID（选填，留空使用默认工作区）<input name=\"tenant_id\"></label><button>登录</button></form>"

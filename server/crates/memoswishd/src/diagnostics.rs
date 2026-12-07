@@ -139,6 +139,7 @@ async fn forward_owned(st: &AppState, p: &Principal, report: &DiagnosticReport) 
         return;
     };
     let Ok(client) = reqwest::Client::builder()
+        .use_preconfigured_tls(memoswish_core::outbound_tls::client_config())
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(std::time::Duration::from_secs(5))

@@ -36,6 +36,9 @@ macro_rules! community_backend {
             type Repo = $repo;
             type Db = $db;
             type Tx<'a> = sqlx::Transaction<'a, Db>;
+            mod agent {
+                include!("community/agent.rs");
+            }
             mod account {
                 include!("community/account.rs");
             }

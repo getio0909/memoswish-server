@@ -14,7 +14,7 @@ rustix = { version = "=1.1.6", features = ["process"] }
 
 [dependencies]
 hound = "=3.5.1"
-memoswish-core.workspace = true
+memoswish-core = { workspace = true, features = ["outbound-tls"] }
 memoswish-protocol.workspace = true
 memoswish-content.workspace = true
 memoswish-auth.workspace = true

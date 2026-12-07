@@ -164,7 +164,7 @@ async fn suite(
     let import = repo.accept_import(&authority, "pending", &"a".repeat(64), &work, Some(held), 1).await.unwrap();
     assert_eq!(repo.held_import_usage(&learner.tenant_id, &period).await.unwrap(), held);
     assert!(matches!(
-        repo.fork(&learner.tenant_id, &learner, &cmd, Some(held)).await,
+        repo.fork(&learner.tenant_id, &learner, &cmd, Some(held), None).await,
         Err(CoreError::QuotaExceeded(_))
     ));
     assert!(repo.list_decks(&learner.tenant_id).await.unwrap().is_empty());
@@ -174,15 +174,15 @@ async fn suite(
     let claim = repo.claim_import(&learner.tenant_id, &import.id, 30_000).await.unwrap().unwrap();
     repo.fail_import(&learner.tenant_id, &claim).await.unwrap();
     let (one, two) = tokio::join!(
-        repo.fork(&learner.tenant_id, &learner, &cmd, Some(1)),
-        repo.fork(&learner.tenant_id, &learner, &cmd, Some(1))
+        repo.fork(&learner.tenant_id, &learner, &cmd, Some(1), None),
+        repo.fork(&learner.tenant_id, &learner, &cmd, Some(1), None)
     );
     let copy = one.unwrap();
     assert_eq!(copy, two.unwrap());
     assert_eq!(repo.get_usage(&learner.tenant_id, "card_writes", &period).await.unwrap(), 1);
     assert!(repo.delete_deck(&learner.tenant_id, &copy.deck_id).await.unwrap());
     restore_stale(&learner.tenant_id, &cmd, &copy.deck_id).await;
-    let replacement = repo.fork(&learner.tenant_id, &learner, &cmd, Some(2)).await.unwrap();
+    let replacement = repo.fork(&learner.tenant_id, &learner, &cmd, Some(2), None).await.unwrap();
     assert_ne!(replacement.deck_id, copy.deck_id);
     assert_eq!(repo.list_cards(&learner.tenant_id, Some(&replacement.deck_id), 10, 0).await.unwrap().len(), 1);
     assert_eq!(repo.get_usage(&learner.tenant_id, "card_writes", &period).await.unwrap(), 2);
@@ -212,7 +212,7 @@ async fn suite(
     .unwrap();
     assert!(repo.detail(CatalogViewer::Anonymous, id, Some(1)).await.unwrap().is_none());
     assert_eq!(repo.detail(CatalogViewer::Anonymous, id, None).await.unwrap().unwrap().public_version, 2);
-    assert!(repo.fork(&learner.tenant_id, &learner, &cmd, None).await.is_err());
+    assert!(repo.fork(&learner.tenant_id, &learner, &cmd, None, None).await.is_err());
     repo.moderate(&operator, &ModerationAction::Restore { public_deck_id: id.clone(), expected_version: 1 }, "appeal")
         .await
         .unwrap();
@@ -220,7 +220,9 @@ async fn suite(
     assert!(matches!(repo.approve(source, &author, &q2, base).await, Err(CoreError::Conflict(_))));
     repo.subscribe(&reader, &follow).await.unwrap();
     assert!(repo.subscriptions(&reader, &list).await.unwrap().items[0].has_new_version);
-    repo.fork(&learner.tenant_id, &learner, &CommunityFork { public_version: 2, ..cmd.clone() }, None).await.unwrap();
+    repo.fork(&learner.tenant_id, &learner, &CommunityFork { public_version: 2, ..cmd.clone() }, None, None)
+        .await
+        .unwrap();
     assert!(!repo.subscriptions(&reader, &list).await.unwrap().items[0].has_new_version);
     assert_eq!(repo.detail(CatalogViewer::Anonymous, id, None).await.unwrap().unwrap().added_by_count, 1);
     assert!(
@@ -232,7 +234,7 @@ async fn suite(
         .await
         .unwrap();
     assert!(repo.detail(CatalogViewer::Anonymous, id, Some(1)).await.unwrap().is_none());
-    assert!(repo.fork(&learner.tenant_id, &learner, &cmd, Some(1)).await.is_err());
+    assert!(repo.fork(&learner.tenant_id, &learner, &cmd, Some(1), None).await.is_err());
     assert!(repo.subscriptions(&reader, &list).await.unwrap().items.is_empty());
     request.target = PublicationTarget::Publish {};
     let q = approval(&repo.propose(source, &author, &request, base).await.unwrap());
@@ -270,6 +272,7 @@ async fn suite(
                 &learner.tenant_id,
                 &learner,
                 &CommunityFork { public_deck_id: other.public_deck_id.clone(), public_version: 1 },
+                None,
                 None,
             )
             .await

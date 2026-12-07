@@ -51,6 +51,13 @@
         "rights_statement": {
           "type": "string"
         },
+        "source_url": {
+          "description": "复制时由来源实例填入的公开分享页；旧副本可能缺少该字段。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sources": {
           "type": "array",
           "items": {

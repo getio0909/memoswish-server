@@ -24,6 +24,35 @@ async fn heuristic_explains_rich_and_term_cards() {
     assert!(exp_rich.key_points.iter().any(|p| p.contains("physics")));
 }
 
+#[test]
+fn heuristic_ignores_owned_attributes_and_preserves_overlapping_user_keys() {
+    let mut card = examples::sample_card();
+    let system_only = serde_json::json!({
+        "community_attribution": {"author": "system sentinel"},
+        "community_origin": {"public_deck_id": "system sentinel"},
+        "anki": {"guid": "system sentinel"},
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    for (locale, label) in [("en", "Domain metadata:"), ("zh-CN", "领域属性：")] {
+        let req = ExplainRequest { locale: Some(locale.into()), ..Default::default() };
+        card.attributes = system_only.clone();
+        let exp = heuristic_explain(&card, &req);
+        assert!(exp.key_points.iter().all(|point| !point.starts_with(label)));
+
+        card.attributes.insert("system.requirements".into(), "geometry".into());
+        card.attributes.insert("community_notes".into(), "triangles".into());
+        let exp = heuristic_explain(&card, &req);
+        let metadata = exp.key_points.iter().find(|point| point.starts_with(label)).unwrap();
+        assert!(metadata.contains("system.requirements=geometry"));
+        assert!(metadata.contains("community_notes=triangles"));
+        for owned in ["community_attribution", "community_origin", "anki", "system sentinel"] {
+            assert!(!metadata.contains(owned));
+        }
+    }
+}
+
 #[tokio::test]
 async fn production_local_explanation_rejects_oversized_fixed_metadata() {
     let mut card = examples::sample_card();

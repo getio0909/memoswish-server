@@ -174,6 +174,7 @@ async fn schema_worker(
     ready: oneshot::Sender<()>,
     stopped: oneshot::Receiver<()>,
 ) -> Result<(), sqlx::Error> {
+    memoswish_core::outbound_tls::ensure_default_provider();
     let mut conn = PgConnection::connect_with(
         &options.application_name(&format!("{schema}_owner")).options([("statement_timeout", STATEMENT_TIMEOUT_MS)]),
     )
