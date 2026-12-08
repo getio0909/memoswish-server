@@ -120,12 +120,12 @@ pub fn safe_default(path: &str, value: &Value) -> String {
     if secret(path) { "<secret; never resolved>".into() } else { value.to_string() }
 }
 
-fn serde_default(attributes: &[syn::Attribute]) -> bool {
+fn serde_flag(attributes: &[syn::Attribute], name: &str) -> bool {
     attributes.iter().filter(|attribute| attribute.path().is_ident("serde")).any(|attribute| {
         let metadata = attribute
             .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
             .unwrap();
-        metadata.iter().any(|meta| meta.path().is_ident("default"))
+        metadata.iter().any(|meta| meta.path().is_ident(name))
     })
 }
 
@@ -139,8 +139,11 @@ struct Configuration<'a> {
 impl Configuration<'_> {
     fn walk(&mut self, name: &str, prefix: &str, defaults: &Value, inherited: &str, array_element: bool) {
         let (source, definition) = *self.structures.get(name).unwrap_or_else(|| panic!("missing config type {name}"));
-        let container_default = serde_default(&definition.attrs);
+        let container_default = serde_flag(&definition.attrs, "default");
         for field in &definition.fields {
+            if serde_flag(&field.attrs, "skip") {
+                continue;
+            }
             let key = field.ident.as_ref().unwrap().to_string();
             let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
             let (child, array) = inner_type(&field.ty);
@@ -150,7 +153,7 @@ impl Configuration<'_> {
                 self.walk(&child, &path, value, &condition, array_element);
                 continue;
             }
-            let has_default = container_default || serde_default(&field.attrs);
+            let has_default = container_default || serde_flag(&field.attrs, "default");
             let default = if array_element && !has_default && !secret(&path) {
                 "<required>".into()
             } else {

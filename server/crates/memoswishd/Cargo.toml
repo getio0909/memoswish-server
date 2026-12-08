@@ -21,12 +21,9 @@ path = "src/main.rs"
 default = ["self-hosted", "sqlite", "postgres", "mcp-oauth", "oidc"]
 # 开源自托管（默认）：无限配额，SQLite / PostgreSQL 均可。
 self-hosted = ["memoswish-auth/self-hosted"]
-# 默认编译认证能力，运行配置仍须显式启用；付费策略独立选择。
+# 默认编译两种独立认证能力，运行配置仍须显式启用。
 mcp-oauth = ["memoswish-auth/mcp-oauth", "memoswish-mcp/mcp-oauth", "dep:base64"]
 oidc = ["memoswish-auth/oidc"]
-commercial-quota = ["memoswish-auth/commercial-quota"]
-# 已弃用的兼容别名；保留原有认证、套餐策略、PostgreSQL 与 S3。
-commercial-saas = ["mcp-oauth", "oidc", "commercial-quota", "memoswish-auth/commercial-saas", "memoswish-mcp/commercial-saas", "postgres", "s3"]
 redis = ["memoswish-storage/redis"]
 s3 = ["memoswish-storage/s3"]
 sqlite = ["memoswish-storage/sqlite", "sqlx/sqlite"]
@@ -48,7 +45,7 @@ base64 = { workspace = true, optional = true }
 url.workspace = true
 percent-encoding.workspace = true
 memoswish-protocol.workspace = true
-memoswish-core.workspace = true
+memoswish-core = { workspace = true, features = ["outbound-tls"] }
 memoswish-storage.workspace = true
 memoswish-auth.workspace = true
 memoswish-content.workspace = true
@@ -86,7 +83,7 @@ base64.workspace = true
 quote = "1"
 syn = { version = "2", features = ["full", "visit"] }
 tokio = { workspace = true, features = ["test-util"] }
-rsa = "0.9"
+aws-lc-rs = { version = "1", features = ["ring-io"] }
 p256 = { version = "0.14", features = ["pem"] }
 rand = "0.8"
 jsonwebtoken.workspace = true

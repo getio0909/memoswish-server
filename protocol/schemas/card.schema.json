@@ -333,6 +333,25 @@
           "description": "主标题（正面通常是要记住的对象或问题；背面可为空）。",
           "type": "string",
           "default": ""
+        },
+        "title_lang": {
+          "description": "主标题的独立发音语言。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "title_pronunciation_audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -371,6 +390,24 @@
           "description": "文本，支持轻量 Markdown（粗体、斜体、行内代码、链接）。",
           "type": "object",
           "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "text": {
               "type": "string"
             },
@@ -463,6 +500,24 @@
           "description": "引用 / 名言。",
           "type": "object",
           "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "source": {
               "type": [
                 "string",

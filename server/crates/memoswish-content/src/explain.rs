@@ -74,7 +74,7 @@ impl std::fmt::Debug for AiExplainConfig {
 }
 
 impl AiExplainConfig {
-    pub(crate) fn external_enabled(&self) -> bool {
+    pub fn external_provider_configured(&self) -> bool {
         self.base_url.as_deref().is_some_and(|v| !v.trim().is_empty())
             && self.api_key.as_deref().is_some_and(|v| !v.trim().is_empty())
     }
@@ -154,6 +154,7 @@ struct ExplainTransport {
 impl ExplainTransport {
     fn new(slots: usize, timeout: Duration) -> Result<Self, &'static str> {
         let client = reqwest::Client::builder()
+            .use_preconfigured_tls(memoswish_core::outbound_tls::client_config())
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -248,7 +249,7 @@ async fn explain_with_transport(
     transport: &OnceLock<Result<ExplainTransport, &'static str>>,
 ) -> CoreResult<CardExplanation> {
     validate_input(card, req)?;
-    if cfg.external_enabled() {
+    if cfg.external_provider_configured() {
         let result = match transport.get_or_init(|| ExplainTransport::new(MAX_CONCURRENT, REQUEST_TIMEOUT)) {
             Ok(transport) => transport.call(card, req, cfg).await,
             Err(error) => Err(*error),
@@ -310,7 +311,7 @@ fn prompt_blocks(card: &memoswish_protocol::CardFace) -> Vec<serde_json::Value> 
     card.blocks
         .iter()
         .map(|block| match block {
-            ContentBlock::Text { text } | ContentBlock::Quote { text, .. } => json!({"text": text}),
+            ContentBlock::Text { text, .. } | ContentBlock::Quote { text, .. } => json!({"text": text}),
             ContentBlock::Code { language, source, .. } => json!({"language": language, "code": source}),
             ContentBlock::Math { latex, .. } => json!({"latex": latex}),
             ContentBlock::List { items, .. } => json!({"items": items}),
@@ -505,7 +506,7 @@ fn extract_block_points(card: &Card, english: bool) -> Vec<String> {
 
     for block in card.front.blocks.iter().chain(card.back.blocks.iter()) {
         match block {
-            ContentBlock::Text { text } => {
+            ContentBlock::Text { text, .. } => {
                 let t = text.trim();
                 if !t.is_empty() && t != back_title {
                     if english {
@@ -531,7 +532,7 @@ fn extract_block_points(card: &Card, english: bool) -> Vec<String> {
                     points.push(format!("公式表达：${expr}$"));
                 }
             }
-            ContentBlock::Quote { text, source } => {
+            ContentBlock::Quote { text, source, .. } => {
                 let src = source.as_deref().unwrap_or("");
                 if english {
                     points.push(format!("Example / Quote: \"{text}\" {src}").trim().to_string());
@@ -581,15 +582,16 @@ fn extract_block_points(card: &Card, english: bool) -> Vec<String> {
         }
     }
 
-    if !card.attributes.is_empty() {
-        let kv: Vec<String> = card
-            .attributes
-            .iter()
-            .map(|(k, v)| {
-                let val = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
-                format!("{k}={val}")
-            })
-            .collect();
+    let kv: Vec<String> = card
+        .attributes
+        .iter()
+        .filter(|(key, _)| !memoswish_core::community::is_system_card_attribute(key))
+        .map(|(k, v)| {
+            let val = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+            format!("{k}={val}")
+        })
+        .collect();
+    if !kv.is_empty() {
         if english {
             points.push(format!("Domain metadata: {}", kv.join(", ")));
         } else {
@@ -742,7 +744,7 @@ pub fn explanation_profile_id(cfg: &AiExplainConfig) -> CoreResult<String> {
     Ok(memoswish_core::ids::sha256_hex(&bytes))
 }
 pub fn external_profile_supported(cfg: &AiExplainConfig) -> bool {
-    provider_url(cfg).is_ok() && cfg.api_key.as_deref().is_some_and(|s| !s.trim().is_empty())
+    cfg.external_provider_configured() && provider_url(cfg).is_ok()
 }
 fn parse_usage(cfg: &AiExplainConfig, bytes: &[u8]) -> Option<memoswish_core::explanations::ExplanationUsage> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;

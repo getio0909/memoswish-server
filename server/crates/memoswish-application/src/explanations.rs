@@ -5,6 +5,31 @@ use memoswish_core::{CoreError, CoreResult, Principal, explanations::*};
 use memoswish_protocol::{CardExplanation, ExplainDisposition, ExplainOperation, ExplainRequest};
 
 impl Services {
+    fn external_explanation_budget(&self) -> CoreResult<Option<&ExplanationPolicy>> {
+        let cfg = self.content.explanation_config();
+        let budget = cfg.budget.as_ref().filter(|policy| {
+            external_profile_supported(cfg)
+                && policy
+                    .validate(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|v| v.as_millis() as i64)
+                            .unwrap_or(i64::MAX),
+                    )
+                    .is_ok()
+        });
+        if budget.is_some() && !self.media.executes_work() {
+            return Err(CoreError::Unavailable("external explanation execution is not available in this role".into()));
+        }
+        Ok(budget)
+    }
+
+    /// 实例是否能受理新的外部解析；具体请求仍须通过用户授权和持久预算准入。
+    pub fn external_explanation_enabled(&self) -> bool {
+        matches!(self.external_explanation_budget(), Ok(Some(_)))
+            && memoswish_core::privacy::purpose_version(self.auth.privacy_policy(), "external_ai").is_some()
+    }
+
     pub async fn reconcile_explanation_request(
         &self,
         p: &Principal,
@@ -84,30 +109,9 @@ impl Services {
         validate_input(&card, &effective)?;
         let cfg = self.content.explanation_config();
         let profile_id = explanation_profile_id(cfg)?;
-        let policy = cfg
-            .budget
-            .as_ref()
-            .filter(|policy| {
-                external_profile_supported(cfg)
-                    && policy
-                        .validate(
-                            std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|v| v.as_millis() as i64)
-                                .unwrap_or(i64::MAX),
-                        )
-                        .is_ok()
-            })
-            .cloned();
-        if policy.is_some() {
-            if !self.media.executes_work() {
-                return Err(CoreError::Unavailable(
-                    "external explanation execution is not available in this role".into(),
-                ));
-            }
-            if existing.is_none() {
-                self.auth.admit_privacy_purpose(p, "external_ai", None).await?;
-            }
+        let policy = self.external_explanation_budget()?.cloned();
+        if policy.is_some() && existing.is_none() {
+            self.auth.admit_privacy_purpose(p, "external_ai", None).await?;
         }
         let context = ExplanationContext {
             locale: effective.locale.clone().unwrap_or_else(|| card.language.clone()),

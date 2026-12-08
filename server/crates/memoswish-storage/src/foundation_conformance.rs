@@ -328,7 +328,7 @@ macro_rules! foundation_tests {
             sqlx::query("UPDATE _sqlx_migrations SET version=999 WHERE version=8").execute(pool).await.unwrap();
             assert!(matches!(full.run(pool).await, Err(sqlx::migrate::MigrateError::VersionMissing(999))));
             assert_eq!(snapshot(pool, false).await, before);
-            let repo_error = $repo::migrate(pool).await.unwrap_err().to_string();
+            let repo_error = $repo::migrate(pool, None).await.unwrap_err().to_string();
             assert!(repo_error.contains("canonical main migration history"), "{repo_error}");
             sqlx::query("UPDATE _sqlx_migrations SET version=8 WHERE version=999").execute(pool).await.unwrap();
             sqlx::query("UPDATE _sqlx_migrations SET checksum=(SELECT checksum FROM _sqlx_migrations WHERE version=7) WHERE version=8").execute(pool).await.unwrap();
@@ -339,7 +339,7 @@ macro_rules! foundation_tests {
             sqlx::query("UPDATE _sqlx_migrations SET success=true WHERE version=8").execute(pool).await.unwrap();
             // 0005 在 SQLite 中是空操作，SQLx 会补写缺失历史，需在运行前拒绝缺口。
             sqlx::query("DELETE FROM _sqlx_migrations WHERE version=5").execute(pool).await.unwrap();
-            let error = $repo::migrate(pool).await.unwrap_err().to_string();
+            let error = $repo::migrate(pool, None).await.unwrap_err().to_string();
             assert!(error.contains("incomplete at version 5"), "{error}");
             assert_eq!(snapshot(pool, false).await, before);
             let restored = full.iter().find(|m| m.version == 5).unwrap();

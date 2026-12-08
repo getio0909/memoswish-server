@@ -17,6 +17,16 @@ impl Services {
         id: &str,
         credential: Option<ImportCredential>,
     ) -> CoreResult<PortableDeckPack> {
+        self.export_portable_deck_filtered(p, id, credential, false).await
+    }
+
+    pub async fn export_portable_deck_filtered(
+        &self,
+        p: &Principal,
+        id: &str,
+        credential: Option<ImportCredential>,
+        exclude_archived: bool,
+    ) -> CoreResult<PortableDeckPack> {
         let _permit = PORTABLE_WORK
             .try_acquire()
             .map_err(|_| CoreError::Unavailable("portable work capacity exhausted".into()))?;
@@ -28,7 +38,7 @@ impl Services {
             let authority = ImportAuthority::capture(p, credential);
             #[cfg(test)]
             tests::wait_at("snapshot").await;
-            let mut content = repo.portable_snapshot(&authority, id).await?;
+            let mut content = repo.portable_snapshot(&authority, id, exclude_archived).await?;
             for card in &mut content.cards {
                 memoswish_content::imports::prepare_export_provenance(card)?;
             }

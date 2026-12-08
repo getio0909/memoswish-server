@@ -300,7 +300,7 @@ async fn mixed_scope_admission<R: Repository>(repo: &R) {
     assert_eq!(row.scopes_limited, Some(false));
     let expected: Vec<String> = memoswish_core::Permission::ALL
         .into_iter()
-        .filter(|p| principal.role.allows(*p))
+        .filter(|p| *p != Permission::CommunityPublish && principal.role.allows(*p))
         .map(|p| p.as_scope().into())
         .collect();
     assert_eq!(row.scopes, Some(expected));

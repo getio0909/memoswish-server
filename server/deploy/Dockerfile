@@ -1,7 +1,7 @@
 # memoswishd 多阶段构建。构建上下文为仓库根目录：
 #   docker build -t memoswishd -f server/deploy/Dockerfile .
 # 可选构建参数：
-#   FEATURES=commercial-saas  构建商业版（需 --no-default-features，见下方逻辑）
+#   FEATURES=s3              在默认构建中添加 S3 支持
 #   WITH_ESPEAK=1             在运行镜像中安装 espeak-ng（真实人声 TTS）
 
 FROM docker.io/library/rust:1-bookworm AS build
@@ -10,9 +10,9 @@ WORKDIR /src/server
 COPY server/ ./
 COPY brand/ /src/brand/
 RUN if [ -n "$FEATURES" ]; then \
-      cargo build --release -p memoswishd --no-default-features --features "$FEATURES"; \
+      cargo build --release -p memoswishd --locked --features "$FEATURES"; \
     else \
-      cargo build --release -p memoswishd; \
+      cargo build --release --locked -p memoswishd; \
     fi
 
 FROM docker.io/library/debian:bookworm-slim

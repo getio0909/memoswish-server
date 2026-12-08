@@ -25,7 +25,6 @@ async fn saturated_recovery<F: Future<Output = ()>>(repo: Arc<dyn Repository>, e
             jwt_secret: "k".repeat(32),
             jwt_ttl_secs: 3600,
             registration_open: false,
-            default_plan: "self_hosted".into(),
         },
     )
     .unwrap()

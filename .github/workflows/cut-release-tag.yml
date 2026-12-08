@@ -22,7 +22,6 @@ jobs:
   cut:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    environment: release-tags
     permissions:
       contents: read
     env:
@@ -35,17 +34,3 @@ jobs:
           fetch-depth: 0
       - name: Verify the release source and tag order
         run: .github/scripts/cut-release-tag "$TAG" "$TARGET_SHA"
-      - name: Get a token for the release tag app
-        id: release-app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.RELEASE_TAG_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_TAG_APP_PRIVATE_KEY }}
-          permission-contents: write
-      - name: Create the verified tag
-        env:
-          GH_TOKEN: ${{ steps.release-app.outputs.token }}
-          GIT_TERMINAL_PROMPT: '0'
-        run: |
-          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-            push origin "$TARGET_SHA:refs/tags/$TAG"

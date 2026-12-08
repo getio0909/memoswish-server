@@ -11,6 +11,7 @@ async fn oidc_privacy_link_start_and_completion_enforce_hosted_eligibility() {
                 email: "privacy-link@example.invalid".into(),
                 password: "password123".into(),
                 display_name: "Privacy".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -21,8 +22,7 @@ async fn oidc_privacy_link_start_and_completion_enforce_hosted_eligibility() {
     f.st.repo.privacy_install_policy(&policy).await.unwrap();
     f.st.services.auth = f.st.services.auth.clone().with_privacy_policy(policy).unwrap();
     f.st.oidc = Some(Arc::new(
-        OidcService::new(f.st.config.oidc.clone(), f.st.repo.clone(), f.st.services.auth.clone(), "free".into())
-            .unwrap(),
+        OidcService::new(f.st.config.oidc.clone(), f.st.repo.clone(), f.st.services.auth.clone()).unwrap(),
     ));
     f.app = super::super::api::router(f.st.clone());
     for age in ["unknown", "underage"] {
@@ -114,5 +114,30 @@ async fn oidc_privacy_link_start_and_completion_enforce_hosted_eligibility() {
             .await
             .is_ok()
     );
+    f.cleanup().await;
+}
+
+#[tokio::test]
+async fn oidc_hosted_signup_never_auto_provisions_an_account() {
+    let mut f = fixture_with_database("generic", false, Some("sqlite::memory:".into())).await;
+    let policy = examples::sample_privacy_policy();
+    f.st.repo.privacy_install_policy(&policy).await.unwrap();
+    f.st.services.auth = f.st.services.auth.clone().with_privacy_policy(policy).unwrap();
+    assert!(f.st.services.auth.registration_open());
+    // 旧配置的实例也必须在持久化时观察到托管策略。
+    for current in [false, true] {
+        if current {
+            f.st.oidc = Some(Arc::new(
+                OidcService::new(f.st.config.oidc.clone(), f.st.repo.clone(), f.st.services.auth.clone()).unwrap(),
+            ));
+            f.app = super::super::api::router(f.st.clone());
+        }
+        let b = begin(&f, None).await;
+        let email = "oidc-hosted@example.com";
+        let code = upstream(&f, &b, "new-hosted-account", json!({"email":email,"email_verified":true}));
+        let (status, _, response) = callback(&f, &b, &code, None, Some(&b.cookie)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+        assert!(f.st.repo.account_by_email(email).await.unwrap().is_none());
+    }
     f.cleanup().await;
 }

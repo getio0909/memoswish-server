@@ -164,7 +164,6 @@ async fn fixture_storage(quota_gate: Option<Arc<Gate>>, put_gate: Option<Arc<Gat
             jwt_secret: "a".repeat(32),
             jwt_ttl_secs: 3600,
             registration_open: false,
-            default_plan: "self_hosted".into(),
         },
     )
     .unwrap();
@@ -1419,7 +1418,6 @@ async fn import_privacy_admission_and_withdrawn_followup_recovery() {
             jwt_secret: "a".repeat(32),
             jwt_ttl_secs: 3600,
             registration_open: false,
-            default_plan: "free".into(),
         },
     )
     .unwrap()
@@ -1646,7 +1644,6 @@ async fn explanation_legacy_missing_budget_and_hosted_purpose_never_send() {
             jwt_secret: "a".repeat(32),
             jwt_ttl_secs: 3600,
             registration_open: false,
-            default_plan: "self_hosted".into(),
         },
     )
     .unwrap()
@@ -1788,7 +1785,6 @@ async fn explanation_success_cache_is_subject_revision_and_locale_bound() {
             jwt_secret: "a".repeat(32),
             jwt_ttl_secs: 3600,
             registration_open: true,
-            default_plan: "self_hosted".into(),
         },
     )
     .unwrap()
@@ -1841,13 +1837,7 @@ async fn explanation_production_fallbacks_enforce_the_complete_result_ceiling() 
         for mode in [DeploymentMode::SingleUser, DeploymentMode::MultiTenant] {
             f.services.auth = AuthService::new(
                 f.repo.clone(),
-                AuthConfig {
-                    mode,
-                    jwt_secret: "a".repeat(32),
-                    jwt_ttl_secs: 3600,
-                    registration_open: false,
-                    default_plan: "self_hosted".into(),
-                },
+                AuthConfig { mode, jwt_secret: "a".repeat(32), jwt_ttl_secs: 3600, registration_open: false },
             )
             .unwrap();
             for request_id in [None, Some(format!("{id_bytes}-{mode:?}-{}", "r".repeat(100)))] {

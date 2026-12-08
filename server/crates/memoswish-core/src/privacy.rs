@@ -1,7 +1,7 @@
 //! 隐私状态转换及服务端准入；调用方配置不能替代用户证据。
 use crate::{CoreError, CoreResult, Principal};
 use async_trait::async_trait;
-use memoswish_protocol::{PrivacyPolicy, PrivacyRecord, PrivacyState, PrivacyUpdate};
+use memoswish_protocol::{PrivacyPolicy, PrivacyRecord, PrivacyState, PrivacyUpdate, RegistrationConsent};
 
 pub const PURPOSES: &[&str] = &["external_ai", "external_tts", "diagnostics", "research"];
 
@@ -21,6 +21,44 @@ pub fn validate_policy(policy: &PrivacyPolicy) -> CoreResult<()> {
     Ok(())
 }
 
+/// 在开户前及持久化事务内使用同一套本人声明转换。
+pub fn registration_state(
+    policy: &PrivacyPolicy,
+    consent: Option<&RegistrationConsent>,
+    now: i64,
+) -> CoreResult<Option<PrivacyState>> {
+    if !policy.hosted {
+        return Ok(None);
+    }
+    let consent = consent
+        .filter(|c| {
+            !c.notice_version.is_empty()
+                && !c.terms_version.is_empty()
+                && c.notice_version == policy.notice_version
+                && c.terms_version == policy.terms_version
+        })
+        .ok_or(CoreError::RegistrationPolicyRequired)?;
+    if !policy.allowed_regions.contains(&consent.adult_region) || consent.adult_region.is_empty() {
+        return Err(CoreError::invalid("adult region eligibility declaration required"));
+    }
+    let mut state = PrivacyState::default();
+    for (kind, version, value) in [
+        ("notice", &consent.notice_version, ""),
+        ("terms", &consent.terms_version, ""),
+        ("age", &consent.notice_version, consent.adult_region.as_str()),
+    ] {
+        let update = PrivacyUpdate {
+            expected_revision: state.revision,
+            kind: kind.into(),
+            version: version.clone(),
+            decision: true,
+            value: value.into(),
+        };
+        transition(&mut state, policy, &update, now)?;
+    }
+    Ok(Some(state))
+}
+
 pub fn require_collection(state: &PrivacyState, policy: &PrivacyPolicy) -> CoreResult<()> {
     let has = |kind: &str, version: &str| {
         state.account_records.iter().any(|r| r.kind == kind && r.version == version && r.decision)
@@ -37,11 +75,15 @@ pub fn require_collection(state: &PrivacyState, policy: &PrivacyPolicy) -> CoreR
 pub fn require_purpose(state: &PrivacyState, policy: &PrivacyPolicy, purpose: &str) -> CoreResult<()> {
     require_collection(state, policy)?;
     let version =
-        policy.purpose_versions.get(purpose).ok_or_else(|| CoreError::Forbidden("purpose is not configured".into()))?;
-    if !state.purpose_records.iter().any(|r| r.kind == purpose && r.version == *version && r.decision) {
+        purpose_version(policy, purpose).ok_or_else(|| CoreError::Forbidden("purpose is not configured".into()))?;
+    if !state.purpose_records.iter().any(|r| r.kind == purpose && r.version == version && r.decision) {
         return Err(CoreError::Forbidden("current purpose grant required".into()));
     }
     Ok(())
+}
+
+pub fn purpose_version<'a>(policy: &'a PrivacyPolicy, purpose: &str) -> Option<&'a str> {
+    policy.purpose_versions.get(purpose).map(String::as_str)
 }
 
 pub fn transition(

@@ -364,7 +364,7 @@ jobs:
       queue: max
     permissions:
       contents: write
-      packages: write
+      packages: read
       attestations: read
     env:
       VERSION: ${{ needs.version.outputs.version }}

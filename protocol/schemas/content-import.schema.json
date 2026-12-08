@@ -352,6 +352,25 @@
           "description": "主标题（正面通常是要记住的对象或问题；背面可为空）。",
           "type": "string",
           "default": ""
+        },
+        "title_lang": {
+          "description": "主标题的独立发音语言。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "title_pronunciation_audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -383,6 +402,65 @@
         "accent"
       ]
     },
+    "CommunityAttributionNotice": {
+      "description": "相同署名正文可用于多个来源版本，摘要只对正文计算。",
+      "type": "object",
+      "properties": {
+        "attribution": {
+          "$ref": "#/$defs/PublicAttribution"
+        },
+        "origins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommunityFork"
+          }
+        }
+      },
+      "required": [
+        "origins",
+        "attribution"
+      ]
+    },
+    "CommunityDeckNotice": {
+      "description": "便携卡组独立保存所复制的公开版本和对应署名。",
+      "type": "object",
+      "properties": {
+        "attribution": {
+          "$ref": "#/$defs/PublicAttribution"
+        },
+        "origin": {
+          "$ref": "#/$defs/CommunityFork"
+        }
+      },
+      "required": [
+        "origin",
+        "attribution"
+      ]
+    },
+    "CommunityFork": {
+      "type": "object",
+      "properties": {
+        "public_deck_id": {
+          "type": "string"
+        },
+        "public_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "public_deck_id",
+        "public_version"
+      ]
+    },
+    "CommunityLicense": {
+      "type": "string",
+      "enum": [
+        "CC-BY-SA-4.0"
+      ]
+    },
     "ContentBlock": {
       "description": "卡面内容块。以 `type` 字段区分；客户端必须容忍未知的 `type`（跳过或降级为纯文本）。",
       "oneOf": [
@@ -390,6 +468,24 @@
           "description": "文本，支持轻量 Markdown（粗体、斜体、行内代码、链接）。",
           "type": "object",
           "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "text": {
               "type": "string"
             },
@@ -482,6 +578,24 @@
           "description": "引用 / 名言。",
           "type": "object",
           "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "source": {
               "type": [
                 "string",
@@ -729,6 +843,24 @@
             "$ref": "#/$defs/Card"
           }
         },
+        "community_notice": {
+          "description": "卡组级社区来源；删卡或导出空卡组时仍保留完整署名。",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommunityDeckNotice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "community_notices": {
+          "description": "顶层通知之外的逐版署名，以署名正文的 SHA-256 为键。",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/CommunityAttributionNotice"
+          }
+        },
         "deck": {
           "description": "卡组定义。",
           "$ref": "#/$defs/Deck"
@@ -898,6 +1030,62 @@
         "bytes",
         "sha256",
         "data_base64"
+      ]
+    },
+    "PublicAttribution": {
+      "type": "object",
+      "properties": {
+        "author": {
+          "$ref": "#/$defs/PublicAuthor"
+        },
+        "credits": {
+          "type": "string"
+        },
+        "license": {
+          "$ref": "#/$defs/CommunityLicense"
+        },
+        "modification_note": {
+          "type": "string"
+        },
+        "rights_statement": {
+          "type": "string"
+        },
+        "source_url": {
+          "description": "复制时由来源实例填入的公开分享页；旧副本可能缺少该字段。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "author",
+        "license",
+        "credits",
+        "sources",
+        "rights_statement",
+        "modification_note"
+      ]
+    },
+    "PublicAuthor": {
+      "type": "object",
+      "properties": {
+        "pseudonym": {
+          "type": "string"
+        },
+        "public_author_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "public_author_id",
+        "pseudonym"
       ]
     },
     "TtsTrack": {

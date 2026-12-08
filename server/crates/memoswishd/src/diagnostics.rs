@@ -85,9 +85,17 @@ fn envelope(report: &DiagnosticReport, event_id: &str) -> CoreResult<String> {
         serde_json::json!({"type":"event","length":event.len()})
     ))
 }
+fn forwarding_available_in_role(st: &AppState) -> bool {
+    st.config.role.executes() && st.config.diagnostic_forwarding.enabled
+}
+
+pub(crate) fn forwarding_enabled(st: &AppState) -> bool {
+    forwarding_available_in_role(st)
+        && st.config.diagnostic_forwarding.validate(st.services.auth.privacy_policy()).is_ok()
+}
+
 pub(crate) async fn forward(st: &AppState, p: &Principal, report: &DiagnosticReport) {
-    let config = &st.config.diagnostic_forwarding;
-    if !config.enabled || config.validate(st.services.auth.privacy_policy()).is_err() {
+    if !forwarding_enabled(st) {
         return;
     }
     let owned = st.clone();
@@ -103,7 +111,7 @@ pub(crate) fn spawn_forwarding(
     st: &AppState,
     operation: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    if !st.config.role.executes() || !st.config.diagnostic_forwarding.enabled {
+    if !forwarding_available_in_role(st) {
         return None;
     }
     let lifecycle = st.health.lifecycle.clone();
@@ -131,6 +139,7 @@ async fn forward_owned(st: &AppState, p: &Principal, report: &DiagnosticReport) 
         return;
     };
     let Ok(client) = reqwest::Client::builder()
+        .use_preconfigured_tls(memoswish_core::outbound_tls::client_config())
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(std::time::Duration::from_secs(5))

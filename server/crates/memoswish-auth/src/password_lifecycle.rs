@@ -56,6 +56,14 @@ impl AuthService {
         }
         Ok(())
     }
+    fn password_challenge_mail(&self) -> Option<&dyn PasswordMail> {
+        self.password_mail.as_deref().filter(|_| self.password_enabled)
+    }
+
+    pub fn password_email_enabled(&self) -> bool {
+        self.password_challenge_mail().is_some()
+    }
+
     pub(crate) async fn verified_password(&self, email: &str, password: &str) -> CoreResult<PasswordSnapshot> {
         self.require_password_profile()?;
         self.passwords.validate_input(password)?;
@@ -70,7 +78,7 @@ impl AuthService {
         Ok(proof)
     }
     async fn send_password_challenge(&self, proof: &PasswordSnapshot, purpose: ChallengePurpose) -> CoreResult<()> {
-        let Some(mail) = &self.password_mail else { return Ok(()) };
+        let Some(mail) = self.password_challenge_mail() else { return Ok(()) };
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| CoreError::internal("OS randomness unavailable"))?;
         let token = URL_SAFE_NO_PAD.encode(bytes);
@@ -101,9 +109,7 @@ impl AuthService {
     }
     pub async fn request_password_reset(&self, r: &PasswordEmailRequest) -> CoreResult<PasswordRequestAccepted> {
         let email = normalized_email(&r.email)?;
-        if self.password_enabled
-            && let Some(mail) = &self.password_mail
-        {
+        if let Some(mail) = self.password_challenge_mail() {
             let mut bytes = [0; 32];
             getrandom::fill(&mut bytes).map_err(|_| CoreError::internal("OS randomness unavailable"))?;
             let token = URL_SAFE_NO_PAD.encode(bytes);
@@ -171,7 +177,7 @@ impl AuthService {
         Ok(PasswordStatus {
             password_enabled: self.password_enabled && !p.password_hash.is_empty(),
             email_verified: p.verified,
-            mail_available: self.password_mail.is_some(),
+            mail_available: self.password_email_enabled(),
         })
     }
 }
@@ -205,7 +211,6 @@ mod tests {
                 jwt_secret: "s".repeat(32),
                 jwt_ttl_secs: 3600,
                 registration_open: true,
-                default_plan: "free".into(),
             },
         )
         .unwrap()
@@ -215,6 +220,7 @@ mod tests {
                 email: "user@test.invalid".into(),
                 password: "password-old-123".into(),
                 display_name: "Learner".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await

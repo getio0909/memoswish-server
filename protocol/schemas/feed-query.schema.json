@@ -18,6 +18,13 @@
         "null"
       ]
     },
+    "include_community": {
+      "description": "仅显式为真时允许返回带标签的混排页。",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "limit": {
       "description": "每页数量，默认 10，最大 50。",
       "type": [
@@ -29,6 +36,13 @@
     },
     "mode": {
       "description": "preview 返回不可学习的预览页，缺省为普通学习页。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "preferred_community_language": {
+      "description": "混排中新发现的卡组优先采用此界面语言。",
       "type": [
         "string",
         "null"

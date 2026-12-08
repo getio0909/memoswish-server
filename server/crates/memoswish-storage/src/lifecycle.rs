@@ -237,6 +237,7 @@ macro_rules! lifecycle_impl {
                     tx: &mut sqlx::Transaction<'_, $db>,
                     tenant: &str,
                 ) -> CoreResult<ErasureJob> {
+                    Self::community_erase(tx, Some(tenant), None).await?;
                     Self::speech_erase_tenant(tx, tenant).await?;
                     Self::import_erase(tx, tenant, None).await?;
                     Self::explanation_erase(tx, tenant, None).await?;

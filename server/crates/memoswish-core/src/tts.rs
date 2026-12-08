@@ -1,10 +1,30 @@
 //! TTS 引擎抽象：必须返回逐词时间戳，驱动客户端卡拉 OK 字幕。
 
 use async_trait::async_trait;
-use memoswish_protocol::WordTimestamp;
+use memoswish_protocol::{CardFace, WordTimestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreResult;
+
+/// 去除轻量 Markdown 标记，得到适合朗读的纯文本。
+pub fn strip_markdown(text: &str) -> String {
+    text.chars().filter(|c| !matches!(c, '*' | '_' | '`' | '#' | '>')).collect::<String>().trim().to_string()
+}
+
+/// 服务端的默认旁白文本。保存失效判断与生成旁白共用同一规则。
+pub fn default_narration_text(front: &CardFace, template: &str) -> String {
+    let title = strip_markdown(&front.title);
+    if matches!(template, "quote" | "qa") {
+        return title;
+    }
+    let blocks: Vec<_> = front
+        .blocks
+        .iter()
+        .filter_map(|block| block.speakable_text().map(strip_markdown))
+        .filter(|text| !text.is_empty())
+        .collect();
+    if blocks.is_empty() { title } else { format!("{title}. {}", blocks.join(". ")) }
+}
 
 /// 尚未开始执行的合成；持有准入资源，丢弃即释放，轮询后由实际执行所有者接管。
 pub type PreparedSpeech<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = CoreResult<TtsOutput>> + Send + 'a>>;

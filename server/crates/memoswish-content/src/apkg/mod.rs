@@ -98,6 +98,8 @@ pub struct PreparedApkg {
 impl PreparedApkg {
     pub fn work(&self) -> CoreResult<memoswish_core::imports::ImportWork> {
         Ok(memoswish_core::imports::ImportWork {
+            community_notice: None,
+            community_notices: Default::default(),
             deck: self.report.deck.clone(),
             cards: self.cards.clone(),
             media: self

@@ -47,6 +47,7 @@ impl S3Store {
             }
         }
         let client = reqwest::Client::builder()
+            .use_preconfigured_tls(memoswish_core::outbound_tls::client_config())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(60))
             .build()

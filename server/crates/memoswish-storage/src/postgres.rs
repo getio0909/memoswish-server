@@ -1,4 +1,4 @@
-//! PostgreSQL 实现：商业 SaaS 必选、自托管可选后端。
+//! PostgreSQL 实现：横向部署必选、单实例可选后端。
 //!
 //! 与 SQLite 实现保持行为一致，二者共享 `conformance` 测试套件。
 
@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use memoswish_core::content::{CardMutation, check_revision, next_revision};
 use memoswish_core::repo::*;
 use memoswish_core::{CoreError, CoreResult, Role};
-use memoswish_protocol::{BgmTrack, Card, Deck, ImplicitFeedback};
+use memoswish_protocol::{BgmTrack, Card, Deck, FeedItem, ImplicitFeedback};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row};
@@ -54,11 +54,30 @@ impl PostgresRepository {
         Self::connect_mode(opts, max_connections, false).await
     }
 
-    async fn connect_mode(opts: PgConnectOptions, max_connections: u32, migrate: bool) -> CoreResult<Self> {
+    pub(crate) async fn connect_mode(opts: PgConnectOptions, max_connections: u32, migrate: bool) -> CoreResult<Self> {
+        Self::connect_options(opts, max_connections, migrate, None).await
+    }
+
+    pub(crate) async fn connect_for_upgrade(
+        url: &str,
+        max_connections: u32,
+        persist_policy: Option<crate::PersistResourcePolicy<'_>>,
+    ) -> CoreResult<Self> {
+        let opts = PgConnectOptions::from_str(url).map_err(db_err)?;
+        Self::connect_options(opts, max_connections, true, persist_policy).await
+    }
+
+    async fn connect_options(
+        opts: PgConnectOptions,
+        max_connections: u32,
+        migrate: bool,
+        persist_policy: Option<crate::PersistResourcePolicy<'_>>,
+    ) -> CoreResult<Self> {
+        memoswish_core::outbound_tls::ensure_default_provider();
         let pool =
             PgPoolOptions::new().max_connections(max_connections.max(1)).connect_with(opts).await.map_err(db_err)?;
         if migrate {
-            Self::migrate(&pool).await?;
+            Self::migrate(&pool, persist_policy).await?;
         } else {
             let mut connection = pool.acquire().await.map_err(db_err)?;
             crate::migrations::validate_runtime(&mut *connection, &sqlx::migrate!("./migrations/postgres")).await?;
@@ -99,22 +118,36 @@ impl PostgresRepository {
         Ok(tx)
     }
 
-    async fn migrate(pool: &PgPool) -> CoreResult<()> {
-        let migrator = sqlx::migrate!("./migrations/postgres");
+    async fn migrate(pool: &PgPool, persist_policy: Option<crate::PersistResourcePolicy<'_>>) -> CoreResult<()> {
+        use crate::migrations::*;
+        use sqlx::migrate::Migrate;
+
+        let mut migrator = sqlx::migrate!("./migrations/postgres");
+        let mut connection = pool.acquire().await.map_err(db_err)?;
+        // 与 SQLx 使用同一迁移锁；失败或取消时丢弃持锁连接。
+        connection.close_on_drop();
+        connection.lock().await.map_err(migration_failed)?;
+        migrator.set_locking(false);
         let history_exists: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
-            .fetch_one(pool)
+            .fetch_one(&mut *connection)
             .await
             .map_err(db_err)?;
         if history_exists {
             let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-                .fetch_all(pool)
+                .fetch_all(&mut *connection)
                 .await
                 .map_err(db_err)?;
-            crate::migrations::validate_history(&migrator, &applied)?;
+            validate_history(&migrator, &applied)?;
+            if pending_plan_retirement(&applied)
+                && let Some(persist) = persist_policy
+            {
+                // 保留会话迁移锁，在提交 0043 前固定并核验共享策略。
+                validate_marker_history(&mut *connection, &migrator).await?;
+                persist.await?;
+            }
         }
-        migrator.run(pool)
-            .await
-            .map_err(|e| CoreError::internal(format!("migration failed: {e}; use the canonical main migration history; restore a supported backup for unpublished WIP databases")))
+        migrator.run_direct(&mut *connection).await.map_err(migration_failed)?;
+        connection.unlock().await.map_err(migration_failed)
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -424,6 +457,8 @@ impl ContentRepo for PostgresRepository {
 
     async fn delete_deck(&self, tenant_id: &str, deck_id: &str) -> CoreResult<bool> {
         let mut tx = self.content_write(tenant_id).await?;
+        Self::forget_community_fork(&mut tx, tenant_id, deck_id).await?;
+        Self::forget_pronunciation_deck(&mut tx, tenant_id, deck_id).await?;
         sqlx::query("DELETE FROM cards WHERE tenant_id = $1 AND deck_id = $2")
             .bind(tenant_id)
             .bind(deck_id)
@@ -493,9 +528,9 @@ impl ContentRepo for PostgresRepository {
                 .await
                 .map_err(db_err)?;
             let deck = row.as_ref().map(row_to_deck);
-            let previous_revision = current.as_ref().map(|c| c.revision);
+            let previous = current.as_ref().map(|c| (c.revision, c.deck_id.clone()));
             let card = change.apply(current, deck.as_ref(), Utc::now())?;
-            match previous_revision {
+            match previous {
                 None => {
                     sqlx::query("INSERT INTO cards (id, tenant_id, deck_id, template, revision, body, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
                         .bind(&card.id).bind(tenant_id).bind(&card.deck_id).bind(&card.template)
@@ -503,7 +538,7 @@ impl ContentRepo for PostgresRepository {
             .bind(card.created_at).bind(card.updated_at)
                         .execute(&mut *tx).await.map_err(db_err)?;
                 }
-                Some(revision) => {
+                Some((revision, source_deck)) => {
                     let changed = sqlx::query("UPDATE cards SET deck_id=$1, template=$2, revision=revision+1, body=$3, updated_at=$4 WHERE tenant_id=$5 AND id=$6 AND revision=$7")
                         .bind(&card.deck_id).bind(&card.template).bind(Json(&card))
                         .bind(card.updated_at)
@@ -511,6 +546,7 @@ impl ContentRepo for PostgresRepository {
                     if changed.rows_affected() != 1 {
                         return Err(CoreError::Conflict(format!("card changed; current revision {revision}")));
                     }
+                    Self::copy_moved_card_notice_tx(&mut tx, tenant_id, &source_deck, &card).await?;
                 }
             }
             out.push(card);
@@ -571,6 +607,7 @@ impl ContentRepo for PostgresRepository {
             return Ok(false);
         };
         check_revision(expected_revision, revision as u32)?;
+        Self::forget_pronunciation_card(&mut tx, tenant_id, card_id).await?;
         let res = sqlx::query("DELETE FROM cards WHERE tenant_id=$1 AND id=$2 AND revision=$3")
             .bind(tenant_id)
             .bind(card_id)
@@ -845,7 +882,7 @@ impl ReviewRepo for PostgresRepository {
         body.map(|s| serde_json::from_str(&s).map_err(CoreError::internal)).transpose()
     }
 
-    async fn authorize_feed_preview(&self, p: &memoswish_core::Principal) -> CoreResult<()> {
+    async fn prepare_feed_preview(&self, p: &memoswish_core::Principal, items: &mut [FeedItem]) -> CoreResult<()> {
         p.require(memoswish_core::Permission::FeedRead)?;
         let mut tx = self.learning_write_tx(&p.tenant_id, &p.user_id, Some(p.credential_generations()?)).await?;
         Self::learning_principal_tx(&mut tx, p).await?;
@@ -858,7 +895,7 @@ impl ReviewRepo for PostgresRepository {
         if !memoswish_core::Role::parse(&role)?.allows(memoswish_core::Permission::FeedRead) {
             return Err(CoreError::Forbidden("current role cannot read feed".into()));
         }
-        Ok(())
+        Self::verify_feed_report_targets(&mut tx, &p.tenant_id, items).await
     }
 
     async fn expire_feed_sessions(&self, limit: u32) -> CoreResult<u64> {
@@ -1968,13 +2005,15 @@ impl PostgresRepository {
             let Some(card) = card else {
                 return Ok(LearningEventOutcome::MissingCard);
             };
-            if card.get::<String, _>("publication") != "published" {
-                return Ok(LearningEventOutcome::MissingCard);
-            }
             // 重复事件已经恢复；新事件在同一个接受事务核验不可变绑定。
             let body: Option<String> = sqlx::query_scalar("SELECT body FROM feed_deliveries WHERE tenant_id=$1 AND user_id=$2 AND session_id=$3 AND slot=$4")
                 .bind(&rec.tenant_id).bind(&rec.user_id).bind(&rec.session_id).bind(i64::try_from(rec.event.slot).unwrap_or(-1))
                 .fetch_optional(&mut *tx).await?;
+            // 已归档的卡只接受归档前实际投递的反馈，旧会话的槽位范围不能证明绑定。
+            let publication: String = card.get("publication");
+            if publication != "published" && !(publication == "archived" && body.is_some()) {
+                return Ok(LearningEventOutcome::MissingCard);
+            }
             let legacy_limit: Option<i64> = sqlx::query_scalar("SELECT COALESCE(attribution_start_slot,next_slot) FROM feed_sessions WHERE tenant_id=$1 AND user_id=$2 AND id=$3")
                 .bind(&rec.tenant_id).bind(&rec.user_id).bind(&rec.session_id).fetch_optional(&mut *tx).await?;
             if !crate::learning::valid_delivery(rec, body.as_deref(), legacy_limit, principal.is_none())? {

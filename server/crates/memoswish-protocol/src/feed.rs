@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::card::{AssetRef, Card};
+use crate::{CommunityCardTarget, PublicDeckSnapshot};
 
 /// 某张卡进入信息流的原因（可变奖赏机制的可观测性）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -29,6 +30,9 @@ pub struct FeedItem {
     pub slot: u64,
     pub reason: FeedReason,
     pub card: Card,
+    /// 当前投递修订经服务端副本映射核验后的逐卡报告目标。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community_report_target: Option<CommunityCardTarget>,
     /// 用户对此卡当前的记忆可提取率估计（0~1），新卡为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrievability: Option<f32>,
@@ -75,6 +79,12 @@ pub struct FeedPage {
 /// `GET /v1/feed` 查询参数。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
 pub struct FeedQuery {
+    /// 仅显式为真时允许返回带标签的混排页。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_community: Option<bool>,
+    /// 混排中新发现的卡组优先采用此界面语言。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_community_language: Option<String>,
     /// preview 返回不可学习的预览页，缺省为普通学习页。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
@@ -95,6 +105,13 @@ pub struct FeedQuery {
     pub deck_id: Option<String>,
 }
 
+impl FeedQuery {
+    /// 工作区复习、旧客户端和账户本人选择均排除公开预览。
+    pub fn allows_community_previews(&self, preferences: &crate::AccountFeedPreferences) -> bool {
+        self.include_community == Some(true) && self.deck_id.is_none() && !preferences.only_own_knowledge
+    }
+}
+
 /// 学习统计（`GET /v1/stats` 与 MCP `learning_stats`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LearningStats {
@@ -105,4 +122,42 @@ pub struct LearningStats {
     /// 已学卡片的平均当前可提取率（0~1）。
     pub average_retrievability: f32,
     pub total_exposures: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "item_kind", rename_all = "snake_case")]
+pub enum MixedFeedItem {
+    Learning(Box<FeedItem>),
+    CommunityPreview(Box<CommunityPreview>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityPreview {
+    pub public_deck_id: String,
+    pub public_version: u32,
+    pub card_index: u32,
+    pub snapshot: PublicDeckSnapshot,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schemars(required)]
+    pub delivery_id: (),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AnonymousCommunityFeed {
+    pub items: Vec<CommunityPreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MixedFeedPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_version: Option<String>,
+    pub session_id: String,
+    pub items: Vec<MixedFeedItem>,
+    pub next_cursor: String,
+    pub prefetch: PrefetchManifest,
+    pub generated_at: DateTime<Utc>,
 }

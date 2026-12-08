@@ -113,7 +113,11 @@ impl ContentService {
             card_count: 0,
             created_at: Utc::now(),
         };
-        self.repo.insert_deck(&p.tenant_id, &deck).await?;
+        if p.via == "session" {
+            self.repo.insert_authored_deck(&p.tenant_id, p, &deck).await?;
+        } else {
+            self.repo.insert_deck(&p.tenant_id, &deck).await?;
+        }
         Ok(deck)
     }
 
@@ -243,10 +247,16 @@ impl ContentService {
     pub async fn export_deck(&self, p: &Principal, deck_id: &str) -> CoreResult<DeckPack> {
         p.require(Permission::ContentRead)?;
         let mut deck = self.get_deck(p, deck_id).await?;
-        let cards =
+        let mut cards =
             self.repo.visible_cards(&p.tenant_id, Some(deck_id), p.can(Permission::ContentWrite), 5_000, 0).await?;
         deck.card_count = cards.len() as u32;
+        let (primary, versions, imported) = self.repo.deck_notices(&p.tenant_id, deck_id).await?;
+        let community_notice = primary.or_else(|| memoswish_core::community::legacy_deck_notice(&cards));
+        let community_notices =
+            memoswish_core::community::export_deck_notices(community_notice.as_ref(), versions, imported, &mut cards)?;
         Ok(DeckPack {
+            community_notice,
+            community_notices,
             version: if cards.iter().any(memoswish_core::bgm::has_media_metadata) {
                 "1.2"
             } else if cards.iter().any(|c| c.content.is_some()) {
@@ -282,7 +292,7 @@ impl ContentService {
         p.require(Permission::ContentRead)?;
         let card = self.get_card(p, card_id).await?;
         // 先保留权限与租户查找语义，再在任何外部调用前检查角色权限。
-        if !self.execute_external_ai && self.ai.external_enabled() {
+        if !self.execute_external_ai && self.ai.external_provider_configured() {
             return Err(CoreError::Unavailable("external explanation execution is not available in this role".into()));
         }
         crate::explain::validate_input(&card, req)?;

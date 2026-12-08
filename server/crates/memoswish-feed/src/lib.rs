@@ -5,6 +5,7 @@
 //! 3. [`engine`]：按“到期 / 新卡 / 强化 / 惊喜”四个桶 + 可变奖赏随机调度生成无限信息流与预加载清单。
 
 mod candidates;
+pub mod community_mix;
 mod coordinator;
 pub mod engine;
 pub mod fsrs;

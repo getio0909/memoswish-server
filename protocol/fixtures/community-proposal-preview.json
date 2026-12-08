@@ -1,0 +1,93 @@
+{
+  "client_label": "Example client",
+  "omitted_items": [
+    "image"
+  ],
+  "receipt": {
+    "confirmation_url": "https://example.com/community/confirm/proposal-7",
+    "expires_at": "2026-09-21T16:13:20Z",
+    "proposal_id": "proposal-7",
+    "snapshot_digest": "4d16b9784ddbfccbebe120a97fe6b4d17bb050a930282a6e5549986a1981b5dc"
+  },
+  "snapshot": {
+    "attribution": {
+      "author": {
+        "pseudonym": "Paper Kite",
+        "public_author_id": "author-8c9"
+      },
+      "credits": "Paper Kite",
+      "license": "CC-BY-SA-4.0",
+      "modification_note": "Added a table",
+      "rights_statement": "Original text and examples",
+      "sources": [
+        "Original lesson"
+      ]
+    },
+    "bgm_preset_id": "bgm_calm_pad",
+    "cards": [
+      {
+        "back": [
+          {
+            "highlight_lines": [
+              1
+            ],
+            "language": "text",
+            "source": "s * s",
+            "type": "code"
+          },
+          {
+            "lang": "en-US",
+            "source": "Lesson notes",
+            "text": "Multiply side by side.",
+            "type": "quote"
+          },
+          {
+            "items": [
+              "Measure a side",
+              "Square it"
+            ],
+            "ordered": true,
+            "type": "list"
+          },
+          {
+            "header": [
+              "Side",
+              "Area"
+            ],
+            "rows": [
+              [
+                "3",
+                "9"
+              ]
+            ],
+            "type": "table"
+          }
+        ],
+        "front": [
+          {
+            "text": "How do we find the area?",
+            "title_lang": "en-US",
+            "type": "text"
+          },
+          {
+            "display": true,
+            "latex": "s^2",
+            "type": "math"
+          }
+        ]
+      }
+    ],
+    "description": "A short geometry lesson",
+    "difficulty": "introductory",
+    "language": "en",
+    "tags": [
+      "geometry"
+    ],
+    "title": "Squares"
+  },
+  "target": {
+    "action": "update",
+    "expected_version": 1,
+    "public_deck_id": "public-deck-7"
+  }
+}

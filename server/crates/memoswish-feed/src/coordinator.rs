@@ -50,6 +50,11 @@ impl Coordinator {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_deadline(deadline: Duration) -> Self {
+        Self { deadline, ..Self::default() }
+    }
+
+    #[cfg(test)]
     pub(crate) fn registered(&self) -> usize {
         self.entries.lock().unwrap().values().map(|entry| entry.admitted).sum()
     }
@@ -121,7 +126,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn overflow_and_deadline_release_registration() {
-        let coordinator = Arc::new(Coordinator { deadline: Duration::ZERO, ..Default::default() });
+        let coordinator = Arc::new(Coordinator::with_deadline(Duration::ZERO));
         let holder = coordinator.acquire("t", "u").await.unwrap();
         assert!(matches!(coordinator.acquire("t", "u").await, Err(CoreError::Unavailable(_))));
         assert_eq!(coordinator.registered(), 1);

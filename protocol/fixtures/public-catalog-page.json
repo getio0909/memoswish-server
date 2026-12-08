@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "added_by_count": 3,
+      "author": {
+        "pseudonym": "Paper Kite",
+        "public_author_id": "author-8c9"
+      },
+      "card_count": 1,
+      "description": "A short geometry lesson",
+      "difficulty": "introductory",
+      "language": "en",
+      "public_deck_id": "public-deck-7",
+      "public_version": 2,
+      "search_match": {
+        "matching_card_count": 1,
+        "snippets": [
+          "How do we find the area?"
+        ]
+      },
+      "tags": [
+        "geometry"
+      ],
+      "title": "Squares"
+    }
+  ],
+  "next_cursor": "catalog-next"
+}

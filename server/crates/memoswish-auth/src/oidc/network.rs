@@ -44,6 +44,7 @@ pub async fn client(p: &OidcProvider, endpoint: &str) -> CoreResult<reqwest::Cli
         return Err(CoreError::invalid("OIDC endpoint resolved to a prohibited address"));
     }
     reqwest::Client::builder()
+        .use_preconfigured_tls(memoswish_core::outbound_tls::client_config())
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))

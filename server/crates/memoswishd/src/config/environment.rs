@@ -52,18 +52,31 @@ pub(super) fn merge(cfg: &Config, var: &impl Fn(&str) -> Option<String>) -> anyh
 
 pub(super) fn merge_current(cfg: &Config) -> anyhow::Result<Config> {
     reject_legacy_names(std::env::vars_os().map(|(key, _)| key))?;
-    for (key, value) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("MEMOSWISH_") {
-            let key = key.to_str().ok_or_else(|| anyhow::anyhow!("non-Unicode product environment name"))?;
-            let known = ALIASES.iter().any(|(alias, _, _)| *alias == key);
-            anyhow::ensure!(known || TOOL_VARIABLES.contains(&key), "unknown product environment variable");
-            anyhow::ensure!(value.to_str().is_some(), "non-Unicode product environment value");
-        }
-    }
+    validate_product_names(std::env::vars_os())?;
     if std::env::var_os("DATABASE_URL").is_some_and(|v| v.to_str().is_none()) {
         anyhow::bail!("non-Unicode database environment value");
     }
     merge(cfg, &|key| std::env::var(key).ok())
+}
+
+const ELEVENLABS_SECRET: &str = "MEMOSWISH_ELEVENLABS_KEY";
+
+fn validate_product_names(
+    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> anyhow::Result<()> {
+    for (key, value) in vars {
+        if key.to_string_lossy().starts_with("MEMOSWISH_") {
+            let key = key.to_str().ok_or_else(|| anyhow::anyhow!("non-Unicode product environment name"))?;
+            let known = ALIASES.iter().any(|(alias, _, _)| *alias == key);
+            // ElevenLabs 凭据由适配器直接读取，配置层只允许该环境变量名通过。
+            anyhow::ensure!(
+                known || key == ELEVENLABS_SECRET || TOOL_VARIABLES.contains(&key),
+                "unknown product environment variable"
+            );
+            anyhow::ensure!(value.to_str().is_some(), "non-Unicode product environment value");
+        }
+    }
+    Ok(())
 }
 
 // 此清单只登记仓库工具和客户端变量；它们不参与 daemon 配置覆盖。
@@ -107,6 +120,11 @@ const ALIASES: &[(&str, &str, &str)] = &[
     ("MEMOSWISH_SMTP_FROM", "smtp.from", "str"),
     ("MEMOSWISH_PROFILE", "profile", "str"),
     ("MEMOSWISH_ROLE", "role", "str"),
+    ("MEMOSWISH_MONTHLY_TTS_CHARS", "resource_policy.monthly_tts_chars", "i64"),
+    ("MEMOSWISH_MONTHLY_MCP_CALLS", "resource_policy.monthly_mcp_calls", "i64"),
+    ("MEMOSWISH_MONTHLY_CARD_WRITES", "resource_policy.monthly_card_writes", "i64"),
+    ("MEMOSWISH_ACKNOWLEDGE_UNLIMITED", "resource_policy.acknowledge_unlimited", "bool"),
+    ("MEMOSWISH_AGENT_PROPOSALS_PER_15_MINUTES", "resource_policy.agent_proposals_per_15_minutes", "u64"),
     ("MEMOSWISH_IMPORT_STAGING_LIMIT", "import_staging_limit", "i64"),
     ("MEMOSWISH_TENANT_ASSET_QUOTA_BYTES", "tenant_asset_quota_bytes", "u64"),
     ("MEMOSWISH_TENANT_IMPORT_QUOTA_BYTES", "tenant_import_quota_bytes", "i64"),
@@ -147,11 +165,36 @@ const ALIASES: &[(&str, &str, &str)] = &[
     ("MEMOSWISH_S3_PUBLIC_BASE_URL", "object_store.s3.public_base_url", "str"),
     ("MEMOSWISH_S3_PRESIGN_TTL_SECS", "object_store.s3.presign_ttl_secs", "u64"),
     ("MEMOSWISH_CORS_ORIGINS_JSON", "cors_origins", "json"),
+    ("MEMOSWISH_LEGAL_ENABLED", "legal.enabled", "bool"),
+    ("MEMOSWISH_LEGAL_PUBLIC_BASE_URL", "legal.public_base_url", "str"),
+    ("MEMOSWISH_LEGAL_ACCEPTABLE_USE_VERSION", "legal.acceptable_use_version", "str"),
+    ("MEMOSWISH_LEGAL_EFFECTIVE_DATE", "legal.effective_date", "str"),
+    ("MEMOSWISH_LEGAL_OPERATOR_NAME", "legal.operator_name", "str"),
+    ("MEMOSWISH_LEGAL_OPERATOR_CONTACT", "legal.operator_contact", "str"),
+    ("MEMOSWISH_LEGAL_REPORT_CONTACT", "legal.report_contact", "str"),
+    ("MEMOSWISH_LEGAL_SERVICE_REGION", "legal.service_region", "str"),
+    ("MEMOSWISH_LEGAL_SHUTDOWN_NOTICE_DAYS", "legal.shutdown_notice_days", "u64"),
+    ("MEMOSWISH_LEGAL_BACKUP_MAX_AGE_DAYS", "legal.retention.backup_max_age_days", "u64"),
+    ("MEMOSWISH_LEGAL_ACCESS_LOG_DAYS", "legal.retention.access_log_days", "u64"),
+    ("MEMOSWISH_LEGAL_EXPIRED_AUTH_METADATA_DAYS", "legal.retention.expired_auth_metadata_days", "u64"),
+    ("MEMOSWISH_LEGAL_ERASURE_TARGET_DAYS", "legal.retention.erasure_target_days", "u64"),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn documented_elevenlabs_key_passes_validation_without_becoming_config_data() {
+        let cfg = Config::parse(
+            "mode='multi_tenant'\n[tts.elevenlabs]\napi_key_env='MEMOSWISH_ELEVENLABS_KEY'\n[tts.elevenlabs.voices]\nen='test-voice'",
+        ).unwrap();
+        validate_product_names([(ELEVENLABS_SECRET.into(), "SYNTHETIC_SECRET".into())]).unwrap();
+        assert!(validate_product_names([("MEMOSWISH_ELEVENLABS_KEY_TYPO".into(), "unused".into())]).is_err());
+        let effective = merge(&cfg, &|key| (key == ELEVENLABS_SECRET).then(|| "SYNTHETIC_SECRET".into())).unwrap();
+        assert_eq!(effective.tts.elevenlabs.as_ref().unwrap().api_key_env.as_deref(), Some(ELEVENLABS_SECRET));
+        assert!(!toml::to_string(&effective).unwrap().contains("SYNTHETIC_SECRET"));
+    }
 
     #[test]
     fn signup_guards_have_compatible_defaults_and_typed_overrides() {
@@ -179,6 +222,36 @@ mod tests {
             "[admission]\npassword_source_refill_secs=0",
         ] {
             assert!(Config::parse(input).unwrap().validate().is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn resource_policy_rejects_unknown_keys_and_validates_typed_overrides() {
+        let cfg =
+            Config::parse_with_env("[resource_policy]\nmonthly_tts_chars=50\nmonthly_mcp_calls=12", &|key| match key {
+                "MEMOSWISH_MONTHLY_CARD_WRITES" => Some("0".into()),
+                "MEMOSWISH_MONTHLY_MCP_CALLS" => Some(i64::MAX.to_string()),
+                "MEMOSWISH_AGENT_PROPOSALS_PER_15_MINUTES" => Some("4".into()),
+                _ => None,
+            })
+            .unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.resource_policy.monthly_tts_chars, Some(50));
+        assert_eq!(cfg.resource_policy.monthly_mcp_calls, Some(i64::MAX));
+        assert_eq!(cfg.resource_policy.monthly_card_writes, Some(0));
+        assert_eq!(cfg.resource_policy.agent_proposals_per_15_minutes, 4);
+        assert!(Config::parse("[resource_policy]\nmonthly_card_write=2").is_err());
+        for input in [
+            "monthly_tts_chars=-1",
+            "monthly_mcp_calls=-1",
+            "monthly_mcp_calls=10\nacknowledge_unlimited=true",
+            "monthly_card_writes=-1",
+            "agent_proposals_per_15_minutes=11",
+        ] {
+            assert!(Config::parse(&format!("[resource_policy]\n{input}")).unwrap().validate().is_err());
+        }
+        for value in ["", "unset", "9223372036854775808"] {
+            assert!(merge(&cfg, &|key| (key == "MEMOSWISH_MONTHLY_MCP_CALLS").then(|| value.into())).is_err());
         }
     }
 

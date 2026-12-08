@@ -380,8 +380,9 @@ test('real stop/restore preserves login, existing JWT, media, reviews, pending c
     restoredServer = undefined;
     assert(!fs.existsSync(path.join(freshData, 'assets/tenants/c13-erased/late.wav')), 'startup cleanup must remove late erased assets');
     assert.equal(sql(freshData, "SELECT COUNT(*) FROM erased_tenants WHERE tenant_id='c13-erased';"), '1');
-    const rejected = spawnSync('sqlite3', [path.join(freshData, 'learntok.db'), "INSERT INTO decks VALUES('blocked','c13-erased','blocked','','en','[]','now');"], { encoding: 'utf8' });
+    const rejected = spawnSync('sqlite3', [path.join(freshData, 'learntok.db'), "INSERT INTO decks(id,tenant_id,title,description,language,tags,created_at) VALUES('blocked','c13-erased','blocked','','en','[]','now');"], { encoding: 'utf8' });
     assert.notEqual(rejected.status, 0, 'restored tombstone must reject resurrection');
+    assert.match(rejected.stderr, /tenant erased/);
     restoredServer = await start(freshData, single);
     const recoveredMedia = await fetch(`${restoredServer.url}${mediaPath}`);
     assert.equal(recoveredMedia.status, 200);

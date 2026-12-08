@@ -351,7 +351,6 @@ async fn eof_retains_import(pause_publication: bool) {
                 jwt_secret: "s".repeat(32),
                 jwt_ttl_secs: 3600,
                 registration_open: false,
-                default_plan: "self_hosted".into(),
             },
         )
         .unwrap()
@@ -563,6 +562,7 @@ async fn authenticated_stdio_imports_replay_with_original_credential_evidence() 
                 email: "import@example.com".into(),
                 password: "fixture-password".into(),
                 display_name: "Importer".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await

@@ -31,10 +31,9 @@ pub async fn verify_asset(
             jwt_secret: secret,
             jwt_ttl_secs: config.jwt_ttl_secs,
             registration_open: config.registration_open,
-            default_plan: config.default_plan.clone(),
         },
     )?
-    .with_privacy_policy(config.privacy.clone())?
+    .with_privacy_policy(config.effective_privacy_policy())?
     .with_session_config(config.sessions.clone())?
     .with_jwt_keys(config.jwt_key_id.as_deref(), config.jwt_keys.clone(), config.jwt_legacy_key_until)?;
     let principal = auth.authenticate(token).await?;

@@ -45,6 +45,8 @@ fn work(media: usize) -> ImportWork {
         })
         .collect();
     let mut w = ImportWork {
+        community_notice: None,
+        community_notices: Default::default(),
         result: serde_json::to_value(&deck).unwrap(),
         deck,
         cards,
@@ -194,7 +196,7 @@ async fn portable_identity_bounds(repo: &impl Repository) {
     repo.record_upload(&p.tenant_id, &attempt, &ObjectVersion::Unversioned).await.unwrap();
     repo.select_import_upload(&p.tenant_id, &claim, 0, &attempt.id).await.unwrap();
     repo.commit_import(&p.tenant_id, &claim).await.unwrap();
-    let snapshot = repo.portable_snapshot(&a, &w.deck.id).await.unwrap();
+    let snapshot = repo.portable_snapshot(&a, &w.deck.id, false).await.unwrap();
     let assets = card_assets(&snapshot.cards[0]);
     assert_eq!(assets.len(), 64);
     assert!(assets.iter().all(|asset| asset.key == attempt.key));
@@ -225,7 +227,7 @@ async fn portable_read_authority(repo: &impl Repository) {
     })
     .await
     .unwrap();
-    let snapshot = repo.portable_snapshot(&a, &w.deck.id).await.unwrap();
+    let snapshot = repo.portable_snapshot(&a, &w.deck.id, false).await.unwrap();
     assert_eq!(snapshot.cards, w.cards);
     repo.revalidate_portable_export(&a).await.unwrap();
     let mut large = w.clone();
@@ -240,18 +242,18 @@ async fn portable_read_authority(repo: &impl Repository) {
         })
         .collect();
     repo.insert_deck_with_cards(&a.principal.tenant_id, &large.deck, &large.cards).await.unwrap();
-    assert_eq!(repo.portable_snapshot(&a, &large.deck.id).await.unwrap().cards.len(), 500);
+    assert_eq!(repo.portable_snapshot(&a, &large.deck.id, false).await.unwrap().cards.len(), 500);
     let mut extra = large.cards[0].clone();
     extra.id = memoswish_core::ids::new_id();
     repo.insert_card(&a.principal.tenant_id, &extra).await.unwrap();
-    assert!(matches!(repo.portable_snapshot(&a, &large.deck.id).await, Err(CoreError::Unsupported(_))));
+    assert!(matches!(repo.portable_snapshot(&a, &large.deck.id, false).await, Err(CoreError::Unsupported(_))));
     assert!(repo.accept_import(&a, "denied", &fingerprint(), &w, None, 2).await.is_err());
     let mut foreign = a.clone();
     foreign.principal.tenant_id.push('x');
-    assert!(repo.portable_snapshot(&foreign, &w.deck.id).await.is_err());
+    assert!(repo.portable_snapshot(&foreign, &w.deck.id, false).await.is_err());
     repo.revoke_api_token(&a.principal.tenant_id, &token).await.unwrap();
     assert!(repo.revalidate_portable_export(&a).await.is_err());
-    assert!(repo.portable_snapshot(&a, &w.deck.id).await.is_err());
+    assert!(repo.portable_snapshot(&a, &w.deck.id, false).await.is_err());
     assert!(repo.get_deck(&a.principal.tenant_id, &w.deck.id).await.unwrap().is_some());
     repo.revoke_api_token(&a.principal.tenant_id, &old).await.unwrap();
 }
@@ -267,6 +269,8 @@ async fn portable_reexport_bounds(repo: &impl Repository) {
         face.blocks = vec![ContentBlock::Image { asset: w.media[0].asset.clone(), alt: String::new() }; 32];
     }
     let mut source = memoswish_protocol::DeckPack {
+        community_notice: None,
+        community_notices: Default::default(),
         version: "1.0".into(),
         deck: w.deck.clone(),
         cards: w.cards.clone(),
@@ -299,7 +303,7 @@ async fn portable_reexport_bounds(repo: &impl Repository) {
     repo.record_upload(&p.tenant_id, &attempt, &ObjectVersion::Unversioned).await.unwrap();
     repo.select_import_upload(&p.tenant_id, &claim, 0, &attempt.id).await.unwrap();
     repo.commit_import(&p.tenant_id, &claim).await.unwrap();
-    let mut exported = repo.portable_snapshot(&a, &w.deck.id).await.unwrap();
+    let mut exported = repo.portable_snapshot(&a, &w.deck.id, false).await.unwrap();
     assert_ne!(exported.deck.id, source.deck.id);
     assert_ne!(exported.cards[0].id, source.cards[0].id);
     assert!(card_assets(&exported.cards[0]).iter().all(|asset| asset.key == attempt.key));

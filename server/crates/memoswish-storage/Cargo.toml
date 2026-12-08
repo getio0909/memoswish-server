@@ -17,11 +17,14 @@ redis = ["dep:redis"]
 # 单机自托管默认数据库。
 sqlite = ["sqlx/sqlite"]
 # PostgreSQL：自托管可选，商业 SaaS 必选。
-postgres = ["sqlx/postgres", "sqlx/tls-rustls-ring-webpki"]
+postgres = ["memoswish-core/outbound-tls", "sqlx/postgres", "sqlx/tls-rustls-aws-lc-rs"]
 # S3 兼容对象存储（AWS Signature V4 + 预签名 URL）。
-s3 = ["dep:base64", "dep:rusty-s3", "dep:jiff", "dep:reqwest", "dep:quick-xml"]
+s3 = ["memoswish-core/outbound-tls", "dep:base64", "dep:rusty-s3", "dep:jiff", "dep:reqwest", "dep:quick-xml"]
 
 [dependencies]
+aho-corasick = "1"
+percent-encoding.workspace = true
+url.workspace = true
 cap-std = "=4.0.3"
 libc = "0.2"
 base64 = { workspace = true, optional = true }

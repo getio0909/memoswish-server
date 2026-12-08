@@ -17,7 +17,7 @@ macro_rules! account_export_impl {
                     if table=="explanation_operations" && *c=="context" {
                         "(SELECT CAST(payload AS TEXT) FROM background_jobs j WHERE j.tenant_id=explanation_operations.tenant_id AND j.id=explanation_operations.id) AS context".to_string()
                     } else if table=="explanation_operations" && *c=="result" {
-                        format!("CASE WHEN expires_at_ms>{now} AND state='settled' AND EXISTS(SELECT 1 FROM tenants t WHERE t.id=explanation_operations.tenant_id AND t.plan IN ('self_hosted','free','pro','team')) AND EXISTS(SELECT 1 FROM cards c WHERE c.tenant_id=explanation_operations.tenant_id AND c.id=explanation_operations.card_id AND c.revision=explanation_operations.revision AND (c.publication='published' OR EXISTS(SELECT 1 FROM tenant_memberships m WHERE m.tenant_id=c.tenant_id AND m.user_id=$2 AND m.role IN ('owner','admin','editor')))) THEN result ELSE NULL END AS result")
+                        format!("CASE WHEN expires_at_ms>{now} AND state='settled' AND EXISTS(SELECT 1 FROM tenants t WHERE t.id=explanation_operations.tenant_id AND t.plan='self_hosted') AND EXISTS(SELECT 1 FROM cards c WHERE c.tenant_id=explanation_operations.tenant_id AND c.id=explanation_operations.card_id AND c.revision=explanation_operations.revision AND (c.publication='published' OR EXISTS(SELECT 1 FROM tenant_memberships m WHERE m.tenant_id=c.tenant_id AND m.user_id=$2 AND m.role IN ('owner','admin','editor')))) THEN result ELSE NULL END AS result")
                     }else{format!("CAST({c} AS TEXT) AS {c}")}
                 }).collect::<Vec<_>>().join(",");
                 if table == "explanation_operations" {

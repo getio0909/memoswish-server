@@ -5,11 +5,15 @@ use std::sync::Arc;
 pub mod asset_delivery;
 pub mod asset_uploads;
 pub mod privacy;
+mod pronunciation;
+mod server_speech;
 use asset_delivery::{render_bgm, render_card, render_cards, render_page};
+mod community;
 mod content_lifecycle;
 mod explanations;
 mod imports;
 mod lifecycle;
+pub mod moderation;
 mod operations;
 pub use operations::{OperationControl, OperationTracker};
 
@@ -85,6 +89,16 @@ pub struct BgmUpload<'a> {
 }
 
 impl Services {
+    async fn render_card_responses(
+        &self,
+        p: &Principal,
+        mut cards: Vec<Card>,
+        permission: &str,
+    ) -> CoreResult<Vec<Card>> {
+        self.content.explanation_repository().hydrate_historical_fork_credits(&p.tenant_id, &mut cards).await?;
+        Ok(render_cards(cards, permission))
+    }
+
     /// 工具名称确认后、参数解码前执行现有 MCP 准入与计量。
     pub async fn admit_mcp_call(&self, p: &Principal) -> CoreResult<()> {
         self.auth.require_privacy_collection(p).await?;
@@ -122,11 +136,17 @@ impl Services {
         limit: u32,
         offset: u32,
     ) -> CoreResult<Vec<Card>> {
-        self.content.list_cards(p, deck_id, limit, offset).await.map(|cards| render_cards(cards, "content"))
+        let cards = self.content.list_cards(p, deck_id, limit, offset).await?;
+        self.render_card_responses(p, cards, "content").await
     }
 
     pub async fn get_card(&self, p: &Principal, card_id: &str) -> CoreResult<Card> {
-        self.content.get_card(p, card_id).await.map(|card| render_card(card, "content"))
+        let mut card = self.content.get_card(p, card_id).await?;
+        self.content
+            .explanation_repository()
+            .hydrate_historical_fork_credits(&p.tenant_id, std::slice::from_mut(&mut card))
+            .await?;
+        Ok(render_card(card, "content"))
     }
 
     /// 保留先扣额、写卡、逐项合成、最后挂载 BGM 的顺序与部分失败语义。
@@ -138,6 +158,7 @@ impl Services {
         tts: &SynthesizeOptions,
         bgm: Option<&BgmAssignment>,
     ) -> CoreResult<Vec<Card>> {
+        self.validate_pronunciation_drafts(p, &drafts).await?;
         self.quota.consume(p, Metric::CardWrites, drafts.len() as u64).await?;
         let mut cards = self.content.upsert_cards(p, drafts).await?;
         if auto_tts {
@@ -389,12 +410,23 @@ impl Services {
         limit: Option<u32>,
         deck_id: Option<String>,
     ) -> CoreResult<FeedPage> {
-        let query = FeedQuery { mode: None, session_id: None, cursor: None, request_id: None, limit, deck_id };
+        let query = FeedQuery { limit, deck_id, ..Default::default() };
         self.feed.preview(p, &query).await.map(render_page)
     }
 
     pub async fn next_page(&self, p: &Principal, query: &FeedQuery) -> CoreResult<FeedPage> {
         self.feed.next_page(p, query).await.map(render_page)
+    }
+
+    pub async fn mixed_feed(
+        &self,
+        p: &Principal,
+        query: &FeedQuery,
+        languages: Option<memoswish_core::repo::FeedLanguages>,
+    ) -> CoreResult<memoswish_protocol::MixedFeedPage> {
+        let mut issued = self.feed.issue_page(p, query, languages).await?;
+        issued.learning = render_page(issued.learning);
+        Ok(memoswish_feed::community_mix::mixed_page(issued))
     }
 
     pub async fn record_feedback(&self, p: &Principal, batch: &FeedbackBatch) -> CoreResult<FeedbackAck> {
@@ -418,7 +450,8 @@ impl Services {
     }
 
     pub async fn list_starred_cards(&self, p: &Principal, deck_id: Option<&str>) -> CoreResult<Vec<Card>> {
-        self.feed.list_starred_cards(p, deck_id).await.map(|cards| render_cards(cards, "feed"))
+        let cards = self.feed.list_starred_cards(p, deck_id).await?;
+        self.render_card_responses(p, cards, "feed").await
     }
 
     pub async fn explain_card(

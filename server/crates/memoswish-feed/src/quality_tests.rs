@@ -218,7 +218,7 @@ async fn quality_burial_selection_exact_elapsed_deadline_after_service_restart()
     let q = FeedQuery::default();
     assert!(
         restarted
-            .generate_page(&p, &q, session.clone(), deadline - Duration::milliseconds(1))
+            .generate_page(&p, &q, session.clone(), deadline - Duration::milliseconds(1), false)
             .await
             .unwrap()
             .0
@@ -226,12 +226,12 @@ async fn quality_burial_selection_exact_elapsed_deadline_after_service_restart()
             .is_empty()
     );
     for at in [deadline, deadline + Duration::milliseconds(1), deadline + Duration::days(1)] {
-        assert_eq!(restarted.generate_page(&p, &q, session.clone(), at).await.unwrap().0.items.len(), 1);
+        assert_eq!(restarted.generate_page(&p, &q, session.clone(), at, false).await.unwrap().0.items.len(), 1);
     }
     // 观察过到期后再回拨时钟，仍按持久截止判断，不能永久清除隐藏状态。
     assert!(
         restarted
-            .generate_page(&p, &q, session, deadline - Duration::hours(1))
+            .generate_page(&p, &q, session, deadline - Duration::hours(1), false)
             .await
             .unwrap()
             .0
@@ -314,6 +314,7 @@ async fn quality_retention_override_schedules_the_upstream_interval_and_resume_p
 async fn quality_legacy_issued_feed_policy_remains_accepted_after_guardrail_version_change() {
     let (feed, repo, p) = seeded(1).await;
     let request = FeedIssuanceRequest {
+        community_languages: None,
         query: FeedQuery { request_id: Some("legacy-feed-policy".into()), ..Default::default() },
         new_session_id: "legacy-policy-session".into(),
         legacy_request_id: "legacy-request".into(),
@@ -322,22 +323,23 @@ async fn quality_legacy_issued_feed_policy_remains_accepted_after_guardrail_vers
     let FeedIssuanceOutcome::Ready(expected) = repo.feed_issuance(&p, &request, None).await.unwrap() else {
         panic!("expected unissued state")
     };
-    let (mut page, successor) =
-        feed.generate_page(&p, &request.query, expected.session.clone(), test_now()).await.unwrap();
+    let (mut page, successor, _) =
+        feed.generate_page(&p, &request.query, expected.session.clone(), test_now(), false).await.unwrap();
     let mut configuration = feed.cfg.clone();
     configuration.fsrs_parameters = feed.fsrs.parameters().to_vec();
     let policy = memoswish_core::repo::DeliveryPolicy::new(
         LEGACY_ISSUED_POLICY_VERSION,
-        &IssuedPolicy { effective_page_limit: 10, deck_id: None, configuration },
+        &IssuedPolicy { require_delivery_id: false, effective_page_limit: 10, deck_id: None, configuration },
     )
     .unwrap();
     page.mode = Some("learning".into());
     page.policy_version = Some(policy.version.clone());
     page.items[0].delivery_id = Some("legacy-policy-delivery".into());
-    let candidate = FeedIssuanceCandidate { expected, page, successor, policy: Some(policy) };
+    let candidate = FeedIssuanceCandidate { preview_credit: 0, previews: vec![], expected, page, successor, policy: Some(policy) };
     let FeedIssuanceOutcome::Committed(page) = repo.feed_issuance(&p, &request, Some(&candidate)).await.unwrap() else {
         panic!("expected committed legacy issuance")
     };
+    let page = page.learning;
     let mut exposure = event("card-000", 0, 5000, 1);
     exposure.delivery_id = page.items[0].delivery_id.clone();
     let ack = feed

@@ -114,14 +114,49 @@ macro_rules! imports_impl {
                     }
                     Ok(())
                 }
-                pub(crate) async fn import_try_usage(&self, tenant:&str, metric:&str, period:&str, amount:i64, limit:i64) -> CoreResult<Option<i64>> {
-                    if amount<0 || limit<0 { return Err(CoreError::invalid("usage amount and limit must be nonnegative")); }
-                    let mut tx=self.asset_tx().await?;
-                    let used:i64=sqlx::query_scalar("SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM usage_counters WHERE tenant_id=$1 AND metric=$2 AND period=$3").bind(tenant).bind(metric).bind(period).fetch_one(&mut *tx).await.map_err(db_error)?;
-                    let held:i64=sqlx::query_scalar("SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM quota_operations WHERE tenant_id=$1 AND metric=$2 AND period=$3 AND state='reserved'").bind(tenant).bind(metric).bind(period).fetch_one(&mut *tx).await.map_err(db_error)?;
-                    if used>limit || held>limit-used || amount>limit-used-held { return Ok(None); }
-                    sqlx::query("INSERT INTO usage_counters(tenant_id,metric,period,amount) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,metric,period) DO UPDATE SET amount=usage_counters.amount+excluded.amount").bind(tenant).bind(metric).bind(period).bind(amount).execute(&mut *tx).await.map_err(db_error)?;
-                    tx.commit().await.map_err(db_error)?;Ok(Some(used+amount))
+                pub(crate) async fn import_try_usage(
+                    &self, tenant: &str, metric: &str, period: &str, amount: i64, limit: i64,
+                ) -> CoreResult<Option<i64>> {
+                    let mut tx = self.asset_tx().await?;
+                    let charged = Self::try_usage_tx(&mut tx, tenant, metric, period, amount, Some(limit)).await?;
+                    tx.commit().await.map_err(db_error)?;
+                    Ok(charged)
+                }
+
+                // 已结算用量、在途预留、新增用量在同一写事务内校验。
+                pub(crate) async fn usage_fits_tx(
+                    tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, metric: &str, period: &str,
+                    amount: i64, limit: Option<i64>,
+                ) -> CoreResult<bool> {
+                    let used: i64 = sqlx::query_scalar(
+                        "SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM usage_counters
+                         WHERE tenant_id=$1 AND metric=$2 AND period=$3"
+                    ).bind(tenant).bind(metric).bind(period).fetch_one(&mut **tx).await.map_err(db_error)?;
+                    let held: i64 = sqlx::query_scalar(
+                        "SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM quota_operations
+                         WHERE tenant_id=$1 AND metric=$2 AND period=$3 AND state='reserved'"
+                    ).bind(tenant).bind(metric).bind(period).fetch_one(&mut **tx).await.map_err(db_error)?;
+                    Ok(used.checked_add(held).and_then(|value| value.checked_add(amount))
+                        .is_some_and(|total| limit.is_none_or(|limit| total <= limit)))
+                }
+
+                // 调用方持有注册锁，未结算的导入预留与普通写入共享同一额度。
+                pub(crate) async fn try_usage_tx(
+                    tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, metric: &str, period: &str,
+                    amount: i64, limit: Option<i64>,
+                ) -> CoreResult<Option<i64>> {
+                    if amount < 0 || limit.is_some_and(|l| l < 0) {
+                        return Err(CoreError::invalid("usage amount and limit must be nonnegative"));
+                    }
+                    if limit.is_some() && !Self::usage_fits_tx(tx, tenant, metric, period, amount, limit).await? {
+                        return Ok(None);
+                    }
+                    sqlx::query_scalar(
+                        "INSERT INTO usage_counters(tenant_id,metric,period,amount) VALUES($1,$2,$3,$4)
+                         ON CONFLICT(tenant_id,metric,period) DO UPDATE SET amount=usage_counters.amount+excluded.amount
+                         RETURNING amount"
+                    ).bind(tenant).bind(metric).bind(period).bind(amount)
+                        .fetch_one(&mut **tx).await.map(Some).map_err(db_error)
                 }
                 async fn import_lookup_tx(tx:&mut sqlx::Transaction<'_, $db>,a:&ImportAuthority,key:&str,fingerprint:&str)->CoreResult<Option<ImportOperation>> {
                     let row=sqlx::query("SELECT i.* FROM content_imports i JOIN background_jobs j ON j.tenant_id=i.tenant_id AND j.id=i.id WHERE i.tenant_id=$1 AND j.kind='content_import' AND j.idempotency_key=$2").bind(&a.principal.tenant_id).bind(key).fetch_optional(&mut **tx).await.map_err(db_error)?;
@@ -137,23 +172,29 @@ macro_rules! imports_impl {
                     Self::content_authorize(&mut tx,a,Permission::ContentRead,false).await?;
                     tx.commit().await.map_err(db_error)
                 }
-                async fn portable_snapshot(&self,a:&ImportAuthority,id:&str)->CoreResult<memoswish_protocol::DeckPack> {
+                async fn portable_snapshot(&self,a:&ImportAuthority,id:&str,exclude_archived:bool)->CoreResult<memoswish_protocol::DeckPack> {
                     let mut tx=self.asset_tx().await?;
                     let p=Self::content_authorize(&mut tx,a,Permission::ContentRead,false).await?;
                     // 先查询字节预算，再读取正文，避免不支持的历史大内容造成无界分配。
-                    let size:i64=sqlx::query_scalar(if <$db as sqlx::Database>::NAME=="PostgreSQL" {"SELECT CAST(COALESCE(SUM(octet_length(CAST(body AS TEXT))),0) AS BIGINT) FROM (SELECT body FROM cards WHERE tenant_id=$1 AND deck_id=$2 LIMIT 501) c"}else{"SELECT CAST(COALESCE(SUM(length(CAST(body AS BLOB))),0) AS BIGINT) FROM (SELECT body FROM cards WHERE tenant_id=$1 AND deck_id=$2 LIMIT 501) c"}).bind(&p.tenant_id).bind(id).fetch_one(&mut *tx).await.map_err(db_error)?;
-                    let deck_size:Option<i64>=sqlx::query_scalar(if <$db as sqlx::Database>::NAME=="PostgreSQL" {"SELECT CAST(octet_length(title||description||language||CAST(tags AS TEXT)) AS BIGINT) FROM decks WHERE tenant_id=$1 AND id=$2"}else{"SELECT length(CAST(title||description||language||CAST(tags AS TEXT) AS BLOB)) FROM decks WHERE tenant_id=$1 AND id=$2"}).bind(&p.tenant_id).bind(id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+                    let size:i64=sqlx::query_scalar(if <$db as sqlx::Database>::NAME=="PostgreSQL" {"SELECT CAST(COALESCE(SUM(octet_length(CAST(body AS TEXT))),0) AS BIGINT) FROM (SELECT body FROM cards WHERE tenant_id=$1 AND deck_id=$2 AND (NOT $3 OR publication IS DISTINCT FROM 'archived') LIMIT $4) c"}else{"SELECT CAST(COALESCE(SUM(length(CAST(body AS BLOB))),0) AS BIGINT) FROM (SELECT body FROM cards WHERE tenant_id=$1 AND deck_id=$2 AND (NOT $3 OR publication IS DISTINCT FROM 'archived') LIMIT $4) c"}).bind(&p.tenant_id).bind(id).bind(exclude_archived).bind(PORTABLE_CARD_LIMIT + 1).fetch_one(&mut *tx).await.map_err(db_error)?;
+                    let deck_size:Option<i64>=sqlx::query_scalar(if <$db as sqlx::Database>::NAME=="PostgreSQL" {"SELECT CAST(octet_length(title||description||language||CAST(tags AS TEXT)||COALESCE(community_notice,'')) AS BIGINT) FROM decks WHERE tenant_id=$1 AND id=$2"}else{"SELECT length(CAST(title||description||language||CAST(tags AS TEXT)||COALESCE(community_notice,'') AS BLOB)) FROM decks WHERE tenant_id=$1 AND id=$2"}).bind(&p.tenant_id).bind(id).fetch_optional(&mut *tx).await.map_err(db_error)?;
                     // JSONB 文本最多在每个紧凑 JSON 字节旁增加一个分隔空格。
                     // 内部身份扩展与 PG 展示空格不占公开包预算；包内键替换后再验 8 MiB。
                     let snapshot_limit=PORTABLE_SNAPSHOT_BYTES as i64 * if <$db as sqlx::Database>::NAME=="PostgreSQL" {2} else {1};
                     if size>snapshot_limit || deck_size.is_some_and(|n|n>snapshot_limit-size) {return Err(CoreError::Unsupported("portable stored content exceeds bounded snapshot size".into()));}
                     let r=sqlx::query("SELECT id,title,description,language,CAST(tags AS TEXT) AS tags,created_at,revision FROM decks WHERE tenant_id=$1 AND id=$2").bind(&p.tenant_id).bind(id).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or_else(||CoreError::NotFound("deck".into()))?;
-                    let bodies:Vec<String>=sqlx::query_scalar("SELECT CAST(body AS TEXT) FROM cards WHERE tenant_id=$1 AND deck_id=$2 ORDER BY created_at,id LIMIT 501").bind(&p.tenant_id).bind(id).fetch_all(&mut *tx).await.map_err(db_error)?;
-                    if bodies.len()>500{return Err(CoreError::Unsupported("portable DeckPack exceeds 500 cards".into()));}
-                    let cards:Vec<memoswish_protocol::Card>=bodies.into_iter().map(|s|serde_json::from_str(&s).map_err(|_|CoreError::internal("invalid stored card"))).collect::<CoreResult<Vec<_>>>()?.into_iter().filter(|c| p.can(Permission::ContentWrite) || memoswish_core::content_lifecycle::published(c)).collect();
+                    let bodies:Vec<String>=sqlx::query_scalar("SELECT CAST(body AS TEXT) FROM cards WHERE tenant_id=$1 AND deck_id=$2 AND (NOT $3 OR publication IS DISTINCT FROM 'archived') ORDER BY created_at,id LIMIT $4").bind(&p.tenant_id).bind(id).bind(exclude_archived).bind(PORTABLE_CARD_LIMIT + 1).fetch_all(&mut *tx).await.map_err(db_error)?;
+                    if bodies.len()>PORTABLE_CARD_LIMIT as usize{return Err(CoreError::Unsupported("portable DeckPack exceeds 500 cards".into()));}
+                    let mut cards:Vec<memoswish_protocol::Card>=bodies.into_iter().map(|s|serde_json::from_str(&s).map_err(|_|CoreError::internal("invalid stored card"))).collect::<CoreResult<Vec<_>>>()?.into_iter().filter(|c| p.can(Permission::ContentWrite) || memoswish_core::content_lifecycle::published(c)).collect();
                     let deck=memoswish_protocol::Deck{revision:Some(r.get::<i64,_>("revision") as u32),id:r.get("id"),title:r.get("title"),description:r.get("description"),language:r.get("language"),tags:serde_json::from_str(&r.get::<String,_>("tags")).map_err(|_|CoreError::internal("invalid deck tags"))?,created_at:r.get("created_at"),card_count:cards.len() as u32};
+                    let (primary, imported) = Self::deck_notices_tx(&mut tx, &p.tenant_id, id).await?;
+                    let community_notice = primary.or_else(|| memoswish_core::community::legacy_deck_notice(&cards));
+                    let versions = Self::fork_export_notices_tx(&mut tx, &p.tenant_id, id, &cards).await?;
+                    let community_notices = memoswish_core::community::export_deck_notices(
+                        community_notice.as_ref(), versions, imported, &mut cards,
+                    )?;
                     tx.commit().await.map_err(db_error)?;
-                    Ok(memoswish_protocol::DeckPack{version:if cards.iter().any(memoswish_core::bgm::has_media_metadata) {"1.2"}else if cards.iter().any(|c|c.content.is_some()) {"1.1"}else{"1.0"}.into(),deck,cards,exported_at:chrono::Utc::now()})
+                    Ok(memoswish_protocol::DeckPack{community_notice,community_notices,version:if cards.iter().any(memoswish_core::bgm::has_media_metadata) {"1.2"}else if cards.iter().any(|c|c.content.is_some()) {"1.1"}else{"1.0"}.into(),deck,cards,exported_at:chrono::Utc::now()})
                 }
 
                 async fn lookup_import(&self,a:&ImportAuthority,key:&str,fingerprint:&str)->CoreResult<Option<ImportOperation>> {
@@ -220,10 +261,10 @@ macro_rules! imports_impl {
                     if outstanding>=staging_limit {return Err(CoreError::QuotaExceeded("outstanding import staging limit reached; retry later".into()));}
                     let now=Self::asset_now(&mut tx).await?;
                     let period=chrono::DateTime::from_timestamp_millis(now).ok_or_else(||CoreError::internal("invalid database clock"))?.format("%Y-%m").to_string();
-                    let used:i64=sqlx::query_scalar("SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM usage_counters WHERE tenant_id=$1 AND metric='card_writes' AND period=$2").bind(&p.tenant_id).bind(&period).fetch_one(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
-                    let held:i64=sqlx::query_scalar("SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM quota_operations WHERE tenant_id=$1 AND metric='card_writes' AND period=$2 AND state='reserved'").bind(&p.tenant_id).bind(&period).fetch_one(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
                     let amount=work.cards.len() as i64;
-                    if limit.is_some_and(|l| used>l || held>l-used || amount>l-used-held) {return Err(CoreError::QuotaExceeded("card_writes monthly limit reached".into()));}
+                    if !Self::usage_fits_tx(&mut tx, &p.tenant_id, "card_writes", &period, amount, limit).await? {
+                        return Err(CoreError::QuotaExceeded("card_writes monthly limit reached".into()));
+                    }
                     sqlx::query("INSERT INTO background_jobs(tenant_id,id,kind,idempotency_key,payload,user_id,requester_generation,max_attempts,available_at_ms) VALUES($1,$2,'content_import',$3,$4,$5,$6,5,$7)").bind(&p.tenant_id).bind(&id).bind(key).bind(Json(serde_json::json!({}))).bind(&p.user_id).bind(p.membership_generation).bind(now).execute(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
                     sqlx::query("INSERT INTO content_imports(tenant_id,id,fingerprint,authority_id,authority,work,user_id) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(&p.tenant_id).bind(&id).bind(fingerprint).bind(authority_id).bind(authority).bind(serialized).bind(&p.user_id).execute(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
                     sqlx::query("INSERT INTO quota_operations(tenant_id,operation_id,metric,period,amount,state) VALUES($1,$2,'card_writes',$3,$4,'reserved')").bind(&p.tenant_id).bind(&id).bind(&period).bind(amount).execute(&mut *tx).await.map_err(|error| { observation.finish(crate::operational_metrics::classify(&error)); db_error(error) })?;
@@ -323,7 +364,8 @@ macro_rules! imports_impl {
                         memoswish_core::content_validation::validate_card(card)?;
                     }
                     let deck=&e.work.deck;
-                    sqlx::query("INSERT INTO decks(id,tenant_id,title,description,language,tags,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(&deck.id).bind(tenant).bind(&deck.title).bind(&deck.description).bind(&deck.language).bind(Json(&deck.tags)).bind(($ts)(&deck.created_at)).execute(&mut *tx).await.map_err(db_error)?;
+                    let notice = Self::encode_owned_deck_metadata(e.work.community_notice, e.work.community_notices, &p.user_id)?;
+                    sqlx::query("INSERT INTO decks(id,tenant_id,title,description,language,tags,created_at,community_notice) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(&deck.id).bind(tenant).bind(&deck.title).bind(&deck.description).bind(&deck.language).bind(Json(&deck.tags)).bind(($ts)(&deck.created_at)).bind(notice).execute(&mut *tx).await.map_err(db_error)?;
                     for c in &e.work.cards {
                         sqlx::query("INSERT INTO cards(id,tenant_id,deck_id,template,revision,body,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(&c.id).bind(tenant).bind(&c.deck_id).bind(&c.template).bind(i64::from(c.revision)).bind(Json(c)).bind(($ts)(&c.created_at)).bind(($ts)(&c.updated_at)).execute(&mut *tx).await.map_err(db_error)?;
                         if e.work.auto_tts {sqlx::query("INSERT INTO import_followups(tenant_id,import_id,card_id,revision,outcome) VALUES($1,$2,$3,$4,'pending')").bind(tenant).bind(&claim.job_id).bind(&c.id).bind(i64::from(c.revision)).execute(&mut *tx).await.map_err(db_error)?;}

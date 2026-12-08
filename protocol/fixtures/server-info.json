@@ -1,4 +1,5 @@
 {
+  "community_card_reports": false,
   "content_lifecycle": true,
   "features": [
     "self-hosted"
@@ -7,7 +8,7 @@
   "name": "memoswishd",
   "oidc_providers": [],
   "opaque_sessions": true,
-  "protocol_version": "2.23.0",
+  "protocol_version": "2.35.0",
   "registration_open": false,
   "tts_engines": [
     "placeholder"

@@ -132,6 +132,7 @@ macro_rules! sessions_impl {
                 if tenant!=p.tenant_id {return Err(CoreError::Forbidden("credential tenant mismatch".into()));}
                 let mut tx=self.pool.begin().await.map_err(db_err)?;
                 Self::session_lock(&mut tx).await?;
+                Self::check_account_ban(&mut tx, &p.user_id).await?;
                 Self::authorize_tx(&mut tx,tenant,&p.user_id,p.credential_generations()?).await?;
                 if !Self::credential_current(&mut tx,p,&[]).await? {
                     return Err(CoreError::Unauthorized("credential was revoked or expired".into()));
@@ -146,24 +147,27 @@ macro_rules! sessions_impl {
                 self.access_revoke_impl(hash,kind,tenant,id).await
             }
 
-            async fn session_register(
+            async fn account_register(
                 &self,
                 tenant: &TenantRecord,
                 user: &UserRecord,
-                f: &memoswish_core::session::SessionFamily,
-                c: &memoswish_core::session::SessionCredential,
+                session: Option<&memoswish_core::session::SessionAccess>,
+                policy: &memoswish_protocol::PrivacyPolicy,
+                consent: Option<&memoswish_protocol::RegistrationConsent>,
             ) -> CoreResult<()> {
-                if user.tenant_id != tenant.id
-                    || f.user_id != user.id
-                    || f.generation != 0
-                    || c.tenant_id.is_some()
-                    || c.membership_generation.is_some()
-                    || user.role != Role::Owner
-                {
+                if user.tenant_id != tenant.id || user.role != Role::Owner || session.is_some_and(|s|
+                    s.family.user_id != user.id || s.family.generation != 0
+                    || s.credential.tenant_id.is_some() || s.credential.membership_generation.is_some()
+                ) {
                     return Err(CoreError::invalid("invalid registration session"));
                 }
                 let mut tx = self.pool.begin().await.map_err(db_err)?;
                 let now = Self::session_lock(&mut tx).await?;
+                let active = Self::privacy_active_policy_tx(&mut tx).await?;
+                if (policy.hosted || active.as_ref().is_some_and(|p| p.hosted)) && active.as_ref() != Some(policy) {
+                    return Err(CoreError::RegistrationPolicyRequired);
+                }
+                let privacy = memoswish_core::privacy::registration_state(policy, consent, now)?;
                 sqlx::query("INSERT INTO tenants(id,name,plan,created_at) VALUES($1,$2,$3,$4)")
                     .bind(&tenant.id)
                     .bind(&tenant.name)
@@ -173,15 +177,16 @@ macro_rules! sessions_impl {
                     .await
                     .map_err(db_err)?;
                 Self::insert_identity(&mut tx, user).await?;
-                let a = memoswish_core::session::SessionAccess {
-                    family: f.clone(),
-                    credential: c.clone(),
-                };
-                Self::session_validate(&mut tx, &a, now).await?;
-                if f.auth_time > now || f.revoked {
-                    return Err(CoreError::invalid("invalid session family"));
+                if let Some(privacy) = privacy {
+                    Self::privacy_write_tx(&mut tx, &tenant.id, &user.id, &privacy).await?;
                 }
-                Self::session_insert_family(&mut tx, f, c).await?;
+                if let Some(session) = session {
+                    Self::session_validate(&mut tx, session, now).await?;
+                    if session.family.auth_time > now {
+                        return Err(CoreError::invalid("invalid session family"));
+                    }
+                    Self::session_insert_family(&mut tx, &session.family, &session.credential).await?;
+                }
                 tx.commit().await.map_err(db_err)
             }
             async fn session_memberships(&self, hash: &str) -> CoreResult<Vec<memoswish_protocol::MembershipSummary>> {

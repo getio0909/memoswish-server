@@ -12,8 +12,6 @@ authors.workspace = true
 
 [features]
 mcp-oauth = ["memoswish-auth/mcp-oauth"]
-# 已弃用的兼容别名；保留原有 auth 能力集合。
-commercial-saas = ["mcp-oauth", "memoswish-auth/commercial-saas"]
 
 [dependencies]
 rmcp.workspace = true

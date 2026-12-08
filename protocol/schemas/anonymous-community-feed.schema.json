@@ -1,0 +1,409 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AnonymousCommunityFeed",
+  "type": "object",
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CommunityPreview"
+      }
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "items"
+  ],
+  "$defs": {
+    "AssetRef": {
+      "description": "二进制资产引用（音频、图片等）。`sha256` 同时作为客户端磁盘缓存键。",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "字节数。",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "key": {
+          "description": "对象存储内部键，例如 `tenants/<tid>/tts/<sha>.wav`。",
+          "type": "string"
+        },
+        "mime": {
+          "description": "MIME 类型，例如 `audio/wav`。",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "内容 SHA-256（小写十六进制）。",
+          "type": "string"
+        },
+        "url": {
+          "description": "可直接下载的 URL；以 `/` 开头时表示相对于服务端 base URL。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "url",
+        "mime",
+        "bytes",
+        "sha256"
+      ]
+    },
+    "CommunityLicense": {
+      "type": "string",
+      "enum": [
+        "CC-BY-SA-4.0"
+      ]
+    },
+    "CommunityPreview": {
+      "type": "object",
+      "properties": {
+        "card_index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "delivery_id": {
+          "type": "null"
+        },
+        "public_deck_id": {
+          "type": "string"
+        },
+        "public_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "snapshot": {
+          "$ref": "#/$defs/PublicDeckSnapshot"
+        }
+      },
+      "required": [
+        "public_deck_id",
+        "public_version",
+        "card_index",
+        "snapshot",
+        "delivery_id"
+      ]
+    },
+    "PublicAttribution": {
+      "type": "object",
+      "properties": {
+        "author": {
+          "$ref": "#/$defs/PublicAuthor"
+        },
+        "credits": {
+          "type": "string"
+        },
+        "license": {
+          "$ref": "#/$defs/CommunityLicense"
+        },
+        "modification_note": {
+          "type": "string"
+        },
+        "rights_statement": {
+          "type": "string"
+        },
+        "source_url": {
+          "description": "复制时由来源实例填入的公开分享页；旧副本可能缺少该字段。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "author",
+        "license",
+        "credits",
+        "sources",
+        "rights_statement",
+        "modification_note"
+      ]
+    },
+    "PublicAuthor": {
+      "type": "object",
+      "properties": {
+        "pseudonym": {
+          "type": "string"
+        },
+        "public_author_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "public_author_id",
+        "pseudonym"
+      ]
+    },
+    "PublicBlock": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "title_lang": {
+              "description": "卡面标题投影使用此字段，便于复制时与普通正文区分。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "type": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "highlight_lines": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "language": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "code"
+            }
+          },
+          "required": [
+            "type",
+            "language",
+            "source"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "display": {
+              "type": "boolean",
+              "default": false
+            },
+            "latex": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "math"
+            }
+          },
+          "required": [
+            "type",
+            "latex"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "quote"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "ordered": {
+              "type": "boolean",
+              "default": false
+            },
+            "type": {
+              "type": "string",
+              "const": "list"
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "header": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "table"
+            }
+          },
+          "required": [
+            "type",
+            "rows"
+          ]
+        }
+      ]
+    },
+    "PublicCardSnapshot": {
+      "type": "object",
+      "properties": {
+        "back": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PublicBlock"
+          }
+        },
+        "front": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PublicBlock"
+          }
+        }
+      },
+      "required": [
+        "front",
+        "back"
+      ]
+    },
+    "PublicDeckSnapshot": {
+      "type": "object",
+      "properties": {
+        "attribution": {
+          "$ref": "#/$defs/PublicAttribution"
+        },
+        "bgm_preset_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PublicCardSnapshot"
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "difficulty": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "language": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "description",
+        "tags",
+        "language",
+        "cards",
+        "attribution"
+      ]
+    }
+  }
+}

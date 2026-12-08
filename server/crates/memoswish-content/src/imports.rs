@@ -68,7 +68,7 @@ impl ContentService {
     ) -> CoreResult<ImportWork> {
         p.require(memoswish_core::Permission::ContentWrite)?;
         let wire = input_value(&pack)?;
-        let pack: DeckPack = decode_input(wire, ApkgLimits::NORMALIZED)?;
+        let mut pack: DeckPack = decode_input(wire, ApkgLimits::NORMALIZED)?;
         if pack.version != "1.2" && pack.cards.iter().any(memoswish_core::bgm::has_media_metadata) {
             return Err(CoreError::Unsupported("media metadata requires DeckPack 1.2".into()));
         }
@@ -78,6 +78,13 @@ impl ContentService {
         if pack.cards.len() > ApkgLimits::CARDS {
             return Err(CoreError::invalid("DeckPack exceeds 500 cards or 8 MiB"));
         }
+        let community_notice =
+            pack.community_notice.or_else(|| memoswish_core::community::legacy_deck_notice(&pack.cards));
+        memoswish_core::community::import_deck_notices(
+            community_notice.as_ref(),
+            &mut pack.community_notices,
+            &pack.cards,
+        )?;
         let mut deck = pack.deck;
         deck.id = memoswish_core::ids::new_id();
         deck.revision = Some(1);
@@ -113,6 +120,8 @@ impl ContentService {
             cards.push(card);
         }
         Ok(ImportWork {
+            community_notice,
+            community_notices: pack.community_notices,
             result: serde_json::to_value(&deck).map_err(CoreError::internal)?,
             deck,
             cards,

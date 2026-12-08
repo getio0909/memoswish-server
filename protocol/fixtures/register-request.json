@@ -1,4 +1,9 @@
 {
+  "consent": {
+    "adult_region": "DE",
+    "notice_version": "notice-v1",
+    "terms_version": "terms-v1"
+  },
   "display_name": "Learner",
   "email": "learner@example.com",
   "password": "fixture-password",

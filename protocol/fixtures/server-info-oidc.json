@@ -1,7 +1,11 @@
 {
+  "community_card_reports": true,
   "content_lifecycle": true,
   "features": [
-    "commercial-saas"
+    "oidc",
+    "postgres",
+    "server-pronunciation-v1",
+    "server-pronunciation-config-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   ],
   "mode": "multi_tenant",
   "name": "memoswishd",
@@ -18,7 +22,7 @@
     }
   ],
   "opaque_sessions": true,
-  "protocol_version": "2.23.0",
+  "protocol_version": "2.35.0",
   "registration_open": true,
   "tts_engines": [
     "placeholder"

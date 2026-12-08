@@ -1,21 +1,7 @@
 //! 两个 SQL 后端共享 OAuth 事务；只使用两端一致支持的语句与绑定参数。
 // 权限字符串复用核心矩阵，未知 scope 在事务边界拒绝。
 pub(crate) fn role_allows_scopes(role: memoswish_core::Role, scopes: &[String]) -> bool {
-    use memoswish_core::Permission::*;
-    let permissions = [
-        AccountExport,
-        FeedRead,
-        FeedbackWrite,
-        ContentRead,
-        ContentWrite,
-        MediaRead,
-        MediaWrite,
-        TtsGenerate,
-        TokenManage,
-        MemberManage,
-        BillingManage,
-    ];
-    scopes.iter().all(|s| permissions.iter().any(|p| s == p.as_scope() && role.allows(*p)))
+    scopes.iter().all(|s| memoswish_core::Permission::ALL.iter().any(|p| s == p.as_scope() && role.allows(*p)))
 }
 
 pub(crate) fn encode<T: serde::Serialize>(value: &T) -> memoswish_core::CoreResult<String> {
@@ -197,6 +183,7 @@ macro_rules! oauth_impl {
                 let Some(user)=browser.user_id.as_deref() else {return Ok(false)};
                 let generations=browser.generations.ok_or_else(||CoreError::Unauthorized("missing browser credential generations".into()))?;
                 let role=Self::authorize_tx(&mut tx,tenant_id,user,generations).await?;
+                if c.is_some() {Self::check_account_ban(&mut tx,user).await?;}
                 if c.is_some_and(|c|c.grant.generations!=generations || c.grant.user_id!=user || !crate::oauth::role_allows_scopes(role,&c.grant.scopes)) {return Ok(false);}
                 let n = sqlx::query("DELETE FROM oauth_authorization_requests WHERE id=$1 AND browser_hash=$2 AND expires_at>$3 AND EXISTS(SELECT 1 FROM auth_browser_sessions s WHERE s.hash=$2 AND s.tenant_id=$4 AND s.expires_at>$3 AND ($5='' OR s.user_id=$5))")
                             .bind(&r.id).bind(&r.browser_hash).bind(now).bind(tenant_id).bind(c.map(|c| c.grant.user_id.as_str()).unwrap_or("")).execute(&mut *tx).await.map_err(db_err)?.rows_affected();

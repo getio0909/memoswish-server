@@ -1,5 +1,11 @@
 //! 可复用的服务端组装入口；宿主拥有 Tokio 运行时、监听器和关闭信号。
 //! embedded 安装写锁持续至进程退出；horizontal 角色不创建本地安装。
+//!
+//! 外部宿主通过 [`Daemon`] 组装服务，不能导入内部应用状态。
+//!
+//! ```compile_fail
+//! use memoswishd::app::AppState;
+//! ```
 
 mod account;
 mod admin;
@@ -48,6 +54,7 @@ pub use admission::AdmissionConfig;
 pub use auth_defenses::ProxyTrust;
 pub use config::{Config, McpConfig, ObjectStoreConfig, TtsConfig};
 pub use diagnostics::ForwardingConfig as DiagnosticForwardingConfig;
+pub use legal::{LegalPagesConfig, LegalRetentionConfig};
 pub use runtime::Daemon;
 
 /// 窄维护入口；仓储操作先持有进程生命周期安装锁，不启动应用清理。
@@ -105,7 +112,9 @@ pub mod maintenance {
 use runtime::{drain_background, serve_stdio};
 
 mod content_lifecycle;
+mod legal;
 mod privacy;
+mod signup;
 
 #[cfg(test)]
 mod privacy_tests;
@@ -125,7 +134,10 @@ mod maintenance_scheduler;
 mod password_tests;
 
 mod access;
+mod community;
 mod learning_controls;
+pub mod moderation;
+mod server_speech;
 
 #[cfg(test)]
 mod test_environment {

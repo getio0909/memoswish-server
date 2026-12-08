@@ -8,7 +8,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Duration, Utc};
 use memoswish_core::ids::new_id;
 use memoswish_core::repo::{
-    FeedIssuanceCandidate, FeedIssuanceOutcome, FeedIssuanceRequest, FeedSession, FeedbackEventRecord,
+    FeedIssuanceCandidate, FeedIssuanceOutcome, FeedIssuanceRequest, FeedSession, FeedbackEventRecord, IssuedFeed,
     LearningEventOutcome, MemoryState, Repository,
 };
 use memoswish_core::{CoreError, CoreResult, Permission, Principal};
@@ -108,6 +108,8 @@ pub use memoswish_protocol::LearningStats;
 /// 策略快照包含实际页预算和候选范围，不含客户端凭据或动态资产地址。
 #[derive(Clone, Serialize, Deserialize)]
 struct IssuedPolicy {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    require_delivery_id: bool,
     configuration: FeedConfig,
     effective_page_limit: u32,
     deck_id: Option<String>,
@@ -198,10 +200,10 @@ fn card_assets(card: &Card) -> Vec<AssetRef> {
     if let Some(b) = &card.bgm {
         v.push(b.track.asset.clone());
     }
-    let block_assets = card.front.blocks.iter().chain(card.back.blocks.iter()).filter_map(|b| b.asset());
-    for img in block_assets.chain(card.visual.image.as_ref()) {
-        if !v.iter().any(|a: &AssetRef| a.sha256 == img.sha256) {
-            v.push(img.clone());
+    let face_assets = card.front.assets().chain(card.back.assets());
+    for asset in face_assets.chain(card.visual.image.as_ref()) {
+        if !v.iter().any(|a: &AssetRef| a.sha256 == asset.sha256) {
+            v.push(asset.clone());
         }
     }
     v
@@ -230,7 +232,7 @@ where
 async fn retry_issuance<F, Fut>(
     observer: &dyn memoswish_core::observability::Observer,
     mut command: F,
-) -> CoreResult<FeedPage>
+) -> CoreResult<IssuedFeed>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = CoreResult<FeedIssuanceOutcome>>,
@@ -293,17 +295,36 @@ impl FeedService {
 
     /// 恢复不可变回执，或在一次有界预算内计算并条件提交新页。
     pub async fn next_page(&self, p: &Principal, q: &FeedQuery) -> CoreResult<FeedPage> {
+        Ok(self.issue_page(p, q, None).await?.learning)
+    }
+
+    pub async fn issue_page(
+        &self,
+        p: &Principal,
+        q: &FeedQuery,
+        community_languages: Option<memoswish_core::repo::FeedLanguages>,
+    ) -> CoreResult<IssuedFeed> {
         p.require(Permission::FeedRead)?;
         match q.mode.as_deref() {
-            Some("preview") => return self.preview(p, q).await,
+            Some("preview") => return self.preview(p, q).await.map(Into::into),
             None | Some("learning") => {}
             Some(_) => return Err(CoreError::invalid("unknown feed mode")),
         }
         // 在借用数据库连接前排队，跨重算和提交持有同一学习者 guard。
         let _learner = self.coordinator.acquire(&p.tenant_id, &p.user_id).await?;
         let now = self.clock.now();
+        let mut query = q.clone();
+        if query.include_community == Some(true) {
+            if query.session_id.is_some() && query.cursor.is_none() {
+                return Err(CoreError::invalid("mixed feed continuation requires a cursor"));
+            }
+            if query.cursor.is_none() && query.request_id.is_none() {
+                query.request_id = Some(new_id());
+            }
+        }
         let request = FeedIssuanceRequest {
-            query: q.clone(),
+            community_languages,
+            query,
             new_session_id: format!("sess_{}", new_id()),
             legacy_request_id: new_id(),
             now,
@@ -322,6 +343,7 @@ impl FeedService {
             let policy = memoswish_core::repo::DeliveryPolicy::new(
                 ISSUED_POLICY_VERSION,
                 &IssuedPolicy {
+                    require_delivery_id: q.include_community == Some(true),
                     effective_page_limit: q
                         .limit
                         .unwrap_or(configuration.default_page)
@@ -331,7 +353,11 @@ impl FeedService {
                 },
             )?;
 
-            let (mut page, successor) = effective.generate_page(p, q, state.session.clone(), now).await?;
+            let (mut page, mut successor, due_count) =
+                effective.generate_page(p, q, state.session.clone(), now, q.include_community == Some(true)).await?;
+            let limit = q.limit.unwrap_or(self.cfg.default_page).clamp(1, self.cfg.max_page) as usize;
+            let (preview_credit, previews) =
+                crate::community_mix::plan(&mut page, &state, &mut successor, due_count, limit, self.cfg.recent_window);
             if state.replayable {
                 page.next_cursor = format!("fp_{}", new_id());
             }
@@ -340,7 +366,14 @@ impl FeedService {
             for item in &mut page.items {
                 item.delivery_id = Some(format!("dlv_{}", new_id()));
             }
-            let candidate = FeedIssuanceCandidate { policy: Some(policy.clone()), expected: state, successor, page };
+            let candidate = FeedIssuanceCandidate {
+                preview_credit,
+                previews,
+                policy: Some(policy.clone()),
+                expected: state,
+                successor,
+                page,
+            };
             self.repo.feed_issuance(p, &request, Some(&candidate)).await
         })
         .await
@@ -359,9 +392,9 @@ impl FeedService {
             created_at: now,
             updated_at: now,
         };
-        let (mut page, _) = self.generate_page(p, q, session, now).await?;
+        let (mut page, _, _) = self.generate_page(p, q, session, now, false).await?;
         // 返回前再次核验撤销，不能用旧主体读取新的凭据世代。
-        self.repo.authorize_feed_preview(p).await?;
+        self.repo.prepare_feed_preview(p, &mut page.items).await?;
         page.mode = Some("preview".into());
         page.next_cursor.clear();
         Ok(page)
@@ -373,7 +406,8 @@ impl FeedService {
         q: &FeedQuery,
         mut session: FeedSession,
         now: DateTime<Utc>,
-    ) -> CoreResult<(FeedPage, FeedSession)> {
+        prioritize_due: bool,
+    ) -> CoreResult<(FeedPage, FeedSession, usize)> {
         let limit = q.limit.unwrap_or(self.cfg.default_page).clamp(1, self.cfg.max_page) as usize;
         let candidates = crate::candidates::CandidateSet::load(
             self.repo.as_ref(),
@@ -381,7 +415,12 @@ impl FeedService {
             &self.cfg,
             &self.fsrs,
             &session,
-            crate::candidates::CandidateRequest { deck: q.deck_id.as_deref(), now, page: limit },
+            crate::candidates::CandidateRequest {
+                deck: q.deck_id.as_deref(),
+                due_first: prioritize_due,
+                now,
+                page: limit,
+            },
         )
         .await?;
         let cards = &candidates.cards;
@@ -414,13 +453,20 @@ impl FeedService {
             let order = self.bucket_order(&mut rng);
             let is_new = |card: &Card| memory.get(&card.id).is_none_or(|m| m.reps == 0);
             let allowed = |card: &Card| !delivered.contains(&card.id) && (!is_new(card) || new_count < 4);
-            // 首位独立于截断池及最近窗口，保证固定有限候选域最多 N 个非空新页覆盖。
+            // 首位从全域扫描所得的公平候选取卡，独立于截断池及最近窗口。
             let mut picked: Option<(Bucket, &Card)> = if index == 0 {
                 candidates
                     .fairness
                     .as_ref()
                     .and_then(|id| by_id.get(id.as_str()))
                     .map(|card| (if is_new(card) { Bucket::New } else { Bucket::Due }, *card))
+            } else if prioritize_due {
+                queues[&Bucket::Due]
+                    .iter()
+                    .copied()
+                    .filter(|c| allowed(c))
+                    .min_by_key(|c| blocked.contains(c.id.as_str()))
+                    .map(|card| (Bucket::Due, card))
             } else {
                 None
             };
@@ -467,6 +513,7 @@ impl FeedService {
                 slot,
                 reason: bucket.reason(),
                 card: card.clone(),
+                community_report_target: None,
                 retrievability: memory.get(&card.id).map(|m| self.retrievability(m, now) as f32),
             });
             session.next_slot += 1;
@@ -503,7 +550,7 @@ impl FeedService {
             },
             generated_at: now,
         };
-        Ok((page, session))
+        Ok((page, session, candidates.due.len()))
     }
 
     /// 按可变奖赏策略给出本 slot 的桶尝试顺序。
@@ -586,7 +633,7 @@ impl FeedService {
                 None => {}
             }
             let delivery = self.repo.get_delivery(&p.tenant_id, &p.user_id, &batch.session_id, e.slot).await?;
-            let configuration = delivery
+            let policy = delivery
                 .as_ref()
                 .map(|d| {
                     if ![ISSUED_POLICY_VERSION, LEGACY_ISSUED_POLICY_VERSION]
@@ -595,9 +642,16 @@ impl FeedService {
                     {
                         return Err(CoreError::Unavailable("unsupported issued delivery policy".into()));
                     }
-                    d.policy.decode::<IssuedPolicy>().map(|issued| issued.configuration)
+                    d.policy.decode::<IssuedPolicy>()
                 })
                 .transpose()?;
+            if e.delivery_id.is_none() && policy.as_ref().is_some_and(|p| p.require_delivery_id) {
+                self.observer.review(ReviewOutcome::Rejected);
+                ack.rejected
+                    .push(RejectedEvent { event_id: e.event_id.clone(), reason: "learning delivery required".into() });
+                continue;
+            }
+            let configuration = policy.map(|p| p.configuration);
             let signals = configuration.as_ref().map_or(&self.cfg.signals, |cfg| &cfg.signals);
             let issued_fsrs =
                 configuration.as_ref().map(|cfg| Fsrs::new(&cfg.fsrs_parameters, cfg.desired_retention)).transpose()?;

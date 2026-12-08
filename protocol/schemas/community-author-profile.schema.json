@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CommunityAuthorProfile",
+  "type": "object",
+  "properties": {
+    "author": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PublicAuthor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "PublicAuthor": {
+      "type": "object",
+      "properties": {
+        "pseudonym": {
+          "type": "string"
+        },
+        "public_author_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "public_author_id",
+        "pseudonym"
+      ]
+    }
+  }
+}

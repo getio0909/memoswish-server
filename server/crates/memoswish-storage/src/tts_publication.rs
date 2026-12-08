@@ -17,7 +17,7 @@ macro_rules! speech_impl {
                     Self::credential_current(tx, p, &permissions[..if content {3} else {1}]).await
                 }
                 pub(crate) async fn credential_current(tx: &mut sqlx::Transaction<'_, $db>, p: &Principal, permissions: &[Permission]) -> CoreResult<bool> {
-                    let allows=|scopes:&[String]| permissions.iter().all(|permission|scopes.iter().any(|s|s=="*" || s==permission.as_scope()));
+                    let allows=|scopes:&[String]| permissions.iter().all(|permission|scopes.iter().any(|s|s==permission.as_scope() || s=="*" && *permission!=Permission::CommunityPublish));
                     match p.via.as_str() {
                         "api_token"=>{
                             let Some(hash)=p.session_access_hash.as_deref().and_then(|s|s.strip_prefix("api:")) else {return Ok(false)};
@@ -161,11 +161,7 @@ macro_rules! speech_impl {
                     let id = if let Some(id) = existing { id } else {
                         let now = Self::asset_now(tx).await?;
                         let period = chrono::DateTime::from_timestamp_millis(now).ok_or_else(||CoreError::internal("invalid database clock"))?.format("%Y-%m").to_string();
-                        let used: i64 = sqlx::query_scalar("SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM usage_counters WHERE tenant_id=$1 AND metric='tts_chars' AND period=$2")
-                            .bind(&p.tenant_id).bind(&period).fetch_one(&mut **tx).await.map_err(db_error)?;
-                        let held: i64 = sqlx::query_scalar("SELECT CAST(COALESCE(SUM(amount),0) AS BIGINT) FROM quota_operations WHERE tenant_id=$1 AND metric='tts_chars' AND period=$2 AND state='reserved'")
-                            .bind(&p.tenant_id).bind(&period).fetch_one(&mut **tx).await.map_err(db_error)?;
-                        if used.checked_add(held).and_then(|v|v.checked_add(work.amount)).is_none_or(|v|limit.is_some_and(|limit|v>limit)) {
+                        if !Self::usage_fits_tx(tx, &p.tenant_id, "tts_chars", &period, work.amount, limit).await? {
                             return Err(CoreError::QuotaExceeded("tts_chars monthly limit reached".into()));
                         }
                         let id = memoswish_core::ids::new_id();

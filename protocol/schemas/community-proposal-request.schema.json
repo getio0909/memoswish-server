@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CommunityProposalRequest",
+  "type": "object",
+  "properties": {
+    "bgm_preset_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CommunityBgmPreset"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cards": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CommunitySourceCard"
+      }
+    },
+    "credits": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "difficulty": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "language": {
+      "type": "string"
+    },
+    "modification_note": {
+      "type": "string"
+    },
+    "pseudonym": {
+      "type": "string"
+    },
+    "rights_statement": {
+      "type": "string"
+    },
+    "source_deck_id": {
+      "type": "string"
+    },
+    "source_deck_revision": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "target": {
+      "$ref": "#/$defs/PublicationTarget"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "target",
+    "source_deck_id",
+    "source_deck_revision",
+    "cards",
+    "title",
+    "description",
+    "tags",
+    "language",
+    "pseudonym",
+    "credits",
+    "sources",
+    "rights_statement",
+    "modification_note"
+  ],
+  "$defs": {
+    "CommunityBgmPreset": {
+      "description": "仅引用随实例提供的合成预设，发布时仍须检查再分发资格。",
+      "type": "string",
+      "enum": [
+        "bgm_calm_pad",
+        "bgm_focus_pad",
+        "bgm_upbeat_pulse",
+        "bgm_epic_drone"
+      ]
+    },
+    "CommunitySourceCard": {
+      "type": "object",
+      "properties": {
+        "card_id": {
+          "type": "string"
+        },
+        "public_tags": {
+          "description": "明确选入公开背面的源卡标签。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "card_id",
+        "revision"
+      ]
+    },
+    "PublicationTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "publish"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "update"
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "public_deck_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "public_deck_id",
+            "expected_version"
+          ]
+        }
+      ]
+    }
+  }
+}

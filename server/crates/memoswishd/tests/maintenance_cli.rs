@@ -66,6 +66,126 @@ fn assert_locked(output: std::process::Output) {
 }
 
 #[tokio::test]
+async fn asset_verify_accepts_hosted_policy_with_derived_urls() {
+    use memoswish_auth::{AuthConfig, AuthService};
+    use memoswish_core::{privacy::PrivacyRepo, store::ObjectStore};
+    use memoswish_protocol::{DeploymentMode, PrivacyUpdate, RegisterRequest, examples};
+    use std::sync::Arc;
+
+    let installation = Installation::new();
+    let repo = Arc::new(SqliteRepository::connect(&installation.url()).await.unwrap());
+    let mut cfg = memoswishd::Config {
+        data_dir: installation.0.clone(),
+        mode: DeploymentMode::MultiTenant,
+        jwt_secret: Some("synthetic-maintenance-signing-key".into()),
+        privacy: examples::sample_privacy_policy(),
+        legal: memoswishd::LegalPagesConfig {
+            enabled: true,
+            public_base_url: "https://community.example.com/learn".into(),
+            acceptable_use_version: "aup-v1".into(),
+            effective_date: "2026-12-06".into(),
+            operator_name: "Example Operator".into(),
+            operator_contact: "operator@example.com".into(),
+            report_contact: "reports@example.com".into(),
+            service_region: "Example Region".into(),
+            shutdown_notice_days: 14,
+            retention: memoswishd::LegalRetentionConfig {
+                backup_max_age_days: 30,
+                access_log_days: 14,
+                expired_auth_metadata_days: 7,
+                erasure_target_days: 30,
+            },
+        },
+        ..Default::default()
+    };
+    cfg.privacy.privacy_url.clear();
+    cfg.privacy.terms_url.clear();
+    let config_file = installation.0.join("hosted.toml");
+    let mut toml = toml::Value::try_from(&cfg).unwrap();
+    let privacy = toml.get_mut("privacy").unwrap().as_table_mut().unwrap();
+    privacy.remove("privacy_url");
+    privacy.remove("terms_url");
+    std::fs::write(&config_file, toml::to_string(&toml).unwrap()).unwrap();
+
+    // 由测试运营者预置账户，保留托管模式原有的公开注册限制。
+    let provisioner = AuthService::new(
+        repo.clone(),
+        AuthConfig {
+            mode: cfg.mode,
+            jwt_secret: cfg.jwt_secret.clone().unwrap(),
+            jwt_ttl_secs: cfg.jwt_ttl_secs,
+            registration_open: true,
+        },
+    )
+    .unwrap();
+    let session = provisioner
+        .register_session(&RegisterRequest {
+            email: "learner@example.com".into(),
+            password: "synthetic-test-password".into(),
+            display_name: "Test Learner".into(),
+            consent: None,
+            tenant_name: None,
+        })
+        .await
+        .unwrap();
+    let memberships = provisioner.session_memberships(&session.access_token).await.unwrap();
+    let workspace =
+        provisioner.select_session_workspace(&session.access_token, &memberships[0].tenant_id).await.unwrap();
+    let principal = provisioner.authenticate(Some(&workspace.access_token)).await.unwrap();
+    let policy = cfg.effective_privacy_policy();
+    repo.privacy_install_policy(&policy).await.unwrap();
+    let auth = provisioner.with_privacy_policy(policy.clone()).unwrap();
+    let deck = examples::sample_deck();
+    repo.insert_deck(&principal.tenant_id, &deck).await.unwrap();
+    let key = format!("tenants/{}/imports/verify.png", principal.tenant_id);
+    let store = memoswish_storage::LocalDiskStore::new(cfg.assets_dir(), "/assets");
+    let mut card = examples::sample_card();
+    card.deck_id = deck.id;
+    card.tts = None;
+    card.bgm = None;
+    card.visual.image = Some(store.put(&key, b"synthetic asset".to_vec(), "image/png").await.unwrap());
+    repo.insert_card(&principal.tenant_id, &card).await.unwrap();
+    let verify = || {
+        installation
+            .cli()
+            .arg("--config")
+            .arg(&config_file)
+            .args(["asset-verify", "--key", &key, "--surface", "content", "--owner", &card.id])
+            .env("MEMOSWISH_TOKEN", &workspace.access_token)
+            .output()
+            .unwrap()
+    };
+    let before = verify();
+    assert!(!before.status.success());
+    assert!(String::from_utf8_lossy(&before.stderr).contains("current notice, terms and adult region"));
+
+    for (kind, version, value) in [
+        ("notice", &policy.notice_version, ""),
+        ("terms", &policy.terms_version, ""),
+        ("age", &policy.notice_version, policy.allowed_regions[0].as_str()),
+    ] {
+        let state = auth.privacy_state(&principal).await.unwrap();
+        auth.update_privacy(
+            &principal,
+            &PrivacyUpdate {
+                expected_revision: state.revision,
+                kind: kind.into(),
+                version: version.clone(),
+                decision: true,
+                value: value.into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let after = verify();
+    assert!(after.status.success(), "{}", String::from_utf8_lossy(&after.stderr));
+    let manifest: serde_json::Value = serde_json::from_slice(&after.stdout).unwrap();
+    assert_eq!(manifest["verified"], true);
+    repo.pool().close().await;
+}
+
+#[tokio::test]
 async fn retention_and_restore_cli_are_locked_bounded_and_do_not_start_workers() {
     let installation = Installation::new();
     let repo = SqliteRepository::connect(&installation.url()).await.unwrap();
@@ -684,7 +804,6 @@ async fn signup_account_delete_cli_revokes_only_target_and_leaves_durable_erasur
             jwt_secret: "synthetic-operator-account-test-key".into(),
             jwt_ttl_secs: 3600,
             registration_open: true,
-            default_plan: "self_hosted".into(),
         },
     )
     .unwrap();
@@ -692,6 +811,7 @@ async fn signup_account_delete_cli_revokes_only_target_and_leaves_durable_erasur
         email: format!("{name}@example.com"),
         password: "synthetic-password".into(),
         display_name: name.into(),
+        consent: None,
         tenant_name: None,
     };
     let request = register("target");
@@ -823,4 +943,29 @@ async fn signup_operator_deletes_app_account_using_ids_from_registration_log() {
             .any(|job| { job.tenant_id.as_deref() == Some(tenant) && job.purge_assets })
     );
     repo.pool().close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_verify_ca_daemon_starts_tls_before_database_authentication() {
+    use std::net::Ipv4Addr;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let install = Installation::new();
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let url = format!("postgres://{}/test?sslmode=verify-ca", listener.local_addr().unwrap());
+    let mut daemon = tokio::process::Command::from(install.cli());
+    daemon.args(["--database-url", &url, "seed"]).kill_on_drop(true);
+    let server = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        assert_eq!(stream.read_u32().await.unwrap(), 8);
+        assert_eq!(stream.read_u32().await.unwrap(), 80877103);
+        stream.write_all(b"S").await.unwrap();
+        assert_eq!(stream.read_u8().await.unwrap(), 22);
+        // 握手失败告警使 CLI 正常返回数据库错误。
+        stream.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(daemon.output(), server);
+    let result = result.unwrap();
+    assert_eq!(result.status.code(), Some(1), "{}", String::from_utf8_lossy(&result.stderr));
 }

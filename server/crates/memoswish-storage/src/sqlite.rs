@@ -5,7 +5,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use memoswish_core::content::{CardMutation, check_revision, next_revision};
 use memoswish_core::repo::*;
 use memoswish_core::{CoreError, CoreResult, Role};
-use memoswish_protocol::{BgmTrack, Card, Deck};
+use memoswish_protocol::{BgmTrack, Card, Deck, FeedItem};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection, Row, SqlitePool};
 use std::str::FromStr;
@@ -111,12 +111,20 @@ impl SqliteRepository {
 
     /// 使用显式连接上限执行迁移。
     pub async fn connect_with_max_connections(url: &str, max: u32) -> CoreResult<Self> {
-        Self::connect_options(true, Self::options(url, true)?, max).await
+        Self::connect_for_upgrade(url, max, None).await
+    }
+
+    pub(crate) async fn connect_for_upgrade(
+        url: &str,
+        max: u32,
+        persist_policy: Option<crate::PersistResourcePolicy<'_>>,
+    ) -> CoreResult<Self> {
+        Self::connect_options(true, Self::options(url, true)?, max, persist_policy).await
     }
 
     /// 运行期只读校验 schema，并使用相同的连接上限规则。
     pub async fn open_runtime_with_max_connections(url: &str, max: u32) -> CoreResult<Self> {
-        Self::connect_options(false, Self::options(url, false)?, max).await
+        Self::connect_options(false, Self::options(url, false)?, max, None).await
     }
 
     fn options(url: &str, migrate: bool) -> CoreResult<SqliteConnectOptions> {
@@ -145,7 +153,7 @@ impl SqliteRepository {
         let opts = Self::options(url, true)?
             .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
             .pragma("wal_autocheckpoint", "0");
-        Self::connect_options(true, opts, 8).await
+        Self::connect_options(true, opts, 8, None).await
     }
 
     async fn memory_keeper(opts: &mut SqliteConnectOptions) -> CoreResult<Option<sqlx::SqliteConnection>> {
@@ -197,7 +205,12 @@ impl SqliteRepository {
         Ok(Some(keeper))
     }
 
-    async fn connect_options(migrate: bool, mut opts: SqliteConnectOptions, max: u32) -> CoreResult<Self> {
+    async fn connect_options(
+        migrate: bool,
+        mut opts: SqliteConnectOptions,
+        max: u32,
+        persist_policy: Option<crate::PersistResourcePolicy<'_>>,
+    ) -> CoreResult<Self> {
         if max == 0 {
             return Err(CoreError::invalid("db_max_connections must be positive"));
         }
@@ -221,7 +234,7 @@ impl SqliteRepository {
             });
         }
         if migrate {
-            Self::migrate(&pool).await?;
+            Self::migrate(&pool, persist_policy).await?;
         } else {
             let mut connection = pool.acquire().await.map_err(db_err)?;
             crate::migrations::validate_runtime(&mut *connection, &sqlx::migrate!("./migrations/sqlite")).await?;
@@ -245,24 +258,42 @@ impl SqliteRepository {
         Self::connect("sqlite::memory:").await
     }
 
-    async fn migrate(pool: &SqlitePool) -> CoreResult<()> {
+    async fn migrate(
+        pool: &SqlitePool,
+        mut persist_policy: Option<crate::PersistResourcePolicy<'_>>,
+    ) -> CoreResult<()> {
+        use crate::migrations::*;
+
         let migrator = sqlx::migrate!("./migrations/sqlite");
-        let history_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations')",
-        )
-        .fetch_one(pool)
-        .await
-        .map_err(db_err)?;
-        if history_exists {
-            let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-                .fetch_all(pool)
-                .await
-                .map_err(db_err)?;
-            crate::migrations::validate_history(&migrator, &applied)?;
-        }
-        migrator.run(pool)
+        loop {
+            // 在写事务中校验历史；共享策略的网络操作在事务外执行。
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+            let history_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations')",
+            )
+            .fetch_one(&mut *tx)
             .await
-            .map_err(|e| CoreError::internal(format!("migration failed: {e}; use the canonical main migration history; restore a supported backup for unpublished WIP databases")))
+            .map_err(db_err)?;
+            if history_exists {
+                let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                validate_history(&migrator, &applied)?;
+                if pending_plan_retirement(&applied) {
+                    if let Some(persist) = persist_policy.take() {
+                        validate_marker_history(&mut *tx, &migrator).await?;
+                        tx.rollback().await.map_err(db_err)?;
+                        persist.await?;
+                        continue;
+                    }
+                    migrator.run_direct(&mut *tx).await.map_err(migration_failed)?;
+                    return tx.commit().await.map_err(db_err);
+                }
+            }
+            tx.commit().await.map_err(db_err)?;
+            return migrator.run(pool).await.map_err(migration_failed);
+        }
     }
 
     pub fn pool(&self) -> &SqlitePool {
@@ -562,6 +593,8 @@ impl ContentRepo for SqliteRepository {
 
     async fn delete_deck(&self, tenant_id: &str, deck_id: &str) -> CoreResult<bool> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+        Self::forget_community_fork(&mut tx, tenant_id, deck_id).await?;
+        Self::forget_pronunciation_deck(&mut tx, tenant_id, deck_id).await?;
         sqlx::query("DELETE FROM cards WHERE tenant_id = ? AND deck_id = ?")
             .bind(tenant_id)
             .bind(deck_id)
@@ -639,9 +672,9 @@ impl ContentRepo for SqliteRepository {
                 Some(row) => Some(row_to_deck(&row)?),
                 None => None,
             };
-            let previous_revision = current.as_ref().map(|c| c.revision);
+            let previous = current.as_ref().map(|c| (c.revision, c.deck_id.clone()));
             let card = change.apply(current, deck.as_ref(), Utc::now())?;
-            match previous_revision {
+            match previous {
                 None => {
                     sqlx::query("INSERT INTO cards (id, tenant_id, deck_id, template, revision, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
                         .bind(&card.id).bind(tenant_id).bind(&card.deck_id).bind(&card.template)
@@ -649,7 +682,7 @@ impl ContentRepo for SqliteRepository {
             .bind(fmt_ts(&card.created_at)).bind(fmt_ts(&card.updated_at))
                         .execute(&mut *tx).await.map_err(db_err)?;
                 }
-                Some(revision) => {
+                Some((revision, source_deck)) => {
                     let changed = sqlx::query("UPDATE cards SET deck_id=?, template=?, revision=revision+1, body=?, updated_at=? WHERE tenant_id=? AND id=? AND revision=?")
                         .bind(&card.deck_id).bind(&card.template).bind(serde_json::to_string(&card).map_err(json_err)?)
                         .bind(fmt_ts(&card.updated_at))
@@ -657,6 +690,7 @@ impl ContentRepo for SqliteRepository {
                     if changed.rows_affected() != 1 {
                         return Err(CoreError::Conflict(format!("card changed; current revision {revision}")));
                     }
+                    Self::copy_moved_card_notice_tx(&mut tx, tenant_id, &source_deck, &card).await?;
                 }
             }
             out.push(card);
@@ -726,6 +760,7 @@ impl ContentRepo for SqliteRepository {
             return Ok(false);
         };
         check_revision(expected_revision, revision as u32)?;
+        Self::forget_pronunciation_card(&mut tx, tenant_id, card_id).await?;
         let res = sqlx::query("DELETE FROM cards WHERE tenant_id=? AND id=? AND revision=?")
             .bind(tenant_id)
             .bind(card_id)
@@ -997,7 +1032,7 @@ impl ReviewRepo for SqliteRepository {
         body.map(|s| serde_json::from_str(&s).map_err(CoreError::internal)).transpose()
     }
 
-    async fn authorize_feed_preview(&self, p: &memoswish_core::Principal) -> CoreResult<()> {
+    async fn prepare_feed_preview(&self, p: &memoswish_core::Principal, items: &mut [FeedItem]) -> CoreResult<()> {
         p.require(memoswish_core::Permission::FeedRead)?;
         let mut tx = self.learning_write_tx(&p.tenant_id, &p.user_id, Some(p.credential_generations()?)).await?;
         Self::learning_principal_tx(&mut tx, p).await?;
@@ -1010,7 +1045,7 @@ impl ReviewRepo for SqliteRepository {
         if !memoswish_core::Role::parse(&role)?.allows(memoswish_core::Permission::FeedRead) {
             return Err(CoreError::Forbidden("current role cannot read feed".into()));
         }
-        Ok(())
+        Self::verify_feed_report_targets(&mut tx, &p.tenant_id, items).await
     }
 
     async fn expire_feed_sessions(&self, limit: u32) -> CoreResult<u64> {
@@ -1151,7 +1186,7 @@ mod oauth_migration_tests {
             .await
             .unwrap();
         sqlx::migrate::Migrator::new(migrations.as_path()).await.unwrap().run(&pool).await.unwrap();
-        sqlx::raw_sql("INSERT INTO tenants VALUES('legacy','Legacy','free','2026-11-01T00:00:00Z'); INSERT INTO users VALUES('legacy-user','legacy','legacy@example.com','Legacy','legacy-password-hash','owner','2026-11-01T00:00:00Z'); INSERT INTO api_tokens(id,tenant_id,user_id,name,token_hash,scopes,created_at) VALUES('legacy-token','legacy','legacy-user','Legacy','legacy-token-hash','[\"content:read\"]','2026-11-01T00:00:00Z');").execute(&pool).await.unwrap();
+        sqlx::raw_sql("INSERT INTO tenants VALUES('legacy','Legacy','self_hosted','2026-11-01T00:00:00Z'); INSERT INTO users VALUES('legacy-user','legacy','legacy@example.com','Legacy','legacy-password-hash','owner','2026-11-01T00:00:00Z'); INSERT INTO api_tokens(id,tenant_id,user_id,name,token_hash,scopes,created_at) VALUES('legacy-token','legacy','legacy-user','Legacy','legacy-token-hash','[\"content:read\"]','2026-11-01T00:00:00Z');").execute(&pool).await.unwrap();
         pool.close().await;
         let repo = SqliteRepository::connect_test(&url).await.unwrap();
         assert_eq!(
@@ -1723,13 +1758,15 @@ impl SqliteRepository {
             let Some(card) = card else {
                 return Ok(LearningEventOutcome::MissingCard);
             };
-            if card.get::<String, _>("publication") != "published" {
-                return Ok(LearningEventOutcome::MissingCard);
-            }
             // 重复事件已经恢复；新事件在同一个接受事务核验不可变绑定。
             let body: Option<String> = sqlx::query_scalar("SELECT body FROM feed_deliveries WHERE tenant_id=$1 AND user_id=$2 AND session_id=$3 AND slot=$4")
                 .bind(&rec.tenant_id).bind(&rec.user_id).bind(&rec.session_id).bind(i64::try_from(rec.event.slot).unwrap_or(-1))
                 .fetch_optional(&mut *tx).await?;
+            // 已归档的卡只接受归档前实际投递的反馈，旧会话的槽位范围不能证明绑定。
+            let publication: String = card.get("publication");
+            if publication != "published" && !(publication == "archived" && body.is_some()) {
+                return Ok(LearningEventOutcome::MissingCard);
+            }
             let legacy_limit: Option<i64> = sqlx::query_scalar("SELECT COALESCE(attribution_start_slot,next_slot) FROM feed_sessions WHERE tenant_id=$1 AND user_id=$2 AND id=$3")
                 .bind(&rec.tenant_id).bind(&rec.user_id).bind(&rec.session_id).fetch_optional(&mut *tx).await?;
             if !crate::learning::valid_delivery(rec, body.as_deref(), legacy_limit, principal.is_none())? {
@@ -2794,4 +2831,67 @@ mod hf13_memory_tests {
             drop(keeper);
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn community_catalog_needs_only_public_projection_tables() {
+    use memoswish_core::community::{CatalogViewer, CommunityInstanceRepo, PublicCatalogRepo};
+    use memoswish_protocol::PublicCatalogQuery;
+    let mut repo = SqliteRepository::in_memory().await.unwrap();
+    repo.seed_community().await.unwrap();
+    let projection = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    // 从生产库只复制本测试允许读取的五张表；引用其他表的 SQL 会直接报错。
+    for table in [
+        "community_authors",
+        "community_catalog",
+        "community_versions",
+        "community_hidden_decks",
+        "community_blocked_authors",
+    ] {
+        let ddl: String = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name=$1")
+            .bind(table)
+            .fetch_one(repo.pool())
+            .await
+            .unwrap();
+        sqlx::query(&ddl).execute(&projection).await.unwrap();
+    }
+    let snapshot: String =
+        sqlx::query_scalar("SELECT snapshot_json FROM community_versions WHERE public_deck_id='starter-grid-walk'")
+            .fetch_one(repo.pool())
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO community_authors(public_author_id) VALUES('starter-press')")
+        .execute(&projection)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO community_catalog(public_deck_id,public_author_id,current_version,visibility) VALUES('public','starter-press',1,'published')").execute(&projection).await.unwrap();
+    sqlx::query("INSERT INTO community_versions(public_deck_id,public_version,snapshot_json,published_at_ms) VALUES('public',1,$1,0)")
+        .bind(snapshot)
+        .execute(&projection)
+        .await
+        .unwrap();
+    repo.pool = projection;
+    let account = memoswish_core::AccountPrincipal {
+        user_id: "reader".into(),
+        generation: 0,
+        session_id: None,
+        legacy_issued_at: None,
+        session_access_hash: None,
+    };
+    let query = PublicCatalogQuery {
+        q: None,
+        language: Some("zh".into()),
+        tag: Some("starter".into()),
+        difficulty: None,
+        cursor: None,
+        limit: Some(1),
+    };
+    assert_eq!(repo.list(&account, &query).await.unwrap().items.len(), 1);
+    assert!(repo.detail(CatalogViewer::Anonymous, "public", Some(1)).await.unwrap().is_some());
+    let page = repo.previews(CatalogViewer::Anonymous, None, 1).await.unwrap();
+    let cursor = page.next_cursor.unwrap();
+    sqlx::query("UPDATE community_catalog SET taken_down=1").execute(repo.pool()).await.unwrap();
+    assert!(repo.previews(CatalogViewer::Anonymous, Some(&cursor), 1).await.unwrap().items.is_empty());
+    assert!(repo.detail(CatalogViewer::Anonymous, "public", None).await.unwrap().is_none());
 }

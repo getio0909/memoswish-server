@@ -4,6 +4,8 @@ use chrono::{DateTime, TimeZone, Utc};
 
 use crate::*;
 
+mod community;
+
 fn ts(secs: i64) -> DateTime<Utc> {
     Utc.timestamp_opt(1_790_000_000 + secs, 0).single().expect("valid timestamp")
 }
@@ -55,14 +57,23 @@ pub fn sample_card() -> Card {
         language: "en-US".into(),
         front: CardFace {
             title: "serendipity".into(),
+            title_lang: Some("en-US".into()),
+            title_pronunciation_audio: None,
             subtitle: Some("/ˌserənˈdɪpəti/".into()),
             blocks: vec![ContentBlock::text("Finding something good without looking for it.")],
         },
         back: CardFace {
             title: "意外发现美好事物的运气".into(),
+            title_lang: None,
+            title_pronunciation_audio: None,
             subtitle: None,
             blocks: vec![
-                ContentBlock::Quote { text: "It was pure serendipity that we met.".into(), source: None },
+                ContentBlock::Quote {
+                    text: "It was pure serendipity that we met.".into(),
+                    source: None,
+                    lang: Some("en-US".into()),
+                    pronunciation_audio: None,
+                },
                 ContentBlock::text("我们相遇纯属机缘巧合。"),
             ],
         },
@@ -119,11 +130,15 @@ pub fn sample_rich_card() -> Card {
         language: "zh-CN".into(),
         front: CardFace {
             title: "质能方程说了什么？".into(),
+            title_lang: None,
+            title_pronunciation_audio: None,
             subtitle: Some("Albert Einstein · 1905".into()),
             blocks: vec![ContentBlock::Math { latex: "E = mc^2".into(), display: true }],
         },
         back: CardFace {
             title: "质量与能量可以相互转化".into(),
+            title_lang: None,
+            title_pronunciation_audio: None,
             subtitle: None,
             blocks: vec![
                 ContentBlock::text("**E** 是能量，**m** 是质量，**c** 是光速。"),
@@ -148,6 +163,8 @@ pub fn sample_rich_card() -> Card {
                 ContentBlock::Quote {
                     text: "Imagination is more important than knowledge.".into(),
                     source: Some("Albert Einstein".into()),
+                    lang: None,
+                    pronunciation_audio: None,
                 },
                 ContentBlock::Link {
                     url: "https://en.wikipedia.org/wiki/Mass%E2%80%93energy_equivalence".into(),
@@ -165,6 +182,22 @@ pub fn sample_rich_card() -> Card {
         created_at: ts(10),
         updated_at: ts(10),
     }
+}
+
+pub(super) fn sample_pronunciation_asset() -> AssetRef {
+    let sha256 = "a".repeat(64);
+    let key = format!("tenants/local/pronunciation/{sha256}.mp3");
+    AssetRef { url: format!("/assets/{key}"), key, mime: "audio/mpeg".into(), bytes: 1001, sha256 }
+}
+
+fn sample_recorded_card() -> Card {
+    let mut card = sample_card();
+    let asset = sample_pronunciation_asset();
+    card.front.title_pronunciation_audio = Some(Some(asset.clone()));
+    if let ContentBlock::Quote { pronunciation_audio, .. } = &mut card.back.blocks[0] {
+        *pronunciation_audio = Some(Some(asset));
+    }
+    card
 }
 
 /// 示例图片资产。
@@ -206,6 +239,7 @@ pub fn sample_feed_page() -> FeedPage {
                 slot: 0,
                 reason: FeedReason::New,
                 card: card.clone(),
+                community_report_target: None,
                 retrievability: None,
             },
             FeedItem {
@@ -213,6 +247,7 @@ pub fn sample_feed_page() -> FeedPage {
                 slot: 1,
                 reason: FeedReason::Due,
                 card: code.clone(),
+                community_report_target: None,
                 retrievability: Some(0.82),
             },
         ],
@@ -292,17 +327,24 @@ pub fn sample_server_info() -> ServerInfo {
         registration_open: false,
         opaque_sessions: true,
         content_lifecycle: Some(true),
+        community_card_reports: Some(false),
         oidc_providers: vec![],
         tts_engines: vec!["placeholder".into()],
     }
 }
 
-/// 商业服务端的第三方登录能力示例。
+/// 启用第三方登录的服务端示例。
 pub fn sample_server_info_oidc() -> ServerInfo {
     ServerInfo {
         mode: DeploymentMode::MultiTenant,
-        features: vec!["commercial-saas".into()],
+        features: vec![
+            "oidc".into(),
+            "postgres".into(),
+            "server-pronunciation-v1".into(),
+            format!("server-pronunciation-config-v1:{}", "a".repeat(64)),
+        ],
         registration_open: true,
+        community_card_reports: Some(true),
         oidc_providers: vec![
             OidcProviderInfo { id: "google".into(), name: "Google".into(), native: true },
             OidcProviderInfo { id: "apple".into(), name: "Apple".into(), native: true },
@@ -365,7 +407,14 @@ pub fn sample_card_explanation() -> CardExplanation {
 
 /// 示例卡组内容包。
 pub fn sample_deck_pack() -> DeckPack {
-    DeckPack { version: "1.0".into(), deck: sample_deck(), cards: vec![sample_card()], exported_at: ts(7_500) }
+    DeckPack {
+        community_notice: None,
+        community_notices: Default::default(),
+        version: "1.0".into(),
+        deck: sample_deck(),
+        cards: vec![sample_card()],
+        exported_at: ts(7_500),
+    }
 }
 
 /// 所有 fixture，键为文件名（不含扩展名）。
@@ -631,6 +680,11 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 email: "learner@example.com".into(),
                 password: "fixture-password".into(),
                 display_name: "Learner".into(),
+                consent: Some(RegistrationConsent {
+                    notice_version: "notice-v1".into(),
+                    terms_version: "terms-v1".into(),
+                    adult_region: "DE".into(),
+                }),
                 tenant_name: Some("Workspace".into()),
             }),
         ),
@@ -670,6 +724,7 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 title: None,
             }),
         ),
+        ("card-recorded", v(sample_recorded_card())),
         ("card-media", v(sample_media_card())),
         ("tts-submission", v(sample_tts_submission())),
         ("tts-submission-item", v(sample_tts_submission().items.remove(0))),
@@ -924,6 +979,9 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
         ("auth-response", v(sample_auth_response())),
         ("api-error", v(sample_api_error())),
     ]
+    .into_iter()
+    .chain(community::fixtures())
+    .collect()
 }
 
 /// 零成员账户没有工作区字段。

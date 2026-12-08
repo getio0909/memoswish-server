@@ -6,6 +6,7 @@ use anyhow::Context;
 use memoswish_content::AiExplainConfig;
 use memoswish_feed::FeedConfig;
 use memoswish_media::tts::command::CommandTtsConfig;
+use memoswish_media::tts::elevenlabs::ElevenLabsConfig;
 use memoswish_media::tts::http::HttpTtsConfig;
 use memoswish_protocol::DeploymentMode;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,11 @@ mod explanation_tests;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub community: crate::community::CommunityConfig,
+    pub resource_policy: memoswish_auth::quota::ResourceLimits,
+    /// 仅显式迁移命令可以覆盖共享资源策略。
+    #[serde(skip)]
+    pub update_shared_resource_policy: bool,
     /// 每租户可同时保留的未完成导入数量。
     pub import_staging_limit: i64,
     /// 每个租户本地对象的逻辑字节上限，零表示不限。
@@ -59,7 +65,7 @@ pub struct Config {
     pub sessions: memoswish_auth::sessions::SessionConfig,
     /// 多租户模式下是否开放注册。
     pub registration_open: bool,
-    /// 新租户默认套餐（`free` / `pro` / `team` / `self_hosted`）。
+    /// 旧安装的标识兼容键。资源上限由 resource_policy 设置。
     pub default_plan: String,
     /// 首次启动时写入演示卡组。
     pub seed_demo: bool,
@@ -77,6 +83,7 @@ pub struct Config {
     /// AI 卡片深度解析配置（未配置外部 API 时自动回退到内置启发式解析）。
     pub ai: AiExplainConfig,
     pub privacy: memoswish_protocol::PrivacyPolicy,
+    pub legal: crate::legal::LegalPagesConfig,
     pub diagnostic_forwarding: crate::diagnostics::ForwardingConfig,
 }
 
@@ -91,7 +98,7 @@ pub struct ObjectStoreConfig {
     pub put_admission_timeout_ms: u64,
     /// 关闭时等待后台写入及补偿的最长秒数。
     pub put_shutdown_timeout_secs: u64,
-    /// 参考条件：feature s3（commercial-saas 已包含），object_store.backend = s3。
+    /// 参考条件：feature s3，object_store.backend = s3。
     pub s3: memoswish_storage::S3Config,
 }
 impl Default for ObjectStoreConfig {
@@ -118,6 +125,8 @@ pub struct TtsConfig {
     pub commands: Vec<CommandTtsConfig>,
     /// 额外的 HTTP / 云端神经语音引擎。
     pub http: Vec<HttpTtsConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elevenlabs: Option<ElevenLabsConfig>,
 }
 
 /// MCP 配置。
@@ -139,6 +148,9 @@ pub struct McpConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            community: Default::default(),
+            resource_policy: Default::default(),
+            update_shared_resource_policy: false,
             import_staging_limit: 2,
             tenant_asset_quota_bytes: 0,
             tenant_import_quota_bytes: 0,
@@ -173,6 +185,7 @@ impl Default for Config {
             feed: FeedConfig::default(),
             ai: AiExplainConfig::default(),
             privacy: Default::default(),
+            legal: Default::default(),
             diagnostic_forwarding: Default::default(),
         }
     }
@@ -180,7 +193,13 @@ impl Default for Config {
 
 impl Default for TtsConfig {
     fn default() -> Self {
-        Self { default_engine: "unconfigured".into(), auto_detect_espeak: false, commands: vec![], http: vec![] }
+        Self {
+            default_engine: "unconfigured".into(),
+            auto_detect_espeak: false,
+            commands: vec![],
+            http: vec![],
+            elevenlabs: None,
+        }
     }
 }
 
@@ -314,12 +333,22 @@ impl Config {
             .ok_or_else(|| anyhow::anyhow!("existing installation key is required"))
     }
 
+    /// 返回结合内置法律页面基址解析后的有效隐私政策。
+    pub fn effective_privacy_policy(&self) -> memoswish_protocol::PrivacyPolicy {
+        self.legal.effective_privacy_policy(&self.privacy)
+    }
+
     /// 打印用的脱敏副本。
     pub fn redacted(&self) -> Config {
         let mut c = self.clone();
+        if c.community.validate().is_err() {
+            c.community.public_base_url = Some("***".into());
+        }
+        c.legal = c.legal.redacted();
         c.smtp = c.smtp.redacted();
         c.tts.commands.clear();
         c.tts.http.clear();
+        c.tts.elevenlabs = None;
         c.admission.redis_url = c.admission.redis_url.map(|_| "***".into());
         c.oidc = c.oidc.redacted();
         for k in c.jwt_keys.values_mut() {

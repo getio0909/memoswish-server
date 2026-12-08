@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CommunityForkDiff",
+  "type": "object",
+  "properties": {
+    "added": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "archived": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "edited": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CommunityDiffEntry"
+      }
+    },
+    "from_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "kept_local": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "legacy_untracked": {
+      "type": "boolean"
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "preview_token": {
+      "type": "string"
+    },
+    "unchanged": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "from_version",
+    "preview_token",
+    "added",
+    "edited",
+    "archived",
+    "kept_local",
+    "unchanged",
+    "legacy_untracked",
+    "entries"
+  ],
+  "$defs": {
+    "CommunityDiffEntry": {
+      "type": "object",
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommunityDiffField"
+          }
+        },
+        "kind": {
+          "$ref": "#/$defs/CommunityDiffKind"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "changes"
+      ]
+    },
+    "CommunityDiffExcerpt": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "code"
+      ]
+    },
+    "CommunityDiffField": {
+      "type": "object",
+      "properties": {
+        "after": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommunityDiffExcerpt"
+          }
+        },
+        "before": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommunityDiffExcerpt"
+          }
+        },
+        "field": {
+          "$ref": "#/$defs/CommunityDiffFieldName"
+        }
+      },
+      "required": [
+        "field",
+        "before",
+        "after"
+      ]
+    },
+    "CommunityDiffFieldName": {
+      "type": "string",
+      "enum": [
+        "front",
+        "back",
+        "language",
+        "tags"
+      ]
+    },
+    "CommunityDiffKind": {
+      "type": "string",
+      "enum": [
+        "added",
+        "edited",
+        "archived",
+        "kept_local"
+      ]
+    }
+  }
+}

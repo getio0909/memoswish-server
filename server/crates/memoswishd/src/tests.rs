@@ -20,12 +20,17 @@ async fn app(mode: DeploymentMode) -> (Router, AppState, std::path::PathBuf) {
 }
 
 async fn app_state(mode: DeploymentMode) -> (AppState, std::path::PathBuf) {
+    app_state_with_database(mode, None).await
+}
+
+async fn app_state_with_database(mode: DeploymentMode, database_url: Option<String>) -> (AppState, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("memoswishd-test-{}", memoswish_core::ids::new_id()));
     let cfg = Config {
         mode,
         data_dir: dir.clone(),
+        database_url,
         registration_open: true,
-        default_plan: "free".into(),
+
         seed_demo: true,
         tts: crate::config::TtsConfig { default_engine: "placeholder".into(), ..Default::default() },
         ..Config::default()
@@ -1106,6 +1111,7 @@ async fn opaque_asset_fixture() -> (AppState, std::path::PathBuf, String, String
             email: "asset@example.com".into(),
             password: "password123".into(),
             display_name: "Asset owner".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -1300,6 +1306,7 @@ async fn opaque_asset_delivery_preserves_credential_domains_and_rotation_revocat
             email: "other@example.com".into(),
             password: "password123".into(),
             display_name: "Other".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -1668,7 +1675,7 @@ async fn explanation_current_billing_authority_reconciles_old_generation_via_res
     let mut st = AppState::build(Config {
         mode: DeploymentMode::SingleUser,
         data_dir: dir.clone(),
-        default_plan: "self_hosted".into(),
+
         seed_demo: true,
         tts: crate::config::TtsConfig { default_engine: "placeholder".into(), ..Default::default() },
         privacy: memoswish_protocol::PrivacyPolicy {
@@ -1925,7 +1932,10 @@ async fn personal_library_http_commands_and_wire_ack() {
 #[path = "tests/asset_streaming.rs"]
 mod asset_streaming;
 
+mod community;
+mod community_mix;
 mod learning_controls;
+mod moderation;
 
 #[path = "tests/hf12.rs"]
 mod hf12;

@@ -31,12 +31,26 @@ pub struct AssetRef {
     pub sha256: String,
 }
 
+// 仅在写入时保留字段是否出现，以区分旧客户端省略与显式清除。
+fn read_pronunciation_audio<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Option<AssetRef>>, D::Error> {
+    Option::<AssetRef>::deserialize(de).map(Some)
+}
+
+pub type PronunciationAudio = Option<Option<AssetRef>>;
+
 /// 卡面内容块。以 `type` 字段区分；客户端必须容忍未知的 `type`（跳过或降级为纯文本）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
     /// 文本，支持轻量 Markdown（粗体、斜体、行内代码、链接）。
-    Text { text: String },
+    Text {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(length(min = 1, max = 64))]
+        lang: Option<String>,
+        #[serde(default, deserialize_with = "read_pronunciation_audio", skip_serializing_if = "Option::is_none")]
+        pronunciation_audio: PronunciationAudio,
+    },
     /// 代码片段。
     Code {
         /// 语言标识，例如 `rust`、`python`、`sql`。
@@ -65,6 +79,11 @@ pub enum ContentBlock {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(length(min = 1, max = 64))]
+        lang: Option<String>,
+        #[serde(default, deserialize_with = "read_pronunciation_audio", skip_serializing_if = "Option::is_none")]
+        pronunciation_audio: PronunciationAudio,
     },
     /// 列表。
     List {
@@ -89,13 +108,13 @@ pub enum ContentBlock {
 impl ContentBlock {
     /// 便捷构造：文本块。
     pub fn text(s: impl Into<String>) -> Self {
-        ContentBlock::Text { text: s.into() }
+        ContentBlock::Text { text: s.into(), lang: None, pronunciation_audio: None }
     }
 
     /// 该块中适合朗读的纯文本（代码、公式、图片、表格、链接不朗读）。
     pub fn speakable_text(&self) -> Option<&str> {
         match self {
-            ContentBlock::Text { text } | ContentBlock::Quote { text, .. } => Some(text),
+            ContentBlock::Text { text, .. } | ContentBlock::Quote { text, .. } => Some(text),
             _ => None,
         }
     }
@@ -104,6 +123,27 @@ impl ContentBlock {
     pub fn asset(&self) -> Option<&AssetRef> {
         match self {
             ContentBlock::Image { asset, .. } => Some(asset),
+            _ => self.pronunciation_audio(),
+        }
+    }
+}
+
+impl ContentBlock {
+    pub fn pronunciation_audio(&self) -> Option<&AssetRef> {
+        match self {
+            Self::Text { pronunciation_audio, .. } | Self::Quote { pronunciation_audio, .. } => {
+                pronunciation_audio.as_ref().and_then(Option::as_ref)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn asset_mut(&mut self) -> Option<&mut AssetRef> {
+        match self {
+            Self::Image { asset, .. } => Some(asset),
+            Self::Text { pronunciation_audio, .. } | Self::Quote { pronunciation_audio, .. } => {
+                pronunciation_audio.as_mut().and_then(Option::as_mut)
+            }
             _ => None,
         }
     }
@@ -115,6 +155,12 @@ pub struct CardFace {
     /// 主标题（正面通常是要记住的对象或问题；背面可为空）。
     #[serde(default)]
     pub title: String,
+    /// 主标题的独立发音语言。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 64))]
+    pub title_lang: Option<String>,
+    #[serde(default, deserialize_with = "read_pronunciation_audio", skip_serializing_if = "Option::is_none")]
+    pub title_pronunciation_audio: PronunciationAudio,
     /// 副标题：发音 / 拼音 / 年代 / 化学式 / 作者等任意短注释。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
@@ -129,9 +175,20 @@ impl CardFace {
         let text = text.into();
         Self {
             title: title.into(),
+            title_lang: None,
+            title_pronunciation_audio: None,
             subtitle: None,
-            blocks: if text.is_empty() { vec![] } else { vec![ContentBlock::Text { text }] },
+            blocks: if text.is_empty() {
+                vec![]
+            } else {
+                vec![ContentBlock::Text { text, lang: None, pronunciation_audio: None }]
+            },
         }
+    }
+
+    /// 预取与交付共用卡面资产顺序。
+    pub fn assets(&self) -> impl Iterator<Item = &AssetRef> {
+        self.title_pronunciation_audio.iter().flatten().chain(self.blocks.iter().filter_map(ContentBlock::asset))
     }
 
     /// 第一个可朗读内容块的文本（若不存在则返回空字符串）。
@@ -366,6 +423,12 @@ pub struct DeckPack {
     pub deck: Deck,
     /// 卡组内的卡片列表。
     pub cards: Vec<Card>,
+    /// 卡组级社区来源；删卡或导出空卡组时仍保留完整署名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community_notice: Option<crate::CommunityDeckNotice>,
+    /// 顶层通知之外的逐版署名，以署名正文的 SHA-256 为键。
+    #[serde(default, skip_serializing_if = "crate::CommunityNotices::is_empty")]
+    pub community_notices: crate::CommunityNotices,
     /// 导出时间（UTC）。
     pub exported_at: DateTime<Utc>,
 }

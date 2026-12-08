@@ -9,14 +9,13 @@ use memoswish_content::ContentService;
 use memoswish_core::ids::sha256_hex;
 use memoswish_core::repo::Repository;
 use memoswish_core::store::ObjectStore;
-use memoswish_core::tts::{TtsEngine, VoiceInfo};
+use memoswish_core::tts::{TtsEngine, VoiceInfo, default_narration_text};
 use memoswish_core::{CoreError, CoreResult, Permission, Principal};
 use memoswish_protocol::{AssetRef, BgmBinding, BgmPolicy, BgmTrack, Card, TtsTrack, WordTimestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::bgm::{PRESETS, score, synth_pad};
-use crate::segment::strip_markdown;
 
 #[path = "bgm_jobs.rs"]
 mod bgm_jobs;
@@ -183,6 +182,16 @@ impl MediaService {
         &self.default_engine
     }
 
+    /// 使用合成请求实际查询的引擎表，包含由独立 worker 执行的引擎。
+    pub fn external_speech_provider_configured(&self) -> bool {
+        self.engines.iter().any(|(id, engine)| id != "unconfigured" && engine.external_transfer())
+    }
+
+    pub fn external_speech_enabled(&self) -> bool {
+        self.external_speech_provider_configured()
+            && memoswish_core::privacy::purpose_version(&self.privacy, "external_tts").is_some()
+    }
+
     /// 导入自动语音在受理内容前检查用途，恢复执行仍由持久语音屏障复核。
     pub async fn default_tts_privacy(
         &self,
@@ -202,19 +211,7 @@ impl MediaService {
 
     /// 由卡片推导默认朗读文本：提取正面标题与可朗读内容块（文本、引语）。
     pub fn default_tts_text(card: &Card) -> String {
-        let title = strip_markdown(&card.front.title);
-        let blocks_text: Vec<String> = card
-            .front
-            .blocks
-            .iter()
-            .filter_map(|b| b.speakable_text().map(strip_markdown))
-            .filter(|s| !s.is_empty())
-            .collect();
-        if blocks_text.is_empty() || matches!(card.template.as_str(), "quote" | "qa") {
-            title
-        } else {
-            format!("{title}. {}", blocks_text.join(". "))
-        }
+        default_narration_text(&card.front, &card.template)
     }
 
     /// 为卡片合成发音并挂载，返回更新后的卡片。
@@ -619,7 +616,6 @@ mod tests {
                 jwt_secret: "k".repeat(32),
                 jwt_ttl_secs: 3600,
                 registration_open: false,
-                default_plan: "self_hosted".into(),
             },
         )
         .unwrap()

@@ -1,5 +1,7 @@
 //! 文本分词：为逐词时间戳提供 token 与 Unicode 标量区间。
 
+pub use memoswish_core::tts::strip_markdown;
+
 /// 一个待朗读的 token。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
@@ -83,11 +85,6 @@ pub fn tokenize(text: &str) -> Vec<Token> {
         });
     }
     tokens
-}
-
-/// 去除轻量 Markdown 标记，得到适合朗读的纯文本。
-pub fn strip_markdown(s: &str) -> String {
-    s.chars().filter(|c| !matches!(c, '*' | '_' | '`' | '#' | '>')).collect::<String>().trim().to_string()
 }
 
 #[cfg(test)]

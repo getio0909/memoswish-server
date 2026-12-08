@@ -104,6 +104,7 @@ impl HttpTts {
     /// 从配置创建 HTTP TTS 引擎。
     pub fn new(cfg: HttpTtsConfig) -> Self {
         let client = reqwest::Client::builder()
+            .use_preconfigured_tls(memoswish_core::outbound_tls::client_config())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(cfg.timeout_secs.clamp(1, 60)))
             .build()

@@ -53,13 +53,14 @@ pub trait SessionRepo: Send + Sync {
         id: &str,
     ) -> CoreResult<bool>;
 
-    /// 新注册的租户、账户、成员及根会话必须整体提交。
-    async fn session_register(
+    /// 新注册的租户、账户、成员、隐私证据和可选根会话必须整体提交。
+    async fn account_register(
         &self,
         tenant: &crate::repo::TenantRecord,
         user: &crate::repo::UserRecord,
-        family: &SessionFamily,
-        credential: &SessionCredential,
+        session: Option<&SessionAccess>,
+        policy: &memoswish_protocol::PrivacyPolicy,
+        consent: Option<&memoswish_protocol::RegistrationConsent>,
     ) -> CoreResult<()>;
     /// 根会话授权的账户窄查询，发现结果不授予工作区权限。
     async fn session_memberships(&self, access_hash: &str) -> CoreResult<Vec<memoswish_protocol::MembershipSummary>>;

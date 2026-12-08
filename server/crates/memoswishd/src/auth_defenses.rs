@@ -37,7 +37,7 @@ impl ProxyTrust {
         }
         Ok(())
     }
-    fn source(&self, peer: Option<SocketAddr>, headers: &HeaderMap) -> CoreResult<String> {
+    pub(crate) fn source(&self, peer: Option<SocketAddr>, headers: &HeaderMap) -> CoreResult<String> {
         let peer = peer.ok_or_else(|| CoreError::Unavailable("socket peer metadata required".into()))?;
         let peer = canonical(peer.ip());
         let ip = if self.trusted_peers.iter().any(|p| canonical(*p) == peer) {
@@ -173,6 +173,7 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
                 | "/v1/auth/password/reset/confirm"
                 | "/v1/account/password"
                 | "/oauth/login"
+                | "/signup"
         )
     {
         return next.run(req).await;
@@ -180,6 +181,13 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
     let password_lifecycle = req.uri().path().contains("/password");
     let account_password = req.uri().path() == "/v1/account/password";
     let oauth = req.uri().path() == "/oauth/login";
+    let signup = req.uri().path() == "/signup";
+    let signup_language = signup.then(|| crate::signup::Language::from_request(req.uri().query(), req.headers()));
+    if let Some(language) = signup_language
+        && !state.services.auth.password_registration_open()
+    {
+        return crate::signup::with_headers(crate::signup::closed(language));
+    }
     if oauth && !state.config.oauth.enabled {
         return next.run(req).await;
     }
@@ -203,7 +211,7 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
                 .await?
                 .ok_or_else(|| CoreError::Unauthorized("account no longer exists".into()))?
                 .email
-        } else if oauth {
+        } else if oauth || signup {
             url::form_urlencoded::parse(&bytes)
                 .find(|(key, _)| key == "email")
                 .map(|(_, value)| value.into_owned())
@@ -232,7 +240,10 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
             crate::admin::secure_headers(&mut response, false);
             response
         }
-        Err(error) => ApiErr(error).into_response(),
+        Err(error) => match signup_language {
+            Some(language) => crate::signup::admission_error(language, &error),
+            None => ApiErr(error).into_response(),
+        },
     };
     if password_lifecycle {
         response
@@ -428,6 +439,7 @@ mod tests {
                 email: "known@example.com".into(),
                 password: "password123".into(),
                 display_name: "Example".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await

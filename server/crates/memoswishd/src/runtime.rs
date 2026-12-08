@@ -41,6 +41,7 @@ impl Daemon {
     where
         F: Future<Output = ()> + Send,
     {
+        memoswish_core::outbound_tls::ensure_default_provider();
         config.validate()?;
         config.preflight_key()?;
         if config.profile == crate::deployment::Profile::Embedded {

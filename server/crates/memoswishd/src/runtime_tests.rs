@@ -199,7 +199,8 @@ async fn interrupted_startup(root: &Path, cancel: bool) {
 fn isolated(name: &str, cancel: bool) {
     if let Ok(root) = crate::test_environment::var("MEMOSWISH_E3A_STARTUP_ROOT") {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(10), interrupted_startup(Path::new(&root), cancel))
+            // 这是整个子进程场景的看门狗，给 SQLite 和文件操作留出调度余量，仍早于默认 nextest 终止时间。
+            tokio::time::timeout(std::time::Duration::from_secs(25), interrupted_startup(Path::new(&root), cancel))
                 .await
                 .expect("startup scenario timed out");
         });
@@ -251,7 +252,6 @@ async fn stdio_shutdown_cancels_blocked_authentication_before_the_shared_deadlin
             jwt_secret: "synthetic-stdio-authentication-secret-with-32-bytes".into(),
             jwt_ttl_secs: 3600,
             registration_open: false,
-            default_plan: "self_hosted".into(),
         },
     )
     .unwrap();

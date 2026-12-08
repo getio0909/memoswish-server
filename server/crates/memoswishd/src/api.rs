@@ -13,7 +13,7 @@ use memoswish_content::NewDeck;
 use memoswish_content::apkg::{ApkgLimits, ApkgOptions};
 use memoswish_core::{CoreError, Permission, Principal};
 use memoswish_mcp::http::HttpState;
-use memoswish_protocol::{ApiError, ExplainRequest, FeedQuery, FeedbackBatch, LoginRequest, RegisterRequest};
+use memoswish_protocol::{ApiError, ExplainRequest, FeedQuery, LoginRequest, RegisterRequest};
 use serde::Deserialize;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -49,7 +49,7 @@ impl IntoResponse for ApiErr {
 
 pub(crate) type ApiResult<T> = Result<T, ApiErr>;
 
-fn bearer(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -108,9 +108,11 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::access::router())
         .merge(crate::password_routes::router())
         .merge(crate::privacy::router())
+        .merge(crate::signup::router())
         .merge(crate::diagnostics::router())
         .merge(crate::content_lifecycle::router())
         .merge(crate::learning_controls::router())
+        .merge(crate::community::router(&state.config.community))
         .route("/metrics", get(metrics))
         .merge(crate::admin::router())
         .route("/v1/server-info", get(server_info))
@@ -151,9 +153,19 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/decks/{deck_id}/export", get(export_deck))
         .route("/v1/cards/{card_id}", get(get_card).delete(delete_card))
         .route("/v1/cards/{card_id}/explain", post(explain_card))
+        .route(
+            "/v1/cards/{id}/pronunciation/{revision}/{block}",
+            get(crate::server_speech::workspace_track).post(crate::server_speech::workspace_track),
+        )
+        .route("/v1/cards/{id}/pronunciation/{revision}/{block}/{clip}", get(crate::server_speech::workspace_clip))
         .route("/v1/explanations/{request_id}", get(explanation_operation))
         .route("/v1/explanations/{request_id}/reconcile", post(reconcile_explanation))
         .route("/v1/bgm", get(list_bgm))
+        .route(
+            "/v1/media/pronunciation",
+            post(upload_pronunciation)
+                .layer(axum::extract::DefaultBodyLimit::max(memoswish_core::pronunciation::MAX_RECORDING_BYTES)),
+        )
         .route("/assets/{*key}", get(asset))
         .route("/v1/{*rest}", delete(not_found).get(not_found).post(not_found))
         .with_state(state.clone());
@@ -161,6 +173,14 @@ pub fn router(state: AppState) -> Router {
     let mut app = api
         .layer(middleware::from_fn_with_state(state.clone(), crate::auth_defenses::guard))
         .merge(state.health.router());
+    if state.config.community.enabled {
+        app = app.layer(axum::Extension(crate::legal::CommunityNotices {
+            catalog: true,
+            moderation_audit: !state.config.community.operator_user_ids.is_empty(),
+            // PUBLIC10 将在安装社区发布工具后启用对应告知。
+            mcp_publication_approval: false,
+        }));
+    }
     if state.config.mcp.http_enabled {
         let mcp = memoswish_mcp::http::router(HttpState {
             server: state.mcp.clone(),
@@ -295,7 +315,7 @@ async fn not_found() -> ApiErr {
 }
 
 async fn server_info(State(st): State<AppState>) -> impl IntoResponse {
-    Json(st.server_info())
+    ([(header::CACHE_CONTROL, "no-store")], Json(st.server_info()))
 }
 
 async fn register(State(st): State<AppState>, Json(req): Json<RegisterRequest>) -> ApiResult<impl IntoResponse> {
@@ -502,16 +522,29 @@ async fn close_account(
     Ok(finish_lifecycle(&st, &jobs).await)
 }
 
-async fn feed(State(st): State<AppState>, Auth(p): Auth, Query(q): Query<FeedQuery>) -> ApiResult<impl IntoResponse> {
-    Ok(Json(st.services.next_page(&p, &q).await?))
+async fn feed(
+    State(st): State<AppState>,
+    Auth(p): Auth,
+    headers: HeaderMap,
+    Query(q): Query<FeedQuery>,
+) -> ApiResult<Response> {
+    if q.include_community == Some(true) {
+        let languages = st.config.community.enabled.then(|| crate::community::feed_languages(&headers));
+        let page = st.services.mixed_feed(&p, &q, languages).await?;
+        return Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(page)).into_response());
+    }
+    Ok(Json(st.services.next_page(&p, &q).await?).into_response())
 }
 
 async fn feedback(
     State(st): State<AppState>,
     Auth(p): Auth,
-    Json(b): Json<FeedbackBatch>,
+    Json(wire): Json<crate::community::IncomingFeedback>,
 ) -> ApiResult<impl IntoResponse> {
-    Ok(Json(st.services.record_feedback(&p, &b).await?))
+    let (batch, rejected) = wire.into_learning_batch()?;
+    let mut ack = st.services.record_feedback(&p, &batch).await?;
+    ack.rejected.extend(rejected);
+    Ok(Json(ack))
 }
 
 #[derive(Deserialize, Default)]
@@ -671,6 +704,19 @@ fn parse_range(h: &str, len: u64) -> Option<(u64, u64)> {
 }
 
 /// 资产下载：支持 ETag / 304 与单段 Range（iOS AVPlayer 播放音频必需）。
+async fn upload_pronunciation(
+    State(st): State<AppState>,
+    Auth(p): Auth,
+    headers: HeaderMap,
+    bytes: axum::body::Bytes,
+) -> ApiResult<Json<memoswish_protocol::AssetRef>> {
+    let mime = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| CoreError::invalid("pronunciation content type is required"))?;
+    Ok(Json(st.services.upload_pronunciation(&p, mime, bytes.to_vec()).await?))
+}
+
 async fn asset(
     State(st): State<AppState>,
     Path(key): Path<String>,
@@ -804,17 +850,25 @@ fn if_range(headers: &HeaderMap, etag: &str) -> bool {
     headers.get(header::IF_RANGE).is_none_or(|value| value.to_str().ok() == Some(etag))
 }
 
+#[derive(Deserialize)]
+struct PortableExportQuery {
+    #[serde(default)]
+    exclude_archived: bool,
+}
+
 async fn export_portable(
     State(st): State<AppState>,
     Auth(p): Auth,
     Path(id): Path<String>,
+    query: Result<Query<PortableExportQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> ApiResult<impl IntoResponse> {
+    let query = query.map_err(|_| CoreError::invalid("invalid portable export query"))?.0;
     let credential = Some(st.services.auth.import_credential(
         &p,
         headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")),
     )?);
-    Ok(Json(st.services.export_portable_deck(&p, &id, credential).await?))
+    Ok(Json(st.services.export_portable_deck_filtered(&p, &id, credential, query.exclude_archived).await?))
 }
 async fn import_portable(
     State(st): State<AppState>,

@@ -18,7 +18,7 @@ pub struct AssetDelivery {
 pub fn card_assets(card: &memoswish_protocol::Card) -> Vec<&memoswish_protocol::AssetRef> {
     let mut out = Vec::new();
     for face in [&card.front, &card.back] {
-        out.extend(face.blocks.iter().filter_map(|b| b.asset()));
+        out.extend(face.assets());
     }
     out.extend(card.visual.image.iter());
     if let Some(tts) = &card.tts {
@@ -34,8 +34,11 @@ pub fn card_assets(card: &memoswish_protocol::Card) -> Vec<&memoswish_protocol::
 pub fn card_asset_slots_mut(card: &mut memoswish_protocol::Card) -> Vec<(String, &mut memoswish_protocol::AssetRef)> {
     let mut out = Vec::new();
     for (name, face) in [("front", &mut card.front), ("back", &mut card.back)] {
+        if let Some(asset) = face.title_pronunciation_audio.as_mut().and_then(Option::as_mut) {
+            out.push((format!("{name}-title-pronunciation"), asset));
+        }
         for (i, block) in face.blocks.iter_mut().enumerate() {
-            if let memoswish_protocol::ContentBlock::Image { asset, .. } = block {
+            if let Some(asset) = block.asset_mut() {
                 out.push((format!("{name}-{i}"), asset));
             }
         }
@@ -214,7 +217,13 @@ pub trait AssetRepo: AssetJobRepo + crate::tts::SpeechRepo + crate::bgm::BgmPubl
 
 /// 历史导出保留未知正文，只清除已知资产槽位的交付 URL。
 pub fn clear_historical_delivery_urls(card: &mut serde_json::Value) {
-    for pointer in ["/visual/image", "/tts/audio", "/bgm/track/asset"] {
+    for pointer in [
+        "/visual/image",
+        "/tts/audio",
+        "/bgm/track/asset",
+        "/front/title_pronunciation_audio",
+        "/back/title_pronunciation_audio",
+    ] {
         if let Some(asset) = card.pointer_mut(pointer).and_then(serde_json::Value::as_object_mut) {
             asset.insert("url".into(), serde_json::Value::String(String::new()));
         }
@@ -224,9 +233,12 @@ pub fn clear_historical_delivery_urls(card: &mut serde_json::Value) {
             card.get_mut(face).and_then(|f| f.get_mut("blocks")).and_then(serde_json::Value::as_array_mut)
         {
             for block in blocks {
-                if block.get("type").and_then(serde_json::Value::as_str) == Some("image")
-                    && let Some(asset) = block.get_mut("asset").and_then(serde_json::Value::as_object_mut)
-                {
+                let slot = match block.get("type").and_then(serde_json::Value::as_str) {
+                    Some("image") => "asset",
+                    Some("text" | "quote") => "pronunciation_audio",
+                    _ => continue,
+                };
+                if let Some(asset) = block.get_mut(slot).and_then(serde_json::Value::as_object_mut) {
                     asset.insert("url".into(), serde_json::Value::String(String::new()));
                 }
             }

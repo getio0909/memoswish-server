@@ -112,6 +112,8 @@ pub fn required_permissions(value: &serde_json::Value) -> Vec<memoswish_core::Pe
             | "deck_export_portable" => {
                 vec![ContentRead]
             }
+            "community_publish_propose" | "community_publication_status" => vec![CommunityPublish],
+            "community_owner_card_reports" => vec![CommunityPublish, ContentRead],
             "deck_create" | "deck_delete" | "card_delete" | "card_save" | "card_publish" | "deck_import_status" => {
                 vec![ContentWrite]
             }

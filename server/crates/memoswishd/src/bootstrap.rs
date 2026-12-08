@@ -1,4 +1,4 @@
-//! 显式共享安装初始化；运行角色仅校验已完成的配置身份，不修复 schema 或共享资源。
+//! 显式共享安装初始化；运行角色校验已有身份，并可首次固定资源策略。
 use crate::{
     Config, Daemon,
     app::AppState,
@@ -12,6 +12,7 @@ const RATE_KEY: &str = "shared/deployment-v2.admission.sha256";
 const IDENTITY_KEY: &str = "shared/deployment-v1.sha256";
 const PASSWORD_ORIGIN_KEY: &str = "shared/deployment-v3.password-origin.sha256";
 const PASSWORD_KEY: &str = "shared/deployment-v3.password.sha256";
+const RESOURCE_POLICY_KEY: &str = "shared/deployment-v4.resource-policy.sha256";
 
 fn identity(cfg: &Config) -> anyhow::Result<String> {
     // 不含角色、监听器、本地目录和数据库凭据；共享权限、密钥、引擎及命名空间必须一致。
@@ -23,6 +24,7 @@ fn identity(cfg: &Config) -> anyhow::Result<String> {
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
     let database_identity = (database.host_str(), database.port(), database.path(), database_options);
+    let privacy = cfg.effective_privacy_policy();
     let bytes = serde_json::to_vec(&(
         database_identity,
         &cfg.jwt_secret,
@@ -37,9 +39,10 @@ fn identity(cfg: &Config) -> anyhow::Result<String> {
         &cfg.object_store.s3.endpoint,
         &cfg.object_store.s3.bucket,
         &cfg.object_store.s3.region,
+        // 保留旧安装身份摘要的原始输入。
         &cfg.default_plan,
         cfg.registration_open,
-        &cfg.privacy,
+        &privacy,
     ))
     .map_err(|_| anyhow::anyhow!("cannot encode shared deployment identity"))?;
     Ok(sha256_hex(&bytes))
@@ -55,6 +58,49 @@ fn password_identity(cfg: &Config, rate: &str) -> anyhow::Result<String> {
     let bytes = serde_json::to_vec(&(rate, cfg.password_profile, &cfg.smtp))
         .map_err(|_| anyhow::anyhow!("cannot encode password deployment identity"))?;
     Ok(sha256_hex(&bytes))
+}
+
+fn resource_policy_identity(cfg: &Config) -> anyhow::Result<String> {
+    // 仅绑定实际限额，升级确认不影响运行策略。
+    let limits = &cfg.resource_policy;
+    let bytes = serde_json::to_vec(&(
+        limits.monthly_tts_chars,
+        limits.monthly_mcp_calls,
+        limits.monthly_card_writes,
+        limits.agent_proposals_per_15_minutes,
+    ))
+    .map_err(|_| anyhow::anyhow!("cannot encode shared resource policy"))?;
+    Ok(sha256_hex(&bytes))
+}
+
+pub(crate) async fn bind_resource_policy(
+    config: &Config,
+    store: &dyn memoswish_core::store::ObjectStore,
+) -> anyhow::Result<()> {
+    let expected = resource_policy_identity(config)?;
+    let current = store.read_legacy(RESOURCE_POLICY_KEY, 128).await?;
+    if current.as_ref().is_some_and(|value| value.bytes == expected.as_bytes()) {
+        return Ok(());
+    }
+    if config.update_shared_resource_policy {
+        store.put(RESOURCE_POLICY_KEY, expected.as_bytes().to_vec(), "text/plain").await?;
+    } else if current.is_none() {
+        // 首次启动竞争使用条件创建；随后读取胜出的摘要。
+        store.put_if_absent(RESOURCE_POLICY_KEY, expected.as_bytes().to_vec(), "text/plain").await?;
+    }
+    validate_resource_policy(store, &expected).await
+}
+
+async fn validate_resource_policy(
+    store: &dyn memoswish_core::store::ObjectStore,
+    expected: &str,
+) -> anyhow::Result<()> {
+    let marker = store.read_legacy(RESOURCE_POLICY_KEY, 128).await?;
+    anyhow::ensure!(
+        marker.is_some_and(|value| value.bytes == expected.as_bytes()),
+        "shared resource policy is missing or mismatched; match the installation policy or stop all replicas and run migrate --update-resource-policy"
+    );
+    Ok(())
 }
 
 // 运行及单对象维护只核验 migrator 已发布的身份，不修复标记或启动周期工作。
@@ -79,7 +125,7 @@ pub(crate) async fn validate_horizontal(
             anyhow::ensure!(marker.bytes == expected.as_bytes(), "shared deployment origin configuration mismatch");
         }
     }
-    Ok(())
+    validate_resource_policy(store, &resource_policy_identity(config)?).await
 }
 
 pub(crate) async fn initialize_horizontal(state: &AppState) -> anyhow::Result<()> {
@@ -144,7 +190,7 @@ pub(crate) async fn initialize_horizontal(state: &AppState) -> anyhow::Result<()
             config.is_some_and(|v| v.bytes == expected.as_bytes()),
             "shared deployment configuration identity is incomplete"
         );
-        return Ok(());
+        return bind_resource_policy(&state.config, state.store.as_ref()).await;
     }
     if password_origin.is_none() && config.is_none() && existing.is_none() && origin.is_none() && rate_marker.is_none()
     {
@@ -190,7 +236,8 @@ pub(crate) async fn initialize_horizontal(state: &AppState) -> anyhow::Result<()
         committed_password.is_some_and(|v| v.bytes == password_identity.as_bytes()),
         "shared password configuration mismatch before bootstrap"
     );
-    state.repo.privacy_install_policy(&state.config.privacy).await?;
+    bind_resource_policy(&state.config, state.store.as_ref()).await?;
+    state.repo.privacy_install_policy(&state.config.effective_privacy_policy()).await?;
     state.services.media.ensure_builtin_bgm().await?;
     #[cfg(feature = "mcp-oauth")]
     if let Some(oauth) = &state.oauth {
@@ -233,6 +280,28 @@ where
 #[cfg(test)]
 mod fingerprint_tests {
     use super::*;
+    use memoswish_auth::quota::ResourceLimits;
+
+    #[test]
+    fn resource_identity_covers_effective_limits_without_changing_legacy_identity() {
+        let cfg = Config::default();
+        let legacy = identity(&cfg).unwrap();
+        let resources = resource_policy_identity(&cfg).unwrap();
+        for limits in [
+            ResourceLimits { monthly_tts_chars: Some(0), ..Default::default() },
+            ResourceLimits { monthly_mcp_calls: Some(1), ..Default::default() },
+            ResourceLimits { monthly_card_writes: Some(2), ..Default::default() },
+            ResourceLimits { agent_proposals_per_15_minutes: 3, ..Default::default() },
+        ] {
+            let changed = Config { resource_policy: limits, ..cfg.clone() };
+            assert_eq!(identity(&changed).unwrap(), legacy);
+            assert_ne!(resource_policy_identity(&changed).unwrap(), resources);
+        }
+        let mut acknowledged = cfg;
+        acknowledged.resource_policy.acknowledge_unlimited = true;
+        assert_eq!(resource_policy_identity(&acknowledged).unwrap(), resources);
+    }
+
     #[test]
     fn password_configuration_changes_v3_without_rewriting_older_identities() {
         let cfg = Config::default();
@@ -288,7 +357,15 @@ mod asset_verification_tests {
         assert!(validate_horizontal(&config, &store).await.is_err());
         assert!(store.read_legacy(PASSWORD_KEY, 128).await.unwrap().is_none());
         store.put(PASSWORD_KEY, password.as_bytes().to_vec(), "text/plain").await.unwrap();
+        assert!(validate_horizontal(&config, &store).await.is_err());
+        assert!(store.read_legacy(RESOURCE_POLICY_KEY, 128).await.unwrap().is_none());
+        let resources = resource_policy_identity(&config).unwrap();
+        store.put(RESOURCE_POLICY_KEY, resources.as_bytes().to_vec(), "text/plain").await.unwrap();
         validate_horizontal(&config, &store).await.unwrap();
+        let mut changed = config.clone();
+        changed.resource_policy.monthly_mcp_calls = Some(1);
+        assert!(validate_horizontal(&changed, &store).await.is_err());
+        assert_eq!(store.read_legacy(RESOURCE_POLICY_KEY, 128).await.unwrap().unwrap().bytes, resources.as_bytes());
         store.put(ORIGIN_KEY, b"wrong-origin".to_vec(), "text/plain").await.unwrap();
         assert!(validate_horizontal(&config, &store).await.is_err());
         assert_eq!(store.read_legacy(ORIGIN_KEY, 128).await.unwrap().unwrap().bytes, b"wrong-origin");

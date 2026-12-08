@@ -59,6 +59,7 @@ pub async fn content_orphan_report(url: &str) -> CoreResult<Vec<OrphanCount>> {
         crate::DatabaseKind::Postgres => {
             #[cfg(feature = "postgres")]
             {
+                memoswish_core::outbound_tls::ensure_default_provider();
                 let pool =
                     sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(url).await.map_err(|_| {
                         CoreError::internal("cannot open PostgreSQL database for read-only orphan report")

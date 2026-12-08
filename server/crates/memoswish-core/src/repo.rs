@@ -1,10 +1,10 @@
-//! 持久化抽象。默认实现见 `memoswish-storage`（SQLite），云原生实现（PostgreSQL）在 `commercial-saas` 路线中补齐。
+//! 持久化抽象。默认实现见 `memoswish-storage`（SQLite），也支持 PostgreSQL。
 //!
 //! 业务方法显式接收 `tenant_id`；认证前全局索引的窄例外见 `oauth::OAuthIndex` 与 ADR 0010。
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use memoswish_protocol::{BgmTrack, Card, Deck, FeedPage, FeedQuery, ImplicitFeedback};
+use memoswish_protocol::{BgmTrack, Card, Deck, FeedItem, FeedPage, FeedQuery, ImplicitFeedback};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreResult;
@@ -15,7 +15,7 @@ use crate::principal::Role;
 pub struct TenantRecord {
     pub id: String,
     pub name: String,
-    /// 套餐：`self_hosted` | `free` | `pro` | `team`。
+    /// 兼容旧数据的工作区标识。新工作区使用 `self_hosted`。
     pub plan: String,
     pub created_at: DateTime<Utc>,
 }
@@ -171,9 +171,18 @@ pub struct FeedbackEventRecord {
     pub application: Option<LearningApplication>,
 }
 
+/// 目录按主要语言筛选；接受列表可含通配符，排除列表只含具体语言。
+#[derive(Debug, Clone, Default)]
+pub struct FeedLanguages {
+    pub accepted: Vec<String>,
+    pub excluded: Vec<String>,
+}
+
 /// 发页命令的稳定请求身份；一次服务调用的全部重试复用本对象。
 #[derive(Debug, Clone)]
 pub struct FeedIssuanceRequest {
+    /// 社区开放时传入请求者的目录语言范围。
+    pub community_languages: Option<FeedLanguages>,
     pub query: FeedQuery,
     pub new_session_id: String,
     pub legacy_request_id: String,
@@ -183,6 +192,8 @@ pub struct FeedIssuanceRequest {
 /// 写事务之外计算候选时读取的会话版本。
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedIssuanceState {
+    pub preview_credit: usize,
+    pub previews: Vec<PreviewRef>,
     pub session: FeedSession,
     pub revision: i64,
     pub replayable: bool,
@@ -190,9 +201,32 @@ pub struct FeedIssuanceState {
     pub desired_retention: Option<f64>,
 }
 
+/// 仅保存不可变公开版本和卡序号，重放时重新读取公开投影。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PreviewRef {
+    pub public_deck_id: String,
+    pub public_version: u32,
+    pub card_index: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssuedFeed {
+    pub learning: FeedPage,
+    pub previews: Vec<(usize, memoswish_protocol::CommunityPreview)>,
+}
+
+impl From<FeedPage> for IssuedFeed {
+    fn from(learning: FeedPage) -> Self {
+        Self { learning, previews: vec![] }
+    }
+}
+
 /// 页回执和后继会话必须在同一事务提交。
 #[derive(Debug, Clone)]
 pub struct FeedIssuanceCandidate {
+    pub preview_credit: usize,
+    /// 每个预览前面的学习项数及其公开引用。
+    pub previews: Vec<(usize, PreviewRef)>,
     pub expected: FeedIssuanceState,
     pub successor: FeedSession,
     pub page: FeedPage,
@@ -203,7 +237,7 @@ pub struct FeedIssuanceCandidate {
 #[derive(Debug, Clone, PartialEq)]
 pub enum FeedIssuanceOutcome {
     Ready(FeedIssuanceState),
-    Committed(FeedPage),
+    Committed(IssuedFeed),
     Retry(crate::observability::FeedRetryCause),
 }
 
@@ -362,7 +396,11 @@ pub trait ReviewRepo: Send + Sync {
         slot: u64,
     ) -> CoreResult<Option<DeliveryRecord>>;
     /// 预览不写学习状态，但必须核验捕获的凭据及世代。
-    async fn authorize_feed_preview(&self, p: &crate::Principal) -> CoreResult<()>;
+    async fn authorize_feed_preview(&self, p: &crate::Principal) -> CoreResult<()> {
+        self.prepare_feed_preview(p, &mut []).await
+    }
+    /// 再次核验预览授权，并通过租户内的副本映射补齐报告目标。
+    async fn prepare_feed_preview(&self, p: &crate::Principal, items: &mut [FeedItem]) -> CoreResult<()>;
     /// 维护窄入口，仅清理有界过期快照并保留首次身份墓碑。
     async fn expire_feed_sessions(&self, limit: u32) -> CoreResult<u64>;
 }
@@ -452,6 +490,12 @@ pub trait MembershipRepo: Send + Sync {
 /// 聚合仓储：服务层统一持有 `Arc<dyn Repository>`。
 pub trait Repository:
     crate::learning_controls::LearningControlsRepo
+    + crate::server_speech::ServerSpeechRepo
+    + crate::community::PublicCatalogRepo
+    + crate::community::CommunityPublicationRepo
+    + crate::community::CommunityAccountRepo
+    + crate::community::CommunityInstanceRepo
+    + crate::community::CommunityModerationRepo
     + crate::password_lifecycle::PasswordLifecycleRepo
     + crate::diagnostics::DiagnosticRepo
     + crate::content_lifecycle_repo::ContentLifecycleRepo
@@ -478,6 +522,12 @@ pub trait Repository:
 
 impl<
     T: crate::learning_controls::LearningControlsRepo
+        + crate::server_speech::ServerSpeechRepo
+        + crate::community::PublicCatalogRepo
+        + crate::community::CommunityPublicationRepo
+        + crate::community::CommunityAccountRepo
+        + crate::community::CommunityInstanceRepo
+        + crate::community::CommunityModerationRepo
         + crate::password_lifecycle::PasswordLifecycleRepo
         + crate::diagnostics::DiagnosticRepo
         + crate::content_lifecycle_repo::ContentLifecycleRepo

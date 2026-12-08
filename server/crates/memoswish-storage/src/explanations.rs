@@ -106,7 +106,7 @@ macro_rules! explanations_impl {
                     } else { true };
                     let eligible=Self::explanation_card_current(tx,&p.tenant_id,&row).await?
                         && Self::explanation_card_visible(tx,p,&row.get::<String,_>("card_id")).await?
-                        && (!paid || matches!(plan.as_str(), "self_hosted" | "free" | "pro" | "team"))
+                        && (!paid || plan == "self_hosted")
                         && privacy_current;
                     if !eligible {
                         Self::explanation_suppress_tx(tx, &p.tenant_id, &row.get::<String,_>("id"), row.get("attempted")).await?;
@@ -213,7 +213,7 @@ macro_rules! explanations_impl {
                     if revision!=Some(i64::from(a.revision)){return Err(CoreError::Conflict("explanation card changed".into()));}
                     let plan:String=sqlx::query_scalar("SELECT plan FROM tenants WHERE id=$1").bind(&p.tenant_id).fetch_one(&mut *tx).await.map_err(db_error)?;
                     let now=Self::asset_now(&mut tx).await?;
-                    let policy=a.policy.as_ref().filter(|_|matches!(plan.as_str(), "self_hosted" | "free" | "pro" | "team"));
+                    let policy=a.policy.as_ref().filter(|_|plan == "self_hosted");
                     if let Some(policy)=policy {policy.validate(now)?;}
                     // 缺少用途证据时，在任何预算、任务或 attempt 写入前退出。
                     let privacy = if policy.is_some() {
@@ -293,7 +293,7 @@ macro_rules! explanations_impl {
                     policy.validate(Self::asset_now(&mut tx).await?)?;
                     let plan:String=sqlx::query_scalar("SELECT plan FROM tenants WHERE id=$1").bind(&p.tenant_id).fetch_one(&mut *tx).await.map_err(db_error)?;
                     let suspended:i64=sqlx::query_scalar("SELECT suspended FROM explanation_profiles WHERE id=$1").bind(row.get::<String,_>("profile_id")).fetch_one(&mut *tx).await.map_err(db_error)?;
-                    if !matches!(plan.as_str(), "self_hosted" | "free" | "pro" | "team") || suspended!=0 {return Err(CoreError::Forbidden("external explanation eligibility is absent".into()));}
+                    if plan != "self_hosted" || suspended!=0 {return Err(CoreError::Forbidden("external explanation eligibility is absent".into()));}
                     let id:String=row.get("id");
                     let changed=sqlx::query("UPDATE explanation_operations SET attempted=1,state='unresolved' WHERE tenant_id=$1 AND id=$2 AND state='pending' AND attempted=0").bind(&p.tenant_id).bind(&id).execute(&mut *tx).await.map_err(db_error)?.rows_affected();
                     sqlx::query("UPDATE background_jobs SET attempts=1,state='dead' WHERE tenant_id=$1 AND id=$2").bind(&p.tenant_id).bind(id).execute(&mut *tx).await.map_err(db_error)?;
@@ -322,7 +322,7 @@ macro_rules! explanations_impl {
                     if row.get::<String,_>("state")!="settled" || row.get::<String,_>("card_id")!=result.card_id || Some(row.get::<i64,_>("account_generation"))!=p.auth_generation || Some(row.get::<i64,_>("membership_generation"))!=p.membership_generation || !Self::explanation_card_current(&mut tx,&p.tenant_id,&row).await? {return Ok(false)}
                     if !Self::explanation_card_visible(&mut tx,p,&result.card_id).await? {return Ok(false)}
                     let plan:String=sqlx::query_scalar("SELECT plan FROM tenants WHERE id=$1").bind(&p.tenant_id).fetch_one(&mut *tx).await.map_err(db_error)?;
-                    if !matches!(plan.as_str(), "self_hosted" | "free" | "pro" | "team") {return Ok(false)}
+                    if !(plan == "self_hosted") {return Ok(false)}
                     let fence: String = row.get("privacy");
                     Self::explanation_privacy_tx(&mut tx, &p.tenant_id, &p.user_id, Some(&fence)).await?;
                     let authority:ImportAuthority=serde_json::from_str(&row.get::<String,_>("authority")).map_err(|_|CoreError::Forbidden("original explanation authority unavailable".into()))?;

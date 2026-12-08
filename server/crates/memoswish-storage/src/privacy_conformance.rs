@@ -64,6 +64,8 @@ async fn suite(repo: &impl memoswish_core::repo::Repository) {
     deck.id = memoswish_core::ids::new_id();
     deck.card_count = 0;
     let work = memoswish_core::imports::ImportWork {
+        community_notice: None,
+        community_notices: Default::default(),
         result: serde_json::to_value(&deck).unwrap(),
         deck,
         cards: vec![],

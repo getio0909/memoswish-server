@@ -378,7 +378,7 @@ impl Converter {
         } else {
             String::new()
         };
-        Ok(CardFace { title, subtitle: None, blocks })
+        Ok(CardFace { title, title_lang: None, title_pronunciation_audio: None, subtitle: None, blocks })
     }
 
     fn flush_text(&mut self, buffer: &mut String, blocks: &mut Vec<ContentBlock>) -> CoreResult<()> {

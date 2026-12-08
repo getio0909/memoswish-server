@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CommunityForkUpdate",
+  "type": "object",
+  "properties": {
+    "deck_id": {
+      "type": "string"
+    },
+    "preview_token": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "public_deck_id": {
+      "type": "string"
+    },
+    "public_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "deck_id",
+    "public_deck_id",
+    "public_version"
+  ]
+}

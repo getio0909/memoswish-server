@@ -1,0 +1,65 @@
+{
+  "groups": [
+    {
+      "categories": {
+        "incorrect_content": 2
+      },
+      "snapshot": {
+        "back": [
+          {
+            "highlight_lines": [
+              1
+            ],
+            "language": "text",
+            "source": "s * s",
+            "type": "code"
+          },
+          {
+            "lang": "en-US",
+            "source": "Lesson notes",
+            "text": "Multiply side by side.",
+            "type": "quote"
+          },
+          {
+            "items": [
+              "Measure a side",
+              "Square it"
+            ],
+            "ordered": true,
+            "type": "list"
+          },
+          {
+            "header": [
+              "Side",
+              "Area"
+            ],
+            "rows": [
+              [
+                "3",
+                "9"
+              ]
+            ],
+            "type": "table"
+          }
+        ],
+        "front": [
+          {
+            "text": "How do we find the area?",
+            "title_lang": "en-US",
+            "type": "text"
+          },
+          {
+            "display": true,
+            "latex": "s^2",
+            "type": "math"
+          }
+        ]
+      },
+      "target": {
+        "card_id": "card-1",
+        "public_deck_id": "public-deck-7",
+        "public_version": 2
+      }
+    }
+  ]
+}

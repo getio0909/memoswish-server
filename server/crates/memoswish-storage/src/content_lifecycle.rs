@@ -9,7 +9,7 @@ macro_rules! content_lifecycle_impl {
             use sqlx::{Row, types::Json};
             use crate::assets::db_error;
             impl $repo {
-                async fn author_authorize(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, p: &Principal, permissions: &[Permission]) -> CoreResult<Principal> {
+                pub(crate) async fn author_authorize(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, p: &Principal, permissions: &[Permission]) -> CoreResult<Principal> {
                     if tenant != p.tenant_id { return Err(CoreError::Forbidden("content tenant mismatch".into())); }
                     let mut current = p.clone();
                     current.role = Self::authorize_tx(tx, tenant, &p.user_id, p.credential_generations()?).await?;
@@ -18,7 +18,7 @@ macro_rules! content_lifecycle_impl {
                     Self::privacy_collection_tx(tx, tenant, &p.user_id).await?;
                     Ok(current)
                 }
-                async fn author_current(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, id: &str) -> CoreResult<Option<Card>> {
+                pub(crate) async fn author_current(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, id: &str) -> CoreResult<Option<Card>> {
                     let body: Option<String> = sqlx::query_scalar("SELECT CAST(body AS TEXT) FROM cards WHERE tenant_id=$1 AND id=$2")
                         .bind(tenant).bind(id).fetch_optional(&mut **tx).await.map_err(db_error)?;
                     body.map(|b| serde_json::from_str(&b).map_err(CoreError::internal)).transpose()
@@ -36,7 +36,13 @@ macro_rules! content_lifecycle_impl {
                     let deck = Deck { revision: Some(row.get::<i64,_>("revision") as u32), id: deck_id.into(), title:row.get("title"), description:row.get("description"), language:row.get("language"), tags:serde_json::from_str(&row.get::<String,_>("tags")).map_err(CoreError::internal)?, card_count:0, created_at:chrono::Utc::now() };
                     let previous_assets=current.as_ref().map(memoswish_core::assets::card_assets).unwrap_or_default().into_iter().cloned().collect::<Vec<_>>();
                     let card = mutation.apply(current, Some(&deck), chrono::Utc::now())?;
+                    let recordings = [&card.front, &card.back].into_iter().flat_map(memoswish_core::pronunciation::face_recordings).collect::<Vec<_>>();
                     for asset in memoswish_core::assets::card_assets(&card) {
+                        if recordings.iter().any(|recording| std::ptr::eq(*recording, asset))
+                            && asset.key.starts_with(&format!("tenants/{tenant}/"))
+                        {
+                            continue;
+                        }
                         if !previous_assets.iter().any(|old|old.key==asset.key && old.sha256==asset.sha256 && old.bytes==asset.bytes && old.mime==asset.mime) {return Err(CoreError::invalid("strict editor cannot introduce media; use portable import"));}
                     }
                     if let Some(report_id) = report_id {
@@ -58,7 +64,10 @@ macro_rules! content_lifecycle_impl {
                 async fn insert_authored_deck(&self,tenant:&str,p:&Principal,deck:&Deck)->CoreResult<()> {
                     let mut tx=self.lifecycle_tx(&[tenant.into()]).await?;
                     Self::author_authorize(&mut tx,tenant,p,&[Permission::ContentWrite]).await?;
-                    sqlx::query("INSERT INTO decks(id,tenant_id,title,description,language,tags,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(&deck.id).bind(tenant).bind(&deck.title).bind(&deck.description).bind(&deck.language).bind(Json(&deck.tags)).bind(deck.created_at).execute(&mut *tx).await.map_err(db_error)?;
+                    let notice = Self::encode_owned_deck_metadata(None, Default::default(), &p.user_id)?;
+                    sqlx::query("INSERT INTO decks(id,tenant_id,title,description,language,tags,created_at,community_notice) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+                        .bind(&deck.id).bind(tenant).bind(&deck.title).bind(&deck.description).bind(&deck.language)
+                        .bind(Json(&deck.tags)).bind(deck.created_at).bind(notice).execute(&mut *tx).await.map_err(db_error)?;
                     tx.commit().await.map_err(db_error)
                 }
                 async fn author_cards(&self,tenant:&str,p:&Principal,mutations:&[CardMutation])->CoreResult<Vec<Card>> {
@@ -75,7 +84,8 @@ macro_rules! content_lifecycle_impl {
                 async fn author_card(&self, tenant: &str, p: &Principal, mutation: &CardMutation, report_id: Option<&str>) -> CoreResult<Card> {
                     let mut tx = self.lifecycle_tx(&[tenant.into()]).await?;
                     Self::author_authorize(&mut tx, tenant, p, &[Permission::ContentWrite]).await?;
-                    let card=Self::author_mutation_tx(&mut tx,tenant,mutation,report_id).await?;
+                    let mut card=Self::author_mutation_tx(&mut tx,tenant,mutation,report_id).await?;
+                    Self::hydrate_historical_fork_credits_tx(&mut tx,tenant,std::iter::once(&mut card)).await?;
                     #[cfg(test)]
                     if let Some(gate) = &self.content_gate { gate.pause(crate::learning::TestPoint::BeforeCommit).await; }
                     tx.commit().await.map_err(db_error)?;
@@ -102,7 +112,9 @@ macro_rules! content_lifecycle_impl {
                     Self::author_authorize(&mut tx, tenant, p, &[Permission::ContentWrite,Permission::ContentRead]).await?;
                     let rows: Vec<String> = sqlx::query_scalar("SELECT CAST(body AS TEXT) FROM content_revisions WHERE tenant_id=$1 AND card_id=$2 AND revision<$3 ORDER BY revision DESC LIMIT $4")
                         .bind(tenant).bind(card).bind(i64::try_from(before).map_err(|_| CoreError::invalid("invalid revision cursor"))?).bind(i64::from(limit.clamp(1,100))).fetch_all(&mut *tx).await.map_err(db_error)?;
-                    rows.into_iter().map(|b| { let card:Card=serde_json::from_str(&b).map_err(CoreError::internal)?; Ok(CardRevision {revision:card.revision,card}) }).collect()
+                    let mut revisions=rows.into_iter().map(|b| { let card:Card=serde_json::from_str(&b).map_err(CoreError::internal)?; Ok(CardRevision {revision:card.revision,card}) }).collect::<CoreResult<Vec<_>>>()?;
+                    Self::hydrate_historical_fork_credits_tx(&mut tx,tenant,revisions.iter_mut().map(|revision|&mut revision.card)).await?;
+                    Ok(revisions)
                 }
                 async fn create_content_report(&self, tenant: &str, p: &Principal, card_id: &str, input: &ReportCreate) -> CoreResult<ContentReport> {
                     memoswish_core::content_lifecycle::validate_report(input)?;

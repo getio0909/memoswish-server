@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use memoswish_application::Services;
-use memoswish_auth::{AuthConfig, AuthService, QuotaPolicy, Unlimited};
+use memoswish_auth::{AuthConfig, AuthService, quota::ResourcePolicy};
 use memoswish_content::ContentService;
 use memoswish_core::repo::Repository;
 use memoswish_core::store::ObjectStore;
@@ -13,6 +13,7 @@ use memoswish_feed::FeedService;
 use memoswish_mcp::McpServer;
 use memoswish_media::MediaService;
 use memoswish_media::tts::command::CommandTts;
+use memoswish_media::tts::elevenlabs::ElevenLabs;
 use memoswish_media::tts::http::HttpTts;
 use memoswish_media::tts::placeholder::PlaceholderTts;
 use memoswish_protocol::{DeploymentMode, PROTOCOL_VERSION, ServerInfo};
@@ -25,6 +26,7 @@ use crate::config::Config;
 pub struct AppState {
     pub password_mail: Option<Arc<crate::password_mail::SmtpMail>>,
     pub services: Services,
+    pub(crate) pronunciation: Option<Arc<ElevenLabs>>,
     pub(crate) health: crate::health::Health,
     #[cfg(feature = "mcp-oauth")]
     pub oauth: Option<Arc<memoswish_auth::oauth::OAuthService>>,
@@ -39,6 +41,7 @@ pub struct AppState {
     pub http_requests_total: prometheus::IntCounter,
     pub(crate) metrics: Arc<crate::metrics::Metrics>,
     pub auth_admission: Arc<crate::auth_defenses::AuthAdmission>,
+    pub(crate) community_limiter: Arc<dyn memoswish_core::rate_limit::RateLimiter>,
     pub auth_limiter: Arc<dyn memoswish_core::rate_limit::RateLimiter>,
 }
 
@@ -48,14 +51,7 @@ pub fn compiled_features() -> Vec<String> {
     if cfg!(feature = "self-hosted") {
         f.push("self-hosted".to_string());
     }
-    if cfg!(feature = "commercial-saas") {
-        f.push("commercial-saas".to_string());
-    }
-    for (enabled, name) in [
-        (cfg!(feature = "mcp-oauth"), "mcp-oauth"),
-        (cfg!(feature = "oidc"), "oidc"),
-        (cfg!(feature = "commercial-quota"), "commercial-quota"),
-    ] {
+    for (enabled, name) in [(cfg!(feature = "mcp-oauth"), "mcp-oauth"), (cfg!(feature = "oidc"), "oidc")] {
         if enabled {
             f.push(name.to_string());
         }
@@ -73,15 +69,6 @@ pub fn compiled_features() -> Vec<String> {
         f.push("postgres".to_string());
     }
     f
-}
-
-fn build_quota(cfg: &Config, repo: Arc<dyn Repository>) -> Arc<dyn QuotaPolicy> {
-    #[cfg(feature = "commercial-quota")]
-    if cfg.mode == DeploymentMode::MultiTenant {
-        return Arc::new(memoswish_auth::quota::PlanQuota::new(repo));
-    }
-    let _ = cfg;
-    Arc::new(Unlimited::metered(repo))
 }
 
 pub(crate) fn build_object_store(cfg: &Config) -> anyhow::Result<Arc<dyn ObjectStore>> {
@@ -109,9 +96,29 @@ pub(crate) async fn build_repository(
     migrate: bool,
     observer: Arc<dyn memoswish_core::observability::Observer>,
 ) -> anyhow::Result<Arc<dyn Repository>> {
-    memoswish_storage::connect_observed(&cfg.database_url(), cfg.database_max_connections()?, migrate, observer)
-        .await
-        .map_err(|_| anyhow::anyhow!("database connection or schema validation failed"))
+    const POLICY_PERSIST_FAILED: &str = "cannot persist shared resource policy before retiring legacy tenant plans";
+    let persist_policy: Option<memoswish_storage::PersistResourcePolicy<'_>> =
+        if migrate && cfg.profile == crate::deployment::Profile::Horizontal {
+            Some(Box::pin(async {
+                let failure = |_| memoswish_core::CoreError::Unavailable(POLICY_PERSIST_FAILED.into());
+                let store = build_object_store(cfg).map_err(failure)?;
+                crate::bootstrap::bind_resource_policy(cfg, store.as_ref()).await.map_err(failure)
+            }))
+        } else {
+            None
+        };
+    memoswish_storage::connect_observed_with_policy(
+        &cfg.database_url(),
+        cfg.database_max_connections()?,
+        migrate,
+        persist_policy,
+        observer,
+    )
+    .await
+    .map_err(|error| match error {
+        memoswish_core::CoreError::Unavailable(message) if message == POLICY_PERSIST_FAILED => anyhow::anyhow!(message),
+        _ => anyhow::anyhow!("database connection or schema validation failed"),
+    })
 }
 
 impl AppState {
@@ -143,6 +150,7 @@ impl AppState {
         )?;
         let auth_admission =
             Arc::new(crate::auth_defenses::AuthAdmission::build_observed(&cfg.admission, metrics.clone())?);
+        let community_limiter = crate::community::limiter(&cfg)?;
         let auth_limiter = crate::admission::build_observed(
             &cfg.admission,
             "auth",
@@ -197,10 +205,11 @@ impl AppState {
         let store = build_object_store(&cfg)?;
         let store: Arc<dyn ObjectStore> =
             Arc::new(crate::account::TenantStore { inner: store, repo: repo.clone(), tasks: put_tasks.clone() });
-        let quota = build_quota(&cfg, repo.clone());
+        let quota = Arc::new(ResourcePolicy::configured(repo.clone(), cfg.resource_policy.clone())?);
 
+        let privacy = cfg.effective_privacy_policy();
         if cfg.profile == crate::deployment::Profile::Embedded {
-            repo.privacy_install_policy(&cfg.privacy).await?;
+            repo.privacy_install_policy(&privacy).await?;
         }
         if cfg.mode == DeploymentMode::MultiTenant
             && cfg.password_profile == crate::password_mail::PasswordProfile::Legacy
@@ -223,7 +232,6 @@ impl AppState {
                 jwt_secret,
                 jwt_ttl_secs: cfg.jwt_ttl_secs,
                 registration_open: cfg.registration_open,
-                default_plan: cfg.default_plan.clone(),
             },
         )?;
         let auth = auth.with_password_lifecycle(
@@ -232,7 +240,7 @@ impl AppState {
         );
         let auth = auth
             .with_password_config(cfg.password_work.clone())?
-            .with_privacy_policy(cfg.privacy.clone())?
+            .with_privacy_policy(privacy.clone())?
             .with_observer(metrics.clone());
         let auth = auth.with_session_config(cfg.sessions.clone())?.with_jwt_keys(
             cfg.jwt_key_id.as_deref(),
@@ -265,7 +273,7 @@ impl AppState {
             anyhow::bail!("configured default TTS engine is unavailable");
         };
         let media = MediaService::new(repo.clone(), store.clone(), quota.clone(), engines, &default_engine)?
-            .with_privacy_policy(cfg.privacy.clone())
+            .with_privacy_policy(privacy.clone())
             .with_execution(cfg.role.executes());
         let services = Services {
             operations: Default::default(),
@@ -277,7 +285,7 @@ impl AppState {
                 .with_import_storage_quota(cfg.tenant_import_quota_bytes)
                 .with_import_execution(cfg.role.executes())
                 .with_ai_config(cfg.ai.clone())
-                .with_privacy_policy(cfg.privacy.clone())
+                .with_privacy_policy(privacy)
                 .with_external_ai_execution(cfg.role.executes()),
             media,
             feed: FeedService::new(repo.clone(), cfg.feed.clone(), std::sync::Arc::new(chrono::Utc::now))?
@@ -301,31 +309,36 @@ impl AppState {
         #[cfg(feature = "oidc")]
         let oidc = if cfg.oidc.enabled {
             Some(Arc::new(
-                memoswish_auth::oidc::OidcService::new(
-                    cfg.oidc.clone(),
-                    repo.clone(),
-                    services.auth.clone(),
-                    cfg.default_plan.clone(),
-                )?
-                .with_limiter(oidc_limiter),
+                memoswish_auth::oidc::OidcService::new(cfg.oidc.clone(), repo.clone(), services.auth.clone())?
+                    .with_limiter(oidc_limiter),
             ))
         } else {
             None
         };
+        let pronunciation =
+            cfg.tts.elevenlabs.clone().filter(|_| cfg.role.serves()).map(ElevenLabs::new).transpose()?.map(Arc::new);
+        let mut cfg = cfg;
+        let mut mcp = McpServer::new(services.clone());
+        if cfg.community.enabled && cfg.oauth.enabled {
+            let base = cfg.community.public_base_url.get_or_insert_with(|| cfg.oauth.public_base_url.clone());
+            mcp.community_base_url = Some(base.clone());
+        }
         Ok(Self {
             health,
             #[cfg(feature = "oidc")]
             oidc,
             #[cfg(feature = "mcp-oauth")]
             oauth,
-            mcp: Arc::new(McpServer::new(services.clone())),
+            mcp: Arc::new(mcp),
             services,
+            pronunciation,
             store,
             put_tasks,
             repo,
             config: Arc::new(cfg),
             http_requests_total: metrics.http_requests.clone(),
             metrics,
+            community_limiter,
             auth_limiter,
             auth_admission,
             password_mail,
@@ -337,9 +350,13 @@ impl AppState {
         crate::metrics::sample(self).await;
         if self.config.profile == crate::deployment::Profile::Horizontal {
             crate::bootstrap::initialize_horizontal(self).await?;
+            if self.config.role == crate::deployment::Role::Migrator {
+                crate::community::initialize(self).await?;
+            }
             crate::maintenance_scheduler::initialize(self).await?;
             return Ok(());
         }
+        crate::community::initialize(self).await?;
         let created = self.services.media.ensure_builtin_bgm().await?;
         if created > 0 {
             tracing::info!(target: "memoswish::app", count = created, "generated builtin bgm tracks");
@@ -354,6 +371,14 @@ impl AppState {
     /// `GET /v1/server-info` 内容。
     pub fn server_info(&self) -> ServerInfo {
         let mut features = compiled_features();
+        if let Some(engine) = &self.pronunciation {
+            features.push(memoswish_core::server_speech::CAPABILITY.into());
+            features.push(format!(
+                "{}{}",
+                memoswish_core::server_speech::CONFIG_CAPABILITY_PREFIX,
+                engine.configuration_identity(),
+            ));
+        }
         if self.config.oauth.enabled && self.config.password_profile != crate::password_mail::PasswordProfile::Disabled
         {
             features.push("mcp-oauth-workspace".into());
@@ -367,6 +392,8 @@ impl AppState {
             registration_open: self.services.auth.registration_open(),
             opaque_sessions: true,
             content_lifecycle: Some(true),
+            // 逐卡提交与社区路由共用注册开关。
+            community_card_reports: Some(self.config.community.routes_enabled()),
             tts_engines: self.services.media.engine_ids(),
             oidc_providers: if self.config.oidc.enabled {
                 self.config

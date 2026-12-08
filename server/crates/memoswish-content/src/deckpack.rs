@@ -91,6 +91,8 @@ pub fn validate_input(wire: &serde_json::Value) -> CoreResult<(PortableDeckPack,
         decoded.push(ImportMedia { asset: blob_asset(m), bytes });
     }
     let mut used = HashSet::new();
+    let mut recordings = HashSet::new();
+    let indices: HashMap<_, _> = decoded.iter().enumerate().map(|(i, m)| (m.asset.key.as_str(), i)).collect();
     let mut cards = HashSet::new();
     for card in &pack.content.cards {
         budget.charge(1)?;
@@ -104,6 +106,14 @@ pub fn validate_input(wire: &serde_json::Value) -> CoreResult<(PortableDeckPack,
                 return Err(CoreError::invalid("portable attachment metadata mismatch"));
             }
             used.insert(asset.key.as_str());
+        }
+        for asset in [&card.front, &card.back].into_iter().flat_map(memoswish_core::pronunciation::face_recordings) {
+            if recordings.insert(asset.key.as_str()) {
+                crate::pronunciation::validate_recording_bytes(
+                    &asset.mime,
+                    decoded[indices[asset.key.as_str()]].bytes.clone(),
+                )?;
+            }
         }
     }
     if used.len() != ids.len() {
