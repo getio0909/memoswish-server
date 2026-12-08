@@ -17,6 +17,11 @@ final-status-level = "slow"
 filter = 'package(memoswishd) & (test(/^tests::compatibility::compatibility_wire_/) | test(/^oidc_tests::oidc_jwks_/) | test(/^stdio_tests::([a-z0-9]+_)?stdio_startup_/))'
 slow-timeout = { period = "5s", terminate-after = 24, grace-period = "2s" }
 
+# 两个 HF12 用例依赖磁盘 SQLite；保留慢测提示并允许共享主机上的 I/O 争用。
+[[profile.default.overrides]]
+filter = 'package(memoswish-feed) & (test(=engine::tests::hf12_file_wal_ten_distinct_and_identical_requests) | test(=engine::tests::hf12_candidate_queries_preserve_busy_cause_through_retry_accounting))'
+slow-timeout = { period = "5s", terminate-after = 24, grace-period = "2s" }
+
 [profile.fast-default.junit]
 path = "junit.xml"
 report-skipped = "all"

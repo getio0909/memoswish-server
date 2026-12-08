@@ -49,7 +49,7 @@ impl IntoResponse for ApiErr {
 
 pub(crate) type ApiResult<T> = Result<T, ApiErr>;
 
-fn bearer(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -108,6 +108,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::access::router())
         .merge(crate::password_routes::router())
         .merge(crate::privacy::router())
+        .merge(crate::signup::router())
         .merge(crate::diagnostics::router())
         .merge(crate::content_lifecycle::router())
         .merge(crate::learning_controls::router())
@@ -152,9 +153,19 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/decks/{deck_id}/export", get(export_deck))
         .route("/v1/cards/{card_id}", get(get_card).delete(delete_card))
         .route("/v1/cards/{card_id}/explain", post(explain_card))
+        .route(
+            "/v1/cards/{id}/pronunciation/{revision}/{block}",
+            get(crate::server_speech::workspace_track).post(crate::server_speech::workspace_track),
+        )
+        .route("/v1/cards/{id}/pronunciation/{revision}/{block}/{clip}", get(crate::server_speech::workspace_clip))
         .route("/v1/explanations/{request_id}", get(explanation_operation))
         .route("/v1/explanations/{request_id}/reconcile", post(reconcile_explanation))
         .route("/v1/bgm", get(list_bgm))
+        .route(
+            "/v1/media/pronunciation",
+            post(upload_pronunciation)
+                .layer(axum::extract::DefaultBodyLimit::max(memoswish_core::pronunciation::MAX_RECORDING_BYTES)),
+        )
         .route("/assets/{*key}", get(asset))
         .route("/v1/{*rest}", delete(not_found).get(not_found).post(not_found))
         .with_state(state.clone());
@@ -304,7 +315,7 @@ async fn not_found() -> ApiErr {
 }
 
 async fn server_info(State(st): State<AppState>) -> impl IntoResponse {
-    Json(st.server_info())
+    ([(header::CACHE_CONTROL, "no-store")], Json(st.server_info()))
 }
 
 async fn register(State(st): State<AppState>, Json(req): Json<RegisterRequest>) -> ApiResult<impl IntoResponse> {
@@ -693,6 +704,19 @@ fn parse_range(h: &str, len: u64) -> Option<(u64, u64)> {
 }
 
 /// 资产下载：支持 ETag / 304 与单段 Range（iOS AVPlayer 播放音频必需）。
+async fn upload_pronunciation(
+    State(st): State<AppState>,
+    Auth(p): Auth,
+    headers: HeaderMap,
+    bytes: axum::body::Bytes,
+) -> ApiResult<Json<memoswish_protocol::AssetRef>> {
+    let mime = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| CoreError::invalid("pronunciation content type is required"))?;
+    Ok(Json(st.services.upload_pronunciation(&p, mime, bytes.to_vec()).await?))
+}
+
 async fn asset(
     State(st): State<AppState>,
     Path(key): Path<String>,

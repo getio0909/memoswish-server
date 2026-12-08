@@ -49,6 +49,41 @@
     "attribution"
   ],
   "$defs": {
+    "AssetRef": {
+      "description": "二进制资产引用（音频、图片等）。`sha256` 同时作为客户端磁盘缓存键。",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "字节数。",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "key": {
+          "description": "对象存储内部键，例如 `tenants/<tid>/tts/<sha>.wav`。",
+          "type": "string"
+        },
+        "mime": {
+          "description": "MIME 类型，例如 `audio/wav`。",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "内容 SHA-256（小写十六进制）。",
+          "type": "string"
+        },
+        "url": {
+          "description": "可直接下载的 URL；以 `/` 开头时表示相对于服务端 base URL。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "url",
+        "mime",
+        "bytes",
+        "sha256"
+      ]
+    },
     "CommunityLicense": {
       "type": "string",
       "enum": [
@@ -116,8 +151,35 @@
         {
           "type": "object",
           "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "text": {
               "type": "string"
+            },
+            "title_lang": {
+              "description": "卡面标题投影使用此字段，便于复制时与普通正文区分。",
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
             },
             "type": {
               "type": "string",
@@ -180,6 +242,24 @@
         {
           "type": "object",
           "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "source": {
               "type": [
                 "string",

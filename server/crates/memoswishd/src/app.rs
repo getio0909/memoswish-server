@@ -13,6 +13,7 @@ use memoswish_feed::FeedService;
 use memoswish_mcp::McpServer;
 use memoswish_media::MediaService;
 use memoswish_media::tts::command::CommandTts;
+use memoswish_media::tts::elevenlabs::ElevenLabs;
 use memoswish_media::tts::http::HttpTts;
 use memoswish_media::tts::placeholder::PlaceholderTts;
 use memoswish_protocol::{DeploymentMode, PROTOCOL_VERSION, ServerInfo};
@@ -25,6 +26,7 @@ use crate::config::Config;
 pub struct AppState {
     pub password_mail: Option<Arc<crate::password_mail::SmtpMail>>,
     pub services: Services,
+    pub(crate) pronunciation: Option<Arc<ElevenLabs>>,
     pub(crate) health: crate::health::Health,
     #[cfg(feature = "mcp-oauth")]
     pub oauth: Option<Arc<memoswish_auth::oauth::OAuthService>>,
@@ -313,6 +315,8 @@ impl AppState {
         } else {
             None
         };
+        let pronunciation =
+            cfg.tts.elevenlabs.clone().filter(|_| cfg.role.serves()).map(ElevenLabs::new).transpose()?.map(Arc::new);
         let mut cfg = cfg;
         let mut mcp = McpServer::new(services.clone());
         if cfg.community.enabled && cfg.oauth.enabled {
@@ -327,6 +331,7 @@ impl AppState {
             oauth,
             mcp: Arc::new(mcp),
             services,
+            pronunciation,
             store,
             put_tasks,
             repo,
@@ -366,6 +371,14 @@ impl AppState {
     /// `GET /v1/server-info` 内容。
     pub fn server_info(&self) -> ServerInfo {
         let mut features = compiled_features();
+        if let Some(engine) = &self.pronunciation {
+            features.push(memoswish_core::server_speech::CAPABILITY.into());
+            features.push(format!(
+                "{}{}",
+                memoswish_core::server_speech::CONFIG_CAPABILITY_PREFIX,
+                engine.configuration_identity(),
+            ));
+        }
         if self.config.oauth.enabled && self.config.password_profile != crate::password_mail::PasswordProfile::Disabled
         {
             features.push("mcp-oauth-workspace".into());
@@ -379,6 +392,8 @@ impl AppState {
             registration_open: self.services.auth.registration_open(),
             opaque_sessions: true,
             content_lifecycle: Some(true),
+            // 逐卡提交与社区路由共用注册开关。
+            community_card_reports: Some(self.config.community.routes_enabled()),
             tts_engines: self.services.media.engine_ids(),
             oidc_providers: if self.config.oidc.enabled {
                 self.config

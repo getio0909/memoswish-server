@@ -3,6 +3,7 @@
 pub mod apkg;
 pub mod explain;
 pub mod imports;
+pub mod pronunciation;
 pub mod service;
 pub mod slicer;
 pub mod validate;

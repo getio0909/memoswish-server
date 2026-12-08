@@ -220,6 +220,7 @@ mod tests {
                 email: "user@test.invalid".into(),
                 password: "password-old-123".into(),
                 display_name: "Learner".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await

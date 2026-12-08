@@ -32,6 +32,7 @@
                 "type": "code"
               },
               {
+                "lang": "en-US",
                 "source": "Lesson notes",
                 "text": "Multiply side by side.",
                 "type": "quote"
@@ -61,6 +62,7 @@
             "front": [
               {
                 "text": "How do we find the area?",
+                "title_lang": "en-US",
                 "type": "text"
               },
               {

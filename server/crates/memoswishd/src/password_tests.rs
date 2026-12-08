@@ -56,6 +56,7 @@ async fn password_routes_use_first_party_root_and_preserve_generic_requests() {
             email: "user@test.invalid".into(),
             password: "password-sentinel".into(),
             display_name: "User".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -159,6 +160,7 @@ async fn password_status_route_uses_account_authority() {
             email: "status@test.invalid".into(),
             password: "password-sentinel".into(),
             display_name: "Status".into(),
+            consent: None,
             tenant_name: None,
         })
         .await

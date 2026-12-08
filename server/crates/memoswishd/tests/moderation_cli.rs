@@ -48,6 +48,7 @@ async fn cli_suite(dir: &Path, url: &str, repo: Arc<dyn Repository>) -> (String,
         email: email.into(),
         password: "test phrase 123456".into(),
         display_name: "Operator test".into(),
+        consent: None,
         tenant_name: None,
     };
     let operator = auth.register_session(&register("operator@example.com")).await.unwrap();
@@ -80,8 +81,13 @@ async fn cli_suite(dir: &Path, url: &str, repo: Arc<dyn Repository>) -> (String,
     std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
     repo.seed_community().await.unwrap();
     let deck = "starter-grid-walk";
-    let report =
-        CommunityReport { public_deck_id: deck.into(), public_version: 1, reason: "copyright: missing source".into() };
+    let report = CommunityReport {
+        public_deck_id: deck.into(),
+        public_version: 1,
+        reason: "copyright: missing source".into(),
+        card_id: None,
+        note: None,
+    };
     let (one, two) = tokio::join!(repo.report(&account, &report), repo.report(&account, &report));
     one.unwrap();
     two.unwrap();
@@ -103,6 +109,21 @@ async fn cli_suite(dir: &Path, url: &str, repo: Arc<dyn Repository>) -> (String,
     assert_eq!(reports[0]["reporter_user_id"], other.account.user_id);
     let after = reports[0]["report_id"].as_str().unwrap();
     assert_eq!(run(&["list-reports", "--after-id", after]).await, b"[]\n");
+    let card_report = CommunityReport {
+        reason: "unclear".into(),
+        card_id: Some("card-1".into()),
+        note: Some("Report note".into()),
+        ..report
+    };
+    repo.report(&account, &card_report).await.unwrap();
+    let grouped: serde_json::Value = serde_json::from_slice(&run(&["list-reports", "--group-cards"]).await).unwrap();
+    assert_eq!(grouped["deck_reports"].as_array().unwrap().len(), 1);
+    let group = &grouped["card_groups"][0];
+    assert_eq!(group["target"]["card_id"], "card-1");
+    assert!(group["snapshot"]["front"].is_array());
+    assert_eq!(group["reports"][0]["reporter_user_id"], other.account.user_id);
+    assert_eq!(group["reports"][0]["report"]["note"], "Report note");
+    let card_after = grouped["after_id"].as_str().unwrap();
     let operator_id = &operator.account.user_id;
     let self_ban =
         invoke(&path, &operator.access_token, &["ban-account", operator_id, "--reason", "self suspension"]).await;
@@ -143,7 +164,7 @@ async fn cli_suite(dir: &Path, url: &str, repo: Arc<dyn Repository>) -> (String,
     let lift = ["lift-ban", operator_id, "--reason", "operator recovery"];
     assert!(!invoke(&path, &operator.access_token, &lift).await.status.success());
     run_backup(&lift).await;
-    assert_eq!(run(&["list-reports", "--after-id", after]).await, b"[]\n");
+    assert_eq!(run(&["list-reports", "--after-id", card_after]).await, b"[]\n");
     auth.revoke_session(&operator.access_token, None).await.unwrap();
     assert!(!invoke(&path, &operator.access_token, &["list-reports"]).await.status.success());
     (operator.account.user_id, other.account.user_id)
@@ -162,6 +183,7 @@ macro_rules! check_audit {
             [
                 (operator.as_str(), "list-reports", "ok"),
                 (&operator, "list-reports", "ok"),
+                (&operator, "list-reports", "ok"),
                 (&operator, "ban-account", "forbidden"),
                 (&operator, "hide", "ok"),
                 (&operator, "restore", "ok"),
@@ -177,9 +199,9 @@ macro_rules! check_audit {
             ]
         );
         assert!(rows.iter().all(|r| r.6 > 0));
-        assert_eq!((rows[2].2.as_str(), rows[2].3, rows[2].4.as_str()), (operator.as_str(), None, "self suspension"));
-        assert_eq!((rows[5].2.as_str(), rows[5].3, rows[5].4.as_str()), ("starter-grid-walk", Some(2), "stale"));
-        assert_eq!((rows[12].2.as_str(), rows[12].4.as_str()), (operator.as_str(), "operator recovery"));
+        assert_eq!((rows[3].2.as_str(), rows[3].3, rows[3].4.as_str()), (operator.as_str(), None, "self suspension"));
+        assert_eq!((rows[6].2.as_str(), rows[6].3, rows[6].4.as_str()), ("starter-grid-walk", Some(2), "stale"));
+        assert_eq!((rows[13].2.as_str(), rows[13].4.as_str()), (operator.as_str(), "operator recovery"));
         assert!(sqlx::query("UPDATE community_moderation_audit SET reason='changed'").execute($pool).await.is_err());
         assert!(sqlx::query("DELETE FROM community_moderation_audit").execute($pool).await.is_err());
     }};

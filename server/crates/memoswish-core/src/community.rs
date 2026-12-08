@@ -270,6 +270,7 @@ pub enum CatalogViewer<'a> {
 #[async_trait]
 pub trait PublicCatalogRepo: Send + Sync {
     async fn list(&self, account: &AccountPrincipal, query: &PublicCatalogQuery) -> CoreResult<PublicCatalogPage>;
+    async fn search(&self, viewer: CatalogViewer<'_>, query: &PublicCatalogQuery) -> CoreResult<PublicCatalogPage>;
     async fn detail(
         &self,
         viewer: CatalogViewer<'_>,
@@ -343,7 +344,30 @@ pub trait CommunityPublicationRepo: Send + Sync {
         actor: &Principal,
         approval: &CommunityApproval,
         public_base_url: Option<&str>,
+    ) -> CoreResult<PublicDeckDetail> {
+        self.approve_with_recordings(tenant_id, actor, approval, public_base_url, false).await
+    }
+    async fn approve_with_recordings(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        approval: &CommunityApproval,
+        public_base_url: Option<&str>,
+        recordings_ready: bool,
     ) -> CoreResult<PublicDeckDetail>;
+    async fn approval_recording_sources(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        approval: &CommunityApproval,
+    ) -> CoreResult<Vec<(String, AssetRef)>>;
+    async fn catalog_recording(
+        &self,
+        viewer: CatalogViewer<'_>,
+        id: &str,
+        version: u32,
+        clip: &str,
+    ) -> CoreResult<Option<AssetRef>>;
     async fn reject(&self, tenant_id: &str, actor: &Principal, proposal_id: &str) -> CoreResult<()>;
     async fn unpublish(&self, tenant_id: &str, actor: &Principal, command: &CommunityUnpublish) -> CoreResult<()>;
     /// 与目标成员写权限、源版可见性和去重人数在同一事务中处理。
@@ -354,7 +378,30 @@ pub trait CommunityPublicationRepo: Send + Sync {
         command: &CommunityFork,
         card_write_limit: Option<i64>,
         public_base_url: Option<&str>,
+    ) -> CoreResult<CommunityForkReceipt> {
+        self.fork_with_recordings(tenant_id, actor, command, card_write_limit, public_base_url, false).await
+    }
+    async fn fork_with_recordings(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        command: &CommunityFork,
+        card_write_limit: Option<i64>,
+        public_base_url: Option<&str>,
+        recordings_ready: bool,
     ) -> CoreResult<CommunityForkReceipt>;
+    async fn fork_recording_source(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        command: &CommunityFork,
+    ) -> CoreResult<PublicDeckDetail>;
+    async fn fork_update_recording_source(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        command: &CommunityForkUpdate,
+    ) -> CoreResult<Option<PublicDeckDetail>>;
     async fn current_fork(
         &self,
         tenant_id: &str,
@@ -362,6 +409,19 @@ pub trait CommunityPublicationRepo: Send + Sync {
         public_deck_id: &str,
         deck_id: Option<&str>,
     ) -> CoreResult<Option<CommunityForkReceipt>>;
+    async fn fork_diff(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        query: &CommunityForkDiffQuery,
+        public_base_url: Option<&str>,
+    ) -> CoreResult<CommunityForkDiff>;
+    async fn fork_overlap(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        command: &CommunityFork,
+    ) -> CoreResult<CommunityForkOverlap>;
     async fn update_fork(
         &self,
         tenant_id: &str,
@@ -369,6 +429,17 @@ pub trait CommunityPublicationRepo: Send + Sync {
         command: &CommunityForkUpdate,
         card_write_limit: Option<i64>,
         public_base_url: Option<&str>,
+    ) -> CoreResult<CommunityForkUpdateReceipt> {
+        self.update_fork_with_recordings(tenant_id, actor, command, card_write_limit, public_base_url, false).await
+    }
+    async fn update_fork_with_recordings(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        command: &CommunityForkUpdate,
+        card_write_limit: Option<i64>,
+        public_base_url: Option<&str>,
+        recordings_ready: bool,
     ) -> CoreResult<CommunityForkUpdateReceipt>;
     /// 为已获授权的响应卡片解析逐版署名，存储的卡片修订保持原样。
     async fn hydrate_historical_fork_credits(&self, tenant_id: &str, cards: &mut [Card]) -> CoreResult<()>;
@@ -408,6 +479,12 @@ pub trait CommunityAccountRepo: Send + Sync {
     async fn hide(&self, account: &AccountPrincipal, command: &CommunityHide) -> CoreResult<()>;
     async fn block(&self, account: &AccountPrincipal, command: &CommunityBlock) -> CoreResult<()>;
     async fn report(&self, account: &AccountPrincipal, command: &CommunityReport) -> CoreResult<()>;
+    async fn owner_card_reports(
+        &self,
+        tenant_id: &str,
+        actor: &Principal,
+        query: &CommunityListQuery,
+    ) -> CoreResult<CommunityCardReportsPage>;
 }
 
 #[async_trait]
@@ -433,6 +510,10 @@ pub struct ModerationReport {
     pub reporter_user_id: String,
     pub report: CommunityReport,
     pub created_at_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_snapshot: Option<PublicCardSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_in_version: Option<u32>,
 }
 
 /// 维护入口在验证第一方会话后以部署配置核对账户。
@@ -495,6 +576,15 @@ mod tests {
         let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes));
         assert_eq!(fixtures["community-approval"]["snapshot_digest"], digest);
         assert_eq!(fixtures["community-proposal-receipt"]["snapshot_digest"], digest);
+        for path in ["/snapshot/cards/0/front/0/title_lang", "/snapshot/cards/0/back/1/lang"] {
+            let mut updated = value.clone();
+            *updated.pointer_mut(path).unwrap() = serde_json::json!("en-GB");
+            updated.sort_all_objects();
+            assert_ne!(crate::ids::sha256_hex(&serde_json::to_vec(&updated).unwrap()), digest);
+        }
+        value["cards"][0]["public_tags"] = serde_json::json!(["cmd:find"]);
+        value.sort_all_objects();
+        assert_ne!(crate::ids::sha256_hex(&serde_json::to_vec(&value).unwrap()), digest);
     }
 
     #[test]

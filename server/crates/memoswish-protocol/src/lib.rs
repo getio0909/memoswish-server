@@ -41,7 +41,7 @@ pub use server::*;
 pub use tts::*;
 
 /// 当前线协议版本。破坏性变更时递增主版本，并重新生成协议契约。
-pub const PROTOCOL_VERSION: &str = "2.26.0";
+pub const PROTOCOL_VERSION: &str = "2.35.0";
 
 /// 返回所有对外公开类型的 JSON Schema，键为文件名（不含扩展名）。
 pub fn all_schemas() -> Vec<(&'static str, schemars::Schema)> {
@@ -139,6 +139,9 @@ pub fn all_schemas() -> Vec<(&'static str, schemars::Schema)> {
         ("community-fork-receipt", schemars::schema_for!(CommunityForkReceipt)),
         ("community-fork-update", schemars::schema_for!(CommunityForkUpdate)),
         ("community-fork-update-receipt", schemars::schema_for!(CommunityForkUpdateReceipt)),
+        ("community-fork-overlap", schemars::schema_for!(CommunityForkOverlap)),
+        ("community-fork-diff", schemars::schema_for!(CommunityForkDiff)),
+        ("community-fork-diff-query", schemars::schema_for!(CommunityForkDiffQuery)),
         ("community-list-query", schemars::schema_for!(CommunityListQuery)),
         ("community-subscriptions-page", schemars::schema_for!(CommunitySubscriptionsPage)),
         ("community-author-profile", schemars::schema_for!(CommunityAuthorProfile)),
@@ -146,7 +149,9 @@ pub fn all_schemas() -> Vec<(&'static str, schemars::Schema)> {
         ("community-hidden-decks-page", schemars::schema_for!(CommunityHiddenDecksPage)),
         ("community-blocked-authors-page", schemars::schema_for!(CommunityBlockedAuthorsPage)),
         ("community-subscription", schemars::schema_for!(CommunitySubscription)),
+        ("community-card-reports-page", schemars::schema_for!(CommunityCardReportsPage)),
         ("community-report", schemars::schema_for!(CommunityReport)),
+        ("community-card-report", schemars::schema_for!(CommunityReport)),
         ("community-hide", schemars::schema_for!(CommunityHide)),
         ("community-block", schemars::schema_for!(CommunityBlock)),
         ("account-feed-preferences", schemars::schema_for!(AccountFeedPreferences)),

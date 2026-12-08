@@ -1,7 +1,7 @@
 //! 隐私状态转换及服务端准入；调用方配置不能替代用户证据。
 use crate::{CoreError, CoreResult, Principal};
 use async_trait::async_trait;
-use memoswish_protocol::{PrivacyPolicy, PrivacyRecord, PrivacyState, PrivacyUpdate};
+use memoswish_protocol::{PrivacyPolicy, PrivacyRecord, PrivacyState, PrivacyUpdate, RegistrationConsent};
 
 pub const PURPOSES: &[&str] = &["external_ai", "external_tts", "diagnostics", "research"];
 
@@ -19,6 +19,44 @@ pub fn validate_policy(policy: &PrivacyPolicy) -> CoreResult<()> {
         return Err(CoreError::invalid("invalid purpose policy"));
     }
     Ok(())
+}
+
+/// 在开户前及持久化事务内使用同一套本人声明转换。
+pub fn registration_state(
+    policy: &PrivacyPolicy,
+    consent: Option<&RegistrationConsent>,
+    now: i64,
+) -> CoreResult<Option<PrivacyState>> {
+    if !policy.hosted {
+        return Ok(None);
+    }
+    let consent = consent
+        .filter(|c| {
+            !c.notice_version.is_empty()
+                && !c.terms_version.is_empty()
+                && c.notice_version == policy.notice_version
+                && c.terms_version == policy.terms_version
+        })
+        .ok_or(CoreError::RegistrationPolicyRequired)?;
+    if !policy.allowed_regions.contains(&consent.adult_region) || consent.adult_region.is_empty() {
+        return Err(CoreError::invalid("adult region eligibility declaration required"));
+    }
+    let mut state = PrivacyState::default();
+    for (kind, version, value) in [
+        ("notice", &consent.notice_version, ""),
+        ("terms", &consent.terms_version, ""),
+        ("age", &consent.notice_version, consent.adult_region.as_str()),
+    ] {
+        let update = PrivacyUpdate {
+            expected_revision: state.revision,
+            kind: kind.into(),
+            version: version.clone(),
+            decision: true,
+            value: value.into(),
+        };
+        transition(&mut state, policy, &update, now)?;
+    }
+    Ok(Some(state))
 }
 
 pub fn require_collection(state: &PrivacyState, policy: &PrivacyPolicy) -> CoreResult<()> {

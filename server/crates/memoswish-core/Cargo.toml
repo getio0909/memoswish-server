@@ -25,6 +25,7 @@ hex.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 anyhow.workspace = true
+oxilangtag = "=0.1.6"
 
 [lints]
 workspace = true

@@ -4,6 +4,16 @@
   "description": "`POST /v1/auth/register` 请求体。",
   "type": "object",
   "properties": {
+    "consent": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RegistrationConsent"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "display_name": {
       "type": "string"
     },
@@ -26,5 +36,25 @@
     "email",
     "password",
     "display_name"
-  ]
+  ],
+  "$defs": {
+    "RegistrationConsent": {
+      "description": "显式接受的当前版本与选定的成年地区。空字段按未确认处理。",
+      "type": "object",
+      "properties": {
+        "adult_region": {
+          "type": "string",
+          "default": ""
+        },
+        "notice_version": {
+          "type": "string",
+          "default": ""
+        },
+        "terms_version": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    }
+  }
 }

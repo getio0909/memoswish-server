@@ -1,6 +1,6 @@
 // 个人选择与运营操作均在生命周期事务中处理，与复制、审批和擦除串行。
 use super::catalog::{Position, limit, scope};
-use super::*;
+use super::{publication::{Access, report_source_ids}, *};
 use sqlx::Acquire;
 
 #[derive(Clone, Copy)]
@@ -65,6 +65,67 @@ fn report_parts(reason: &str) -> CoreResult<(&str, &str)> {
         return Err(CoreError::invalid("invalid report reason"));
     }
     Ok((category, text))
+}
+
+fn card_report_parts(q: &CommunityReport) -> CoreResult<(&str, &str)> {
+    let category = q.reason.as_str();
+    if !matches!(category, "incorrect_content" | "unclear" | "licence_attribution"
+        | "copyright" | "privacy" | "abuse" | "spam" | "unsafe" | "other")
+    {
+        return Err(CoreError::invalid("invalid card report reason"));
+    }
+    let note = q.note.as_deref().unwrap_or("");
+    if note.chars().count() > 500 || note.chars().any(char::is_control) {
+        return Err(CoreError::invalid("report note must contain at most 500 printable characters"));
+    }
+    Ok((category, note.trim()))
+}
+
+fn snapshot_card(snapshot: &PublicDeckSnapshot, index: usize) -> CoreResult<PublicCardSnapshot> {
+    snapshot.cards.get(index).cloned().ok_or_else(missing)
+}
+
+fn canonical_report_card(mut card: PublicCardSnapshot) -> PublicCardSnapshot {
+    for block in card.front.iter_mut().chain(&mut card.back) {
+        if let Some(asset) = block.pronunciation_audio_mut() {
+            // 录音摘要标识内容，交付信息不参与举报判定。
+            asset.key.clear();
+            asset.url.clear();
+            asset.mime.clear();
+            asset.bytes = 0;
+        }
+    }
+    card
+}
+
+struct ReportRevision {
+    snapshot: PublicDeckSnapshot,
+    source_ids: Vec<String>,
+}
+
+impl ReportRevision {
+    async fn load(tx: &mut Tx<'_>, id: &str, version: u32, snapshot: PublicDeckSnapshot) -> CoreResult<Self> {
+        let source_ids = report_source_ids(tx, id, version, snapshot.cards.len()).await?;
+        Ok(Self { snapshot, source_ids })
+    }
+
+    fn resolves(&self, older: &Self, index: usize, category: &str) -> bool {
+        let Some(source_id) = older.source_ids.get(index) else { return false };
+        let Some(next) = self.source_ids.iter().position(|id| id == source_id) else { return false };
+        match category {
+            "incorrect_content" | "unclear" => {
+                canonical_report_card(older.snapshot.cards[index].clone())
+                    != canonical_report_card(self.snapshot.cards[next].clone())
+            }
+            "licence_attribution" => {
+                let old = &older.snapshot.attribution;
+                let new = &self.snapshot.attribution;
+                (&old.license, &old.credits, &old.sources, &old.rights_statement)
+                    != (&new.license, &new.credits, &new.sources, &new.rights_statement)
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Repo {
@@ -133,21 +194,152 @@ impl Repo {
     }
 
     pub(super) async fn submit_report(&self, a: &AccountPrincipal, q: &CommunityReport) -> CoreResult<()> {
-        let (category, text) = report_parts(&q.reason)?;
         let mut tx = self.community_account(a).await?;
-        Self::visible_detail(
-            &mut tx,
-            CatalogViewer::Account { user_id: &a.user_id },
-            &q.public_deck_id,
-            Some(q.public_version),
-        )
-        .await?
-        .ok_or_else(missing)?;
-        sqlx::query("INSERT INTO community_reports(report_id,user_id,public_deck_id,public_version,category,reason,created_at_ms)
-            VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(user_id,public_deck_id,public_version) DO NOTHING")
+        let (category, text, index) = match q.card_id.as_deref() {
+            Some(id) => {
+                let (category, text) = card_report_parts(q)?;
+                let index = CommunityCardTarget::card_index(id)
+                    .and_then(|i| i64::try_from(i).ok())
+                    .ok_or_else(|| CoreError::invalid("invalid public card id"))?;
+                (category, text, index)
+            }
+            None if q.note.is_none() => {
+                let (category, text) = report_parts(&q.reason)?;
+                (category, text, -1)
+            }
+            None => return Err(CoreError::invalid("report note requires a card id")),
+        };
+        let viewer = CatalogViewer::Account { user_id: &a.user_id };
+        let detail = Self::visible_detail(&mut tx, viewer, &q.public_deck_id, Some(q.public_version))
+            .await?.ok_or_else(missing)?;
+        let mut resolved = None;
+        if let Ok(index) = usize::try_from(index) {
+            if detail.snapshot.cards.get(index).is_none() {
+                return Err(missing());
+            }
+            // 到达较晚的举报仍绑定原版。若当前公开版已有可核实的修订，则记录该版。
+            if matches!(category, "incorrect_content" | "unclear" | "licence_attribution")
+                && let Some(current) = Self::visible_detail(&mut tx, viewer, &q.public_deck_id, None).await?
+                && current.public_version > q.public_version
+            {
+                let old = ReportRevision::load(&mut tx, &q.public_deck_id, q.public_version, detail.snapshot).await?;
+                let new = ReportRevision::load(&mut tx, &q.public_deck_id, current.public_version, current.snapshot).await?;
+                resolved = new.resolves(&old, index, category).then_some(i64::from(current.public_version));
+            }
+        }
+        sqlx::query("INSERT INTO community_reports(report_id,user_id,public_deck_id,public_version,category,reason,
+            created_at_ms,card_index,resolved_in_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+            ON CONFLICT(user_id,public_deck_id,public_version,card_index) DO NOTHING")
             .bind(new_id()).bind(&a.user_id).bind(&q.public_deck_id).bind(i64::from(q.public_version))
-            .bind(category).bind(text).bind(Self::asset_now(&mut tx).await?).execute(&mut *tx).await.map_err(db)?;
+            .bind(category).bind(text).bind(Self::asset_now(&mut tx).await?).bind(index).bind(resolved)
+            .execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)
+    }
+
+    pub(super) async fn resolve_changed_card_reports(
+        tx: &mut Tx<'_>,
+        id: &str,
+        version: u32,
+        snapshot: &PublicDeckSnapshot,
+        cards: &[CommunitySourceCard],
+    ) -> CoreResult<()> {
+        let groups: Vec<(i64, i64, String)> = sqlx::query_as(
+            "SELECT DISTINCT public_version,card_index,category FROM community_reports
+             WHERE public_deck_id=$1 AND public_version<$2 AND card_index>=0 AND resolved_in_version IS NULL
+             AND category IN ('incorrect_content','unclear','licence_attribution')
+             ORDER BY public_version,card_index,category",
+        )
+        .bind(id).bind(i64::from(version)).fetch_all(&mut **tx).await.map_err(db)?;
+        if groups.is_empty() {
+            return Ok(());
+        }
+        let current = ReportRevision {
+            snapshot: snapshot.clone(),
+            source_ids: cards.iter().map(|card| card.card_id.clone()).collect(),
+        };
+        let mut old = None;
+        for (old_version, index, category) in groups {
+            if old.as_ref().is_none_or(|(previous, _)| *previous != old_version) {
+                let raw: String = sqlx::query_scalar(
+                    "SELECT snapshot_json FROM community_versions WHERE public_deck_id=$1 AND public_version=$2",
+                )
+                .bind(id).bind(old_version).fetch_one(&mut **tx).await.map_err(db)?;
+                let revision = ReportRevision::load(
+                    tx, id, old_version.try_into().map_err(CoreError::internal)?, parse(&raw)?,
+                ).await?;
+                old = Some((old_version, revision));
+            }
+            if old.as_ref().is_some_and(|(_, revision)| current.resolves(revision, index as usize, &category)) {
+                sqlx::query(
+                    "UPDATE community_reports SET resolved_in_version=$5
+                     WHERE public_deck_id=$1 AND public_version=$2 AND card_index=$3 AND category=$4
+                     AND resolved_in_version IS NULL",
+                )
+                .bind(id).bind(old_version).bind(index).bind(category).bind(i64::from(version))
+                .execute(&mut **tx).await.map_err(db)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn publisher_card_reports(
+        &self, tenant: &str, p: &Principal, q: &CommunityListQuery,
+    ) -> CoreResult<CommunityCardReportsPage> {
+        let n = limit(q.limit)?;
+        let binding = scope("owner-card-reports", (tenant, &p.user_id))?;
+        let pos = Position::decode(q.cursor.as_deref(), &binding)?;
+        let mut tx = self.community_workspace(tenant, p, Access::OwnerReports).await?;
+        let rows = sqlx::query(
+            "WITH groups AS (
+                SELECT r.public_deck_id,r.public_version,r.card_index
+                FROM community_source_decks s
+                JOIN community_catalog c ON c.public_deck_id=s.public_deck_id
+                JOIN community_author_bindings b ON b.public_author_id=c.public_author_id
+                JOIN community_reports r ON r.public_deck_id=s.public_deck_id
+                WHERE s.tenant_id=$1 AND b.tenant_id=$1 AND b.user_id=$2 AND c.visibility!='tombstone'
+                  AND r.card_index>=0 AND r.resolved_in_version IS NULL
+                  AND (r.public_deck_id,r.public_version,r.card_index)>($3,$4,$5)
+                GROUP BY r.public_deck_id,r.public_version,r.card_index
+                ORDER BY r.public_deck_id,r.public_version,r.card_index LIMIT $6
+            ), counts AS (
+                SELECT g.public_deck_id,g.public_version,g.card_index,r.category,COUNT(*) AS reports
+                FROM groups g JOIN community_reports r
+                  ON r.public_deck_id=g.public_deck_id AND r.public_version=g.public_version AND r.card_index=g.card_index
+                WHERE r.resolved_in_version IS NULL
+                GROUP BY g.public_deck_id,g.public_version,g.card_index,r.category
+            )
+            SELECT c.public_deck_id,c.public_version,c.card_index,c.category,c.reports,v.snapshot_json
+            FROM counts c JOIN community_versions v
+              ON v.public_deck_id=c.public_deck_id AND v.public_version=c.public_version
+            ORDER BY c.public_deck_id,c.public_version,c.card_index,c.category",
+        )
+        .bind(tenant).bind(&p.user_id).bind(pos.id).bind(i64::from(pos.version)).bind(pos.index as i64)
+        .bind((n+1) as i64).fetch_all(&mut *tx).await.map_err(db)?;
+        let mut groups: Vec<CommunityCardReportGroup> = Vec::new();
+        for row in rows {
+            let id: String = row.get(0);
+            let version: u32 = row.get::<i64, _>(1).try_into().map_err(CoreError::internal)?;
+            let index: usize = row.get::<i64, _>(2).try_into().map_err(CoreError::internal)?;
+            let target = CommunityCardTarget {
+                public_deck_id: id, public_version: version, card_id: CommunityCardTarget::card_id(index),
+            };
+            if groups.last().is_none_or(|group| group.target != target) {
+                let snapshot = snapshot_card(&parse(&row.get::<String, _>(5))?, index)?;
+                groups.push(CommunityCardReportGroup { target, snapshot, categories: Default::default() });
+            }
+            let count = row.get::<i64, _>(4).try_into().map_err(CoreError::internal)?;
+            groups.last_mut().expect("report group was inserted").categories.insert(row.get(3), count);
+        }
+        let next_cursor = if groups.len() > n {
+            groups.truncate(n);
+            let target = &groups[n-1].target;
+            Some(Position {
+                id: target.public_deck_id.clone(), version: target.public_version,
+                index: CommunityCardTarget::card_index(&target.card_id).expect("generated card id"),
+            }.encode(&binding)?)
+        } else { None };
+        tx.commit().await.map_err(db)?;
+        Ok(CommunityCardReportsPage { groups, next_cursor })
     }
 
     pub(crate) async fn check_account_ban(tx: &mut Tx<'_>, user: &str) -> CoreResult<()> {
@@ -277,25 +469,35 @@ impl CommunityModerationRepo for Repo {
                 return Err(err);
             }
         };
-        let rows = sqlx::query("SELECT r.report_id,r.user_id,r.public_deck_id,r.public_version,r.category,r.reason,r.created_at_ms,b.user_id
+        let rows = sqlx::query("SELECT r.report_id,r.user_id,r.public_deck_id,r.public_version,r.category,r.reason,r.created_at_ms,b.user_id,
+            r.card_index,r.resolved_in_version,v.snapshot_json
             FROM community_reports r JOIN community_catalog c ON c.public_deck_id=r.public_deck_id
             LEFT JOIN community_author_bindings b ON b.public_author_id=c.public_author_id
+            JOIN community_versions v ON v.public_deck_id=r.public_deck_id AND v.public_version=r.public_version
             WHERE r.report_id>$1 ORDER BY r.report_id LIMIT $2")
             .bind(after.unwrap_or("")).bind(n as i64).fetch_all(&mut *tx).await.map_err(db)?;
         let reports = rows
             .iter()
             .map(|r| {
+                let index = usize::try_from(r.get::<i64, _>(8)).ok();
+                let category: String = r.get(4);
+                let text: String = r.get(5);
+                let card_snapshot = index.map(|i| snapshot_card(&parse(&r.get::<String, _>(10))?, i)).transpose()?;
                 Ok(ModerationReport {
                     report_id: r.get(0),
                     reporter_user_id: r.get(1),
                     publisher_user_id: r.get(7),
-                    category: r.get(4),
+                    category: category.clone(),
                     report: CommunityReport {
                         public_deck_id: r.get(2),
                         public_version: r.get::<i64, _>(3).try_into().map_err(CoreError::internal)?,
-                        reason: r.get(5),
+                        reason: if index.is_some() { category } else { text.clone() },
+                        card_id: index.map(CommunityCardTarget::card_id),
+                        note: (index.is_some() && !text.is_empty()).then_some(text),
                     },
                     created_at_ms: r.get(6),
+                    card_snapshot,
+                    resolved_in_version: r.get::<Option<i64>, _>(9).map(u32::try_from).transpose().map_err(CoreError::internal)?,
                 })
             })
             .collect::<CoreResult<Vec<_>>>()?;

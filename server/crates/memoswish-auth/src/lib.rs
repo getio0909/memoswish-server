@@ -5,8 +5,8 @@
 //! - MCP OAuth：独立能力下的浏览器同意、受众绑定令牌与 refresh 家族。
 //! - 配额：`QuotaPolicy` 接口与配置驱动的 `ResourcePolicy`。
 
-#[cfg(any(feature = "mcp-oauth", feature = "oidc"))]
 mod flow;
+pub use flow::{equal as constant_time_equal, secret as random_secret};
 mod lifecycle;
 #[cfg(feature = "mcp-oauth")]
 pub mod oauth;

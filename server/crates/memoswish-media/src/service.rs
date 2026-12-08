@@ -9,14 +9,13 @@ use memoswish_content::ContentService;
 use memoswish_core::ids::sha256_hex;
 use memoswish_core::repo::Repository;
 use memoswish_core::store::ObjectStore;
-use memoswish_core::tts::{TtsEngine, VoiceInfo};
+use memoswish_core::tts::{TtsEngine, VoiceInfo, default_narration_text};
 use memoswish_core::{CoreError, CoreResult, Permission, Principal};
 use memoswish_protocol::{AssetRef, BgmBinding, BgmPolicy, BgmTrack, Card, TtsTrack, WordTimestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::bgm::{PRESETS, score, synth_pad};
-use crate::segment::strip_markdown;
 
 #[path = "bgm_jobs.rs"]
 mod bgm_jobs;
@@ -212,19 +211,7 @@ impl MediaService {
 
     /// 由卡片推导默认朗读文本：提取正面标题与可朗读内容块（文本、引语）。
     pub fn default_tts_text(card: &Card) -> String {
-        let title = strip_markdown(&card.front.title);
-        let blocks_text: Vec<String> = card
-            .front
-            .blocks
-            .iter()
-            .filter_map(|b| b.speakable_text().map(strip_markdown))
-            .filter(|s| !s.is_empty())
-            .collect();
-        if blocks_text.is_empty() || matches!(card.template.as_str(), "quote" | "qa") {
-            title
-        } else {
-            format!("{title}. {}", blocks_text.join(". "))
-        }
+        default_narration_text(&card.front, &card.template)
     }
 
     /// 为卡片合成发音并挂载，返回更新后的卡片。

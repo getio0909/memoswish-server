@@ -6,6 +6,7 @@ impl Services {
     pub async fn save_card(&self, p: &Principal, save: CardSave) -> CoreResult<Card> {
         p.require(memoswish_core::Permission::ContentWrite)?;
         memoswish_core::content_lifecycle::validate_save(&save)?;
+        self.validate_pronunciation_drafts(p, std::slice::from_ref(&save.card)).await?;
         let content = self.content.clone();
         let owner = p.clone();
         self.own_authoring(p, 1, async move { content.save_card(&owner, save).await })
@@ -166,6 +167,7 @@ impl Services {
         }
         let content = self.content.clone();
         let owner = p.clone();
+        self.validate_pronunciation_drafts(p, &drafts).await?;
         let method = method.to_owned();
         self.own_authoring(p, drafts.len() as u64, async move {
             content.save_generated_cards(&owner, drafts, publish, &method).await

@@ -90,9 +90,10 @@ impl AuthService {
         let (tenant, user) = self.prepare_registration(r).await?;
         let f = self.new_session_family(&user.id, 0, "password");
         let (access, refresh, c) = pair(&f, None, self.session_config.access_ttl_secs)?;
-        self.repo.session_register(&tenant, &user, &f, &c).await?;
+        let session = SessionAccess { family: f, credential: c };
+        self.repo.account_register(&tenant, &user, Some(&session), &self.privacy_policy, r.consent.as_ref()).await?;
         Self::log_registration(&tenant, &user);
-        self.session_response(access, refresh, SessionAccess { family: f, credential: c }).await
+        self.session_response(access, refresh, session).await
     }
     pub async fn logout_everywhere(&self, access: &str) -> CoreResult<()> {
         self.repo.session_revoke_all(&access_hash(access)?).await
@@ -234,6 +235,7 @@ mod tests {
                 email: "user@test.invalid".into(),
                 password: "password123!".into(),
                 display_name: "User".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -337,6 +339,7 @@ mod prerequisite_tests {
             email: "  Owner@Test.Invalid  ".into(),
             password: "password123!".into(),
             display_name: " Owner ".into(),
+            consent: None,
             tenant_name: None,
         };
         let pair = auth.register_session(&request).await.unwrap();

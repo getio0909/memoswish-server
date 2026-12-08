@@ -485,7 +485,7 @@ async fn policy_metadata(State(st): State<AppState>, community: Option<Extension
     .into_response()
 }
 
-fn escape_html(value: &str) -> String {
+pub(crate) fn escape_html(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 

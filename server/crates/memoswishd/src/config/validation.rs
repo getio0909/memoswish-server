@@ -180,6 +180,14 @@ impl Config {
 
     pub(crate) fn validate_runtime_values(&self) -> anyhow::Result<()> {
         self.community.validate()?;
+        if let Some(elevenlabs) = &self.tts.elevenlabs {
+            elevenlabs.validate()?;
+            anyhow::ensure!(
+                self.mode == memoswish_protocol::DeploymentMode::MultiTenant
+                    && self.privacy.purpose_versions.get("external_tts").is_some_and(|version| !version.is_empty()),
+                "ElevenLabs pronunciation requires multi-tenant mode and an external_tts purpose version"
+            );
+        }
         self.validate_secret_fields()?;
         self.feed.validate()?;
         anyhow::ensure!(listener_address(&self.bind), "invalid business listener address");

@@ -8,8 +8,14 @@ fn root() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
+// 线协议用例只看真实 HTTP 语义，规范历史的磁盘升级由存储一致性用例验证。
+async fn wire_app(mode: DeploymentMode) -> (Router, AppState, std::path::PathBuf) {
+    let (st, dir) = app_state_with_database(mode, Some("sqlite::memory:".into())).await;
+    (crate::auth_defenses::test_router(st.clone()), st, dir)
+}
+
 async fn wire(minor: u64) {
-    let (app, st, dir) = app(DeploymentMode::SingleUser).await;
+    let (app, st, dir) = wire_app(DeploymentMode::SingleUser).await;
     let id = format!("2.{minor}.0");
     let mut responses = serde_json::Map::new();
     for (name, uri) in [("server-info", "/v1/server-info"), ("deck", "/v1/decks")] {
@@ -76,7 +82,7 @@ async fn wire(minor: u64) {
     let (status, _, bytes) = send(&app, get("/v1/cards/unknown")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     responses.insert("api-error".into(), serde_json::from_slice(&bytes).unwrap());
-    let (auth_app, auth_st, auth_dir) = super::app(DeploymentMode::MultiTenant).await;
+    let (auth_app, auth_st, auth_dir) = wire_app(DeploymentMode::MultiTenant).await;
     let mut old_requests: Value = if let Ok(path) = crate::test_environment::var("MEMOSWISH_COMPAT_REQUESTS") {
         serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap()[&id].clone()
     } else {

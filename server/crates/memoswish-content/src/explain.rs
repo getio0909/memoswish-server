@@ -311,7 +311,7 @@ fn prompt_blocks(card: &memoswish_protocol::CardFace) -> Vec<serde_json::Value> 
     card.blocks
         .iter()
         .map(|block| match block {
-            ContentBlock::Text { text } | ContentBlock::Quote { text, .. } => json!({"text": text}),
+            ContentBlock::Text { text, .. } | ContentBlock::Quote { text, .. } => json!({"text": text}),
             ContentBlock::Code { language, source, .. } => json!({"language": language, "code": source}),
             ContentBlock::Math { latex, .. } => json!({"latex": latex}),
             ContentBlock::List { items, .. } => json!({"items": items}),
@@ -506,7 +506,7 @@ fn extract_block_points(card: &Card, english: bool) -> Vec<String> {
 
     for block in card.front.blocks.iter().chain(card.back.blocks.iter()) {
         match block {
-            ContentBlock::Text { text } => {
+            ContentBlock::Text { text, .. } => {
                 let t = text.trim();
                 if !t.is_empty() && t != back_title {
                     if english {
@@ -532,7 +532,7 @@ fn extract_block_points(card: &Card, english: bool) -> Vec<String> {
                     points.push(format!("公式表达：${expr}$"));
                 }
             }
-            ContentBlock::Quote { text, source } => {
+            ContentBlock::Quote { text, source, .. } => {
                 let src = source.as_deref().unwrap_or("");
                 if english {
                     points.push(format!("Example / Quote: \"{text}\" {src}").trim().to_string());

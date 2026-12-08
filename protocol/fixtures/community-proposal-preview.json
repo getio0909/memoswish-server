@@ -7,7 +7,7 @@
     "confirmation_url": "https://example.com/community/confirm/proposal-7",
     "expires_at": "2026-09-21T16:13:20Z",
     "proposal_id": "proposal-7",
-    "snapshot_digest": "8aecfb5143a16679fe60d13933762e9cc96b3a3c62910d8469e3eb6422350c7c"
+    "snapshot_digest": "4d16b9784ddbfccbebe120a97fe6b4d17bb050a930282a6e5549986a1981b5dc"
   },
   "snapshot": {
     "attribution": {
@@ -36,6 +36,7 @@
             "type": "code"
           },
           {
+            "lang": "en-US",
             "source": "Lesson notes",
             "text": "Multiply side by side.",
             "type": "quote"
@@ -65,6 +66,7 @@
         "front": [
           {
             "text": "How do we find the area?",
+            "title_lang": "en-US",
             "type": "text"
           },
           {

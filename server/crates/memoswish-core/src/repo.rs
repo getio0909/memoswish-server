@@ -4,7 +4,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use memoswish_protocol::{BgmTrack, Card, Deck, FeedPage, FeedQuery, ImplicitFeedback};
+use memoswish_protocol::{BgmTrack, Card, Deck, FeedItem, FeedPage, FeedQuery, ImplicitFeedback};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreResult;
@@ -396,7 +396,11 @@ pub trait ReviewRepo: Send + Sync {
         slot: u64,
     ) -> CoreResult<Option<DeliveryRecord>>;
     /// 预览不写学习状态，但必须核验捕获的凭据及世代。
-    async fn authorize_feed_preview(&self, p: &crate::Principal) -> CoreResult<()>;
+    async fn authorize_feed_preview(&self, p: &crate::Principal) -> CoreResult<()> {
+        self.prepare_feed_preview(p, &mut []).await
+    }
+    /// 再次核验预览授权，并通过租户内的副本映射补齐报告目标。
+    async fn prepare_feed_preview(&self, p: &crate::Principal, items: &mut [FeedItem]) -> CoreResult<()>;
     /// 维护窄入口，仅清理有界过期快照并保留首次身份墓碑。
     async fn expire_feed_sessions(&self, limit: u32) -> CoreResult<u64>;
 }
@@ -486,6 +490,7 @@ pub trait MembershipRepo: Send + Sync {
 /// 聚合仓储：服务层统一持有 `Arc<dyn Repository>`。
 pub trait Repository:
     crate::learning_controls::LearningControlsRepo
+    + crate::server_speech::ServerSpeechRepo
     + crate::community::PublicCatalogRepo
     + crate::community::CommunityPublicationRepo
     + crate::community::CommunityAccountRepo
@@ -517,6 +522,7 @@ pub trait Repository:
 
 impl<
     T: crate::learning_controls::LearningControlsRepo
+        + crate::server_speech::ServerSpeechRepo
         + crate::community::PublicCatalogRepo
         + crate::community::CommunityPublicationRepo
         + crate::community::CommunityAccountRepo

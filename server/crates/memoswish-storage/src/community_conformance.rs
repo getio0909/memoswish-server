@@ -27,6 +27,21 @@ async fn session(repo: &impl Repository) -> (Principal, AccountPrincipal) {
     };
     (p, a)
 }
+fn proposal_request() -> CommunityProposalRequest {
+    serde_json::from_value(
+        examples::all_fixtures().into_iter().find(|f| f.0 == "community-proposal-request").unwrap().1,
+    )
+    .unwrap()
+}
+
+fn approval(p: &CommunityProposalPreview) -> CommunityApproval {
+    CommunityApproval {
+        proposal_id: p.receipt.proposal_id.clone(),
+        snapshot_digest: p.receipt.snapshot_digest.clone(),
+        license: CommunityLicense::CcBySa40,
+    }
+}
+
 async fn suite(
     repo: &impl Repository,
     restore_stale: impl AsyncFn(&str, &CommunityFork, &str),
@@ -44,15 +59,21 @@ async fn suite(
         .push(ContentBlock::Image { asset: card.tts.as_ref().unwrap().audio.clone(), alt: "secret".into() });
     card.back.blocks.push(ContentBlock::text("/assets/tenants/secret"));
     card.attributes.insert("secret".into(), serde_json::json!("private metadata"));
+    card.tags.extend(["cmd:find".into(), "unselected-tag".into(), "/assets/tenants/secret".into()]);
     repo.insert_deck_with_cards(source, &deck, std::slice::from_ref(&card)).await.unwrap();
-    let mut request: CommunityProposalRequest = serde_json::from_value(
-        examples::all_fixtures().into_iter().find(|f| f.0 == "community-proposal-request").unwrap().1,
-    )
-    .unwrap();
+    let mut request = proposal_request();
     request.source_deck_id = deck.id;
     request.source_deck_revision = 1;
-    request.cards = vec![CommunitySourceCard { card_id: card.id, revision: card.revision }];
+    request.cards = vec![CommunitySourceCard { card_id: card.id, revision: card.revision, public_tags: vec![] }];
     request.target = PublicationTarget::Publish {};
+    for invalid_tag in ["absent", "/assets/tenants/secret"] {
+        request.cards[0].public_tags = vec![invalid_tag.into()];
+        assert!(matches!(
+            repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await,
+            Err(CoreError::Invalid(_))
+        ));
+    }
+    request.cards[0].public_tags = vec!["cmd:find".into()];
     assert!(repo.author_profile(source, &author).await.unwrap().author.is_none());
     let (editor_family, mut editor_credential) = crate::session_conformance::setup(repo).await;
     let generation = repo.membership_join(source, &editor_family.user_id, Role::Editor).await.unwrap();
@@ -72,6 +93,14 @@ async fn suite(
     ));
     let p = repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap();
     assert!(p.omitted_items.iter().any(|s| s == "image"));
+    assert!(p.snapshot.cards[0].back.contains(&PublicBlock::Text {
+        text: "cmd:find".into(),
+        lang: None,
+        title_lang: None,
+        pronunciation_audio: None
+    }));
+    let search = PublicCatalogQuery { q: Some("find".into()), ..Default::default() };
+    assert!(repo.search(CatalogViewer::Anonymous, &search).await.unwrap().items.is_empty());
     let data = serde_json::to_string(&p.snapshot).unwrap();
     for private in ["secret", "private", "/assets/", "tenants/", &author.user_id, &author.tenant_id] {
         assert!(!data.contains(private));
@@ -83,15 +112,15 @@ async fn suite(
         .await
         .unwrap();
     assert_eq!(renamed.author.unwrap().public_author_id, remembered.public_author_id);
-    let approval = |p: &CommunityProposalPreview| CommunityApproval {
-        proposal_id: p.receipt.proposal_id.clone(),
-        snapshot_digest: p.receipt.snapshot_digest.clone(),
-        license: CommunityLicense::CcBySa40,
-    };
     let legacy = repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap();
     let mut legacy_approval = approval(&legacy);
     let mut unsafe_snapshot = legacy.snapshot;
-    unsafe_snapshot.cards[0].back = vec![PublicBlock::Quote { text: format!("From {}", editor.user_id), source: None }];
+    unsafe_snapshot.cards[0].back = vec![PublicBlock::Quote {
+        text: format!("From {}", editor.user_id),
+        source: None,
+        lang: None,
+        pronunciation_audio: None,
+    }];
     legacy_approval.snapshot_digest = legacy_snapshot(source, &legacy_approval.proposal_id, unsafe_snapshot).await;
     assert!(matches!(repo.approve(source, &author, &legacy_approval, base).await, Err(CoreError::Invalid(_))));
     repo.reject(source, &author, &legacy_approval.proposal_id).await.unwrap();
@@ -137,8 +166,16 @@ async fn suite(
     let first = first.unwrap();
     assert_eq!(first, replay.unwrap());
     let id = &first.public_deck_id;
+    let found = repo.search(CatalogViewer::Anonymous, &search).await.unwrap().items;
+    assert_eq!(found[0].public_deck_id, *id);
+    assert_eq!(found[0].search_match.as_ref().unwrap().matching_card_count, 1);
+    for private in ["unselected-tag", "private metadata", "secret"] {
+        let query = PublicCatalogQuery { q: Some(private.into()), ..Default::default() };
+        assert!(repo.search(CatalogViewer::Anonymous, &query).await.unwrap().items.is_empty());
+    }
     assert_eq!(first.snapshot.attribution.author, remembered);
     let filters = PublicCatalogQuery {
+        q: None,
         language: Some(request.language.clone()),
         tag: Some(request.tags[0].clone()),
         difficulty: request.difficulty.clone(),
@@ -203,7 +240,13 @@ async fn suite(
     assert_eq!((second.public_version, second.added_by_count), (2, 1));
     let operator =
         CommunityOperator::from_pinned_session(reader.clone(), std::slice::from_ref(&reader.user_id)).unwrap();
-    let report = CommunityReport { public_deck_id: id.clone(), public_version: 1, reason: "spam".into() };
+    let report = CommunityReport {
+        public_deck_id: id.clone(),
+        public_version: 1,
+        reason: "spam".into(),
+        card_id: None,
+        note: None,
+    };
     repo.report(&reader, &report).await.unwrap();
     repo.report(&account, &report).await.unwrap();
     repo.report(&reader, &CommunityReport { public_version: 2, ..report.clone() }).await.unwrap();
@@ -309,7 +352,7 @@ async fn suite(
     let copied = repo.list_cards(&learner.tenant_id, Some(&copy.deck_id), 10, 0).await.unwrap();
     let mut reissue = request.clone();
     reissue.source_deck_id = copy.deck_id.clone();
-    reissue.cards = vec![CommunitySourceCard { card_id: copied[0].id.clone(), revision: 1 }];
+    reissue.cards = vec![CommunitySourceCard { card_id: copied[0].id.clone(), revision: 1, public_tags: vec![] }];
     let remixed = repo
         .propose(&learner.tenant_id, &learner, &reissue, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES)
         .await
@@ -339,6 +382,121 @@ async fn suite(
     let private = repo.list_cards(&learner.tenant_id, Some(&copy.deck_id), 10, 0).await.unwrap();
     assert_eq!(private.len(), 1);
     assert_eq!(private[0].attributes["community_attribution"]["author"]["pseudonym"], remembered.pseudonym);
+
+    projected_card_limit(repo, legacy_snapshot).await;
+}
+
+async fn projected_card_limit(
+    repo: &impl Repository,
+    legacy_snapshot: impl AsyncFn(&str, &str, PublicDeckSnapshot) -> SnapshotDigest,
+) {
+    use memoswish_core::{
+        content::CardMutation,
+        content_validation::{MAX_BLOCKS_PER_FACE, validate_card},
+    };
+
+    let (author, _) = session(repo).await;
+    let (learner, _) = session(repo).await;
+    let source = &author.tenant_id;
+    let deck = examples::sample_deck();
+    let mut card = examples::sample_card();
+    card.front.title = "Quill boundary exercise".into();
+    card.back = CardFace {
+        title: String::new(),
+        title_lang: None,
+        title_pronunciation_audio: None,
+        subtitle: None,
+        blocks: vec![
+            ContentBlock::Code {
+                language: "shell".into(),
+                source: "printf example".into(),
+                highlight_lines: vec![],
+            };
+            MAX_BLOCKS_PER_FACE
+        ],
+    };
+    let tag = "cmd:quill";
+    card.tags.push(tag.into());
+    validate_card(&card).unwrap();
+    repo.insert_deck_with_cards(source, &deck, std::slice::from_ref(&card)).await.unwrap();
+
+    let mut request = proposal_request();
+    request.source_deck_id = deck.id;
+    request.source_deck_revision = 1;
+    request.target = PublicationTarget::Publish {};
+    request.cards =
+        vec![CommunitySourceCard { card_id: card.id.clone(), revision: card.revision, public_tags: vec![tag.into()] }];
+    let propose = async |q: &CommunityProposalRequest| {
+        repo.propose(source, &author, q, None, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await
+    };
+    let search = PublicCatalogQuery { q: Some("quill".into()), ..Default::default() };
+    let viewer = CatalogViewer::Anonymous;
+    let error = format!("card {}: projected back exceeds {MAX_BLOCKS_PER_FACE} content blocks", card.id);
+    assert!(matches!(propose(&request).await, Err(CoreError::Invalid(message)) if message == error));
+    assert!(repo.pending(source, &author).await.unwrap().is_empty());
+    assert!(repo.search(viewer, &search).await.unwrap().items.is_empty());
+
+    request.cards[0].public_tags.clear();
+    let preview = propose(&request).await.unwrap();
+    let mut old_approval = approval(&preview);
+    let mut old_snapshot = preview.snapshot;
+    old_snapshot.cards[0].back.push(PublicBlock::Text {
+        text: tag.into(),
+        lang: None,
+        title_lang: None,
+        pronunciation_audio: None,
+    });
+    old_approval.snapshot_digest = legacy_snapshot(source, &old_approval.proposal_id, old_snapshot).await;
+    assert!(matches!(repo.approve(source, &author, &old_approval, None).await,
+        Err(CoreError::Invalid(message)) if message == error));
+    repo.reject(source, &author, &old_approval.proposal_id).await.unwrap();
+    assert!(repo.search(viewer, &search).await.unwrap().items.is_empty());
+
+    let preview = propose(&request).await.unwrap();
+    let first = repo.approve(source, &author, &approval(&preview), None).await.unwrap();
+    let found = repo.search(viewer, &search).await.unwrap().items;
+    let [result] = found.as_slice() else { panic!("expected one boundary search result") };
+    assert_eq!((&result.public_deck_id, result.public_version), (&first.public_deck_id, 1));
+    let fork = CommunityFork { public_deck_id: result.public_deck_id.clone(), public_version: result.public_version };
+    let copy = repo.fork(&learner.tenant_id, &learner, &fork, None, None).await.unwrap();
+    let copied = repo.list_cards(&learner.tenant_id, Some(&copy.deck_id), 10, 0).await.unwrap().remove(0);
+    assert_eq!(copied.back.blocks.len(), MAX_BLOCKS_PER_FACE);
+
+    // 让出一个块后公开标签，并核对原卡 ID 上确实写入了新版标签。
+    card.back.blocks.pop();
+    let draft = CardDraft {
+        id: Some(card.id.clone()),
+        expected_revision: Some(card.revision),
+        deck_id: request.source_deck_id.clone(),
+        template: None,
+        language: None,
+        front: card.front,
+        back: card.back,
+        tags: card.tags,
+        attributes: Default::default(),
+        ducking: None,
+        visual: None,
+    };
+    let revised = repo.mutate_cards(source, &[CardMutation::Draft { id: card.id, draft }]).await.unwrap().remove(0);
+    request.cards[0].revision = revised.revision;
+    request.cards[0].public_tags.push(tag.into());
+    request.target = PublicationTarget::Update { public_deck_id: first.public_deck_id, expected_version: 1 };
+    let preview = propose(&request).await.unwrap();
+    let second = repo.approve(source, &author, &approval(&preview), None).await.unwrap();
+    let found = repo.search(viewer, &search).await.unwrap().items;
+    let [result] = found.as_slice() else { panic!("expected one updated boundary search result") };
+    assert_eq!((&result.public_deck_id, result.public_version), (&second.public_deck_id, 2));
+    let update = CommunityForkUpdate {
+        deck_id: copy.deck_id,
+        public_deck_id: result.public_deck_id.clone(),
+        public_version: result.public_version,
+        preview_token: None,
+    };
+    let receipt = repo.update_fork(&learner.tenant_id, &learner, &update, None, None).await.unwrap();
+    assert_eq!((receipt.updated, receipt.added, receipt.archived, receipt.kept_local), (1, 0, 0, 0));
+    let updated = repo.get_card(&learner.tenant_id, &copied.id).await.unwrap().unwrap();
+    assert_eq!(updated.back.blocks.len(), MAX_BLOCKS_PER_FACE);
+    assert_eq!(updated.back.blocks.last(), Some(&ContentBlock::text(tag)));
 }
 
 // 旧版删除卡组后留下的映射；唯一约束同时验证新版删除已清理原行。
@@ -378,6 +536,533 @@ fn postgres_community_transactions() {
         let url = crate::test_environment::var("MEMOSWISH_TEST_POSTGRES_URL").expect("PostgreSQL URL required");
         let fixture = owner.fixture(&url).await;
         run_suite!(fixture.repository(4).await.unwrap());
+        fixture.cleanup().await;
+    });
+}
+
+macro_rules! run_search_suite {
+    ($pool:expr, $migrations:literal, $connect:expr) => {{
+        let pool = $pool;
+        let full = sqlx::migrate!($migrations);
+        crate::foundation_conformance::through(&full, 44).run(&pool).await.unwrap();
+        let snapshot: PublicDeckSnapshot = serde_json::from_value(
+            examples::all_fixtures().into_iter().find(|(name, _)| *name == "public-deck-snapshot").unwrap().1,
+        )
+        .unwrap();
+        let record = async |tx: &mut sqlx::Transaction<'_, _>,
+                            id: &str,
+                            author: &str,
+                            status: &str,
+                            version: i64,
+                            snapshot: &PublicDeckSnapshot| {
+            sqlx::query("INSERT INTO community_authors(public_author_id) VALUES($1) ON CONFLICT DO NOTHING")
+                .bind(author)
+                .execute(&mut **tx)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO community_catalog(public_deck_id,public_author_id,current_version,visibility)
+                         VALUES($1,$2,$3,$4) ON CONFLICT (public_deck_id) DO NOTHING",
+            )
+            .bind(id)
+            .bind(author)
+            .bind(version)
+            .bind(status)
+            .execute(&mut **tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO community_versions(public_deck_id,public_version,snapshot_json,published_at_ms)
+                         VALUES($1,$2,$3,0)",
+            )
+            .bind(id)
+            .bind(version)
+            .bind(serde_json::to_string(snapshot).unwrap())
+            .execute(&mut **tx)
+            .await
+            .unwrap();
+        };
+        let text = |text: &str| PublicBlock::Text {
+            text: text.into(),
+            lang: None,
+            title_lang: None,
+            pronunciation_audio: None,
+        };
+        let code = |source: &str| PublicBlock::Code {
+            source: source.into(),
+            language: "shell".into(),
+            highlight_lines: vec![],
+        };
+        let mut exercise = snapshot.clone();
+        exercise.title = "终端练习".into();
+        exercise.description = "Shell practice".into();
+        exercise.language = "zh".into();
+        exercise.tags = vec!["shell".into()];
+        exercise.cards = vec![
+            PublicCardSnapshot {
+                front: vec![text("按名称查找文件")],
+                back: vec![code("find . -name '*.txt'"), text("find checks each file")],
+            },
+            PublicCardSnapshot {
+                front: vec![text("查看提交日志")],
+                back: vec![code("git    log -n 2"), text("cmd:find")],
+            },
+            PublicCardSnapshot {
+                front: vec![text("提取带引号的文件名")],
+                back: vec![code("printf \"file\""), text("Use find to walk the tree.")],
+            },
+            PublicCardSnapshot { front: vec![text("Directory practice")], back: vec![code("find . -type d")] },
+        ];
+        let mut tx = pool.begin().await.unwrap();
+        record(&mut tx, "exercise", "course", "published", 1, &exercise).await;
+        tx.commit().await.unwrap();
+        full.run(&pool).await.unwrap();
+        let repo = $connect;
+        let mut incidental = snapshot;
+        incidental.title = "A note".into();
+        incidental.description = "One can find more material elsewhere".into();
+        incidental.cards = vec![PublicCardSnapshot {
+            front: vec![text(&format!("{} \u{202e}Find a book {}", "context ".repeat(40), "there ".repeat(40)))],
+            back: vec![],
+        }];
+        // 三条带前缀的普通正文若被误记为命令命中，描述权重会使这副卡组排在练习前。
+        let prose = "cmd:echo is unrelated, but you can find more examples";
+        incidental.cards.extend(vec![PublicCardSnapshot { front: vec![text(prose)], back: vec![] }; 3]);
+        let mut tx = pool.begin().await.unwrap();
+        record(&mut tx, "incidental", "reader", "published", 1, &incidental).await;
+        incidental.cards.truncate(1);
+
+        for (id, author, visibility, command) in [
+            ("unpublished", "course", "unpublished", None),
+            ("tombstone", "course", "tombstone", None),
+            (
+                "banned",
+                "banned-author",
+                "published",
+                Some("UPDATE community_authors SET banned=1 WHERE public_author_id='banned-author'"),
+            ),
+            (
+                "deck-down",
+                "course",
+                "published",
+                Some("UPDATE community_catalog SET taken_down=1 WHERE public_deck_id='deck-down'"),
+            ),
+            (
+                "version-down",
+                "course",
+                "published",
+                Some("UPDATE community_versions SET taken_down=1 WHERE public_deck_id='version-down'"),
+            ),
+            (
+                "previous",
+                "course",
+                "published",
+                Some("UPDATE community_catalog SET current_version=2 WHERE public_deck_id='previous'"),
+            ),
+        ] {
+            record(&mut tx, id, author, visibility, 1, &exercise).await;
+            if id == "previous" {
+                let mut empty = incidental.clone();
+                empty.description.clear();
+                empty.cards[0].front = vec![text("Other material")];
+                record(&mut tx, id, author, visibility, 2, &empty).await;
+            }
+            if let Some(command) = command {
+                sqlx::query(command).execute(&mut *tx).await.unwrap();
+            }
+        }
+
+        tx.commit().await.unwrap();
+        let query = PublicCatalogQuery { q: Some(" FiNd ".into()), limit: Some(1), ..Default::default() };
+        let anon = CatalogViewer::Anonymous;
+        let page = repo.search(anon, &query).await.unwrap();
+        assert_eq!(page.items[0].public_deck_id, "exercise");
+        let evidence = page.items[0].search_match.as_ref().unwrap();
+        assert_eq!(evidence.matching_card_count, 4);
+        assert_eq!(evidence.snippets, ["find . -name '*.txt'", "cmd:find", "find . -type d"]);
+        let next = PublicCatalogQuery { cursor: page.next_cursor, ..query.clone() };
+        assert!(next.cursor.is_some());
+        let page = repo.search(anon, &next).await.unwrap();
+        assert_eq!(page.items[0].public_deck_id, "incidental");
+        let evidence = page.items[0].search_match.as_ref().unwrap();
+        assert_eq!(evidence.matching_card_count, 4);
+        assert!(evidence.snippets[1].contains("you can find more examples"));
+        let snippet = &evidence.snippets[0];
+        assert!(snippet.contains("Find a book"));
+        assert!(!snippet.contains('\u{202e}'));
+        assert!(snippet.chars().count() <= 120);
+        assert!(page.next_cursor.is_none());
+
+        for (phrase, expected) in [
+            ("查找", 1),
+            ("查找文", 1),
+            ("git log", 1),
+            ("-n", 1),
+            ("-name", 1),
+            ("find .", 2),
+            ("cmd:find", 1),
+            ("\"file\"", 1),
+            ("终端", 0),
+            ("practice", 1),
+            ("shell", 0),
+        ] {
+            let query = PublicCatalogQuery { q: Some(phrase.into()), ..Default::default() };
+            let items = repo.search(anon, &query).await.unwrap().items;
+            assert_eq!(items.len(), 1, "{phrase}");
+            assert_eq!(items[0].public_deck_id, "exercise", "{phrase}");
+            assert_eq!(items[0].search_match.as_ref().unwrap().matching_card_count, expected, "{phrase}");
+        }
+        let prefix = PublicCatalogQuery { q: Some("-na".into()), ..Default::default() };
+        assert!(repo.search(anon, &prefix).await.unwrap().items.is_empty());
+        for raw in ["".to_owned(), " ".to_owned(), "find\u{0000}".to_owned(), "界".repeat(121)] {
+            assert!(matches!(
+                repo.search(anon, &PublicCatalogQuery { q: Some(raw), ..query.clone() }).await,
+                Err(CoreError::Invalid(_))
+            ));
+        }
+        for wrong in [
+            PublicCatalogQuery { q: Some("git log".into()), ..next.clone() },
+            PublicCatalogQuery { tag: Some("shell".into()), ..next.clone() },
+            PublicCatalogQuery { limit: Some(51), ..query.clone() },
+            PublicCatalogQuery { cursor: Some("f".repeat(1025)), ..query.clone() },
+        ] {
+            assert!(matches!(repo.search(anon, &wrong).await, Err(CoreError::Invalid(_))));
+        }
+        let filtered = PublicCatalogQuery {
+            language: Some("zh".into()),
+            difficulty: Some("introductory".into()),
+            tag: Some("shell".into()),
+            ..query.clone()
+        };
+        let page = repo.search(anon, &filtered).await.unwrap();
+        assert_eq!(page.items[0].public_deck_id, "exercise");
+        assert!(page.next_cursor.is_none());
+        for wrong in [
+            PublicCatalogQuery { language: Some("ja".into()), ..filtered.clone() },
+            PublicCatalogQuery { tag: Some("absent".into()), ..filtered.clone() },
+            PublicCatalogQuery { difficulty: Some("advanced".into()), ..filtered },
+        ] {
+            assert!(repo.search(anon, &wrong).await.unwrap().items.is_empty());
+        }
+
+        sqlx::query("INSERT INTO community_hidden_decks(user_id,public_deck_id) VALUES('viewer','exercise')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let viewer = CatalogViewer::Account { user_id: "viewer" };
+        assert_eq!(repo.search(viewer, &query).await.unwrap().items[0].public_deck_id, "incidental");
+        assert!(repo.search(viewer, &next).await.is_err());
+        sqlx::query("INSERT INTO community_blocked_authors(user_id,public_author_id) VALUES('viewer','reader')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(repo.search(viewer, &query).await.unwrap().items.is_empty());
+        sqlx::query("UPDATE community_catalog SET taken_down=1 WHERE public_deck_id='incidental'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(repo.search(anon, &next).await.unwrap().items.is_empty());
+
+        let mut tx = pool.begin().await.unwrap();
+        record(&mut tx, "exercise", "course", "published", 2, &incidental).await;
+        sqlx::query("UPDATE community_catalog SET current_version=2 WHERE public_deck_id='exercise'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(
+            repo.search(anon, &PublicCatalogQuery { q: Some("git log".into()), ..Default::default() })
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        let item = repo.search(anon, &query).await.unwrap().items.remove(0);
+        assert_eq!(item.public_version, 2);
+        assert_eq!(item.search_match.unwrap().matching_card_count, 1);
+
+        // 常见词覆盖 5,000 张卡，直接匹配应排在所有普通命中之前。
+        let mut bulk = incidental;
+        bulk.cards = vec![PublicCardSnapshot { front: vec![text("Find the chapter")], back: vec![] }; 50];
+        let mut tx = pool.begin().await.unwrap();
+        for index in 0..100 {
+            record(&mut tx, &format!("bulk-{index:02}"), "course", "published", 1, &bulk).await;
+        }
+        record(&mut tx, "zz-direct", "course", "published", 1, &exercise).await;
+        tx.commit().await.unwrap();
+        let query = PublicCatalogQuery { limit: Some(20), ..query };
+        let mut cursor = None;
+        for (page_number, first, last) in
+            [(1, "zz-direct", "bulk-18"), (2, "bulk-19", "bulk-38"), (3, "bulk-39", "bulk-58")]
+        {
+            let query = PublicCatalogQuery { cursor, ..query.clone() };
+            let start = std::time::Instant::now();
+            let page = repo.search(anon, &query).await.unwrap();
+            eprintln!("Broad search page {page_number} (5,000 fixture cards): {:?}", start.elapsed());
+            assert_eq!(page.items.len(), 20);
+            assert_eq!(page.items.first().unwrap().public_deck_id, first);
+            assert_eq!(page.items.last().unwrap().public_deck_id, last);
+            cursor = page.next_cursor;
+            assert!(cursor.is_some());
+        }
+        pool.close().await;
+    }};
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_community_search() {
+    let url = format!("sqlite:file:search-{}?mode=memory&cache=shared", memoswish_core::ids::new_id());
+    let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+    run_search_suite!(pool, "./migrations/sqlite", crate::sqlite::SqliteRepository::open_runtime(&url).await.unwrap());
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+#[ignore = "integration: requires PostgreSQL"]
+fn postgres_community_search() {
+    crate::pg_test_support::run_pg_test(|owner| async move {
+        let url = crate::test_environment::var("MEMOSWISH_TEST_POSTGRES_URL").expect("PostgreSQL URL required");
+        let fixture = owner.fixture(&url).await;
+        let pool =
+            sqlx::postgres::PgPoolOptions::new().max_connections(2).connect_with(fixture.options()).await.unwrap();
+        run_search_suite!(pool, "./migrations/postgres", fixture.repository(2).await.unwrap());
+        fixture.cleanup().await;
+    });
+}
+
+async fn card_report_suite(repo: &impl Repository, replace_receipt: impl AsyncFn(&Principal, &str, String)) {
+    let (author, account) = session(repo).await;
+    let (learner, reader) = session(repo).await;
+    let (_, another_reader) = session(repo).await;
+    let tenant = &author.tenant_id;
+    let deck = examples::sample_deck();
+    let mut first = examples::sample_card();
+    first.tts = None;
+    first.back.blocks = vec![ContentBlock::text("Original explanation")];
+    let mut second = first.clone();
+    second.id = memoswish_core::ids::new_id();
+    second.back.blocks = vec![ContentBlock::text("Second explanation")];
+    repo.insert_deck_with_cards(tenant, &deck, &[first.clone(), second.clone()]).await.unwrap();
+    let mut req = proposal_request();
+    req.source_deck_id.clone_from(&deck.id);
+    req.source_deck_revision = 1;
+    req.cards = [&first, &second]
+        .map(|card| CommunitySourceCard { card_id: card.id.clone(), revision: card.revision, public_tags: vec![] })
+        .to_vec();
+    req.target = PublicationTarget::Publish {};
+    let publish = async |request: &CommunityProposalRequest| {
+        let staged =
+            repo.propose(tenant, &author, request, None, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap();
+        repo.approve(tenant, &author, &approval(&staged), None).await.unwrap()
+    };
+    let published = publish(&req).await;
+    let id = &published.public_deck_id;
+    let report = CommunityReport {
+        public_deck_id: id.clone(),
+        public_version: 1,
+        card_id: Some("card-1".into()),
+        reason: "incorrect_content".into(),
+        note: Some("author must not receive this note".into()),
+    };
+
+    assert!(matches!(
+        repo.report(&reader, &CommunityReport { card_id: Some("card-3".into()), ..report.clone() }).await,
+        Err(CoreError::NotFound(_))
+    ));
+    assert!(matches!(
+        repo.report(&reader, &CommunityReport { public_version: 99, ..report.clone() }).await,
+        Err(CoreError::NotFound(_))
+    ));
+    for note in ["x".repeat(501), "a\nb".into(), "\u{0000}".into()] {
+        assert!(matches!(
+            repo.report(&reader, &CommunityReport { note: Some(note), ..report.clone() }).await,
+            Err(CoreError::Invalid(_))
+        ));
+    }
+    let (a, b) = tokio::join!(repo.report(&reader, &report), repo.report(&reader, &report));
+    a.unwrap();
+    b.unwrap();
+    repo.report(&another_reader, &CommunityReport { reason: "unclear".into(), ..report.clone() }).await.unwrap();
+    repo.report(
+        &reader,
+        &CommunityReport { reason: "unsafe".into(), card_id: Some("card-2".into()), ..report.clone() },
+    )
+    .await
+    .unwrap();
+    repo.report(&reader, &CommunityReport { reason: "abuse".into(), card_id: None, note: None, ..report.clone() })
+        .await
+        .unwrap();
+
+    let copy = repo
+        .fork(
+            &learner.tenant_id,
+            &learner,
+            &CommunityFork { public_deck_id: id.clone(), public_version: 1 },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let copies = repo.list_cards(&learner.tenant_id, Some(&copy.deck_id), 10, 0).await.unwrap();
+    let mut targets = Vec::new();
+    let spoof = serde_json::json!({"public_deck_id": id, "public_version": 1, "card_id": "card-99"});
+    for (index, card) in copies.into_iter().enumerate() {
+        let (req, page) = issue_report_test_card(repo, &learner, card, index == 1).await;
+        let item = &page.items[0];
+        let target = item.community_report_target.as_ref().unwrap();
+        assert_eq!(target.public_deck_id, *id);
+        assert_eq!(target.public_version, 1);
+        assert!(!item.card.attributes.contains_key("community_report_target"));
+        targets.push(target.card_id.clone());
+        assert_eq!(
+            crate::feed_issuance_conformance::committed(repo.feed_issuance(&learner, &req, None).await.unwrap()),
+            page
+        );
+
+        // 模拟旧开发回执，包括混排和普通形状，并注入两种不可信目标。
+        let mut old = serde_json::to_value(&page).unwrap();
+        if index == 1 {
+            old["mix"] = serde_json::json!({"previews": [], "credit": 0, "issued_ms": 0});
+        }
+        old["items"][0]["card"]["attributes"]["community_report_target"] = spoof.clone();
+        old["items"][0]["community_report_target"] = spoof.clone();
+        replace_receipt(&learner, &page.session_id, old.to_string()).await;
+        assert_eq!(
+            crate::feed_issuance_conformance::committed(repo.feed_issuance(&learner, &req, None).await.unwrap()),
+            page
+        );
+    }
+    targets.sort();
+    assert_eq!(targets, ["card-1", "card-2"]);
+
+    let mut custom = examples::sample_card();
+    custom.id = memoswish_core::ids::new_id();
+    custom.deck_id.clone_from(&copy.deck_id);
+    custom.attributes.insert("community_report_target".into(), spoof);
+    custom.attributes.insert("community_origin".into(), serde_json::json!({"public_deck_id": id, "public_version": 1}));
+    repo.insert_card(&learner.tenant_id, &custom).await.unwrap();
+    let (feed_request, page) = issue_report_test_card(repo, &learner, custom.clone(), false).await;
+    assert_eq!(page.items[0].card.attributes, custom.attributes);
+    assert!(page.items[0].community_report_target.is_none());
+    assert_eq!(
+        crate::feed_issuance_conformance::committed(repo.feed_issuance(&learner, &feed_request, None).await.unwrap()),
+        page
+    );
+
+    let q = CommunityListQuery { limit: Some(1), cursor: None };
+    let page = repo.owner_card_reports(tenant, &author, &q).await.unwrap();
+    assert_eq!(page.groups.len(), 1);
+    assert_eq!(page.groups[0].snapshot, published.snapshot.cards[0]);
+    assert_eq!(page.groups[0].categories, [("incorrect_content".into(), 1), ("unclear".into(), 1)].into());
+    let wire = serde_json::to_string(&page).unwrap();
+    for private in [&reader.user_id, &another_reader.user_id, &learner.tenant_id, report.note.as_ref().unwrap()] {
+        assert!(!wire.contains(private));
+    }
+    let cursor = page.next_cursor.unwrap();
+    let paged = CommunityListQuery { cursor: Some(cursor), ..q };
+    assert_eq!(repo.owner_card_reports(tenant, &author, &paged).await.unwrap().groups[0].target.card_id, "card-2");
+    assert!(repo.owner_card_reports(&learner.tenant_id, &learner, &paged).await.is_err());
+    assert!(repo.owner_card_reports(&learner.tenant_id, &learner, &q).await.unwrap().groups.is_empty());
+    assert!(repo.owner_card_reports(tenant, &learner, &q).await.is_err());
+    let api_token = Principal { via: "api_token".into(), ..author.clone() };
+    assert!(repo.owner_card_reports(tenant, &api_token, &q).await.is_err());
+
+    // 只改顺序时，原卡报告保持打开。新版的同一位置对应另一张卡。
+    req.target = PublicationTarget::Update { public_deck_id: id.clone(), expected_version: 1 };
+    req.cards.swap(0, 1);
+    let reordered = publish(&req).await;
+    assert_eq!(repo.owner_card_reports(tenant, &author, &q).await.unwrap().groups[0].target.public_version, 1);
+    repo.report(&reader, &CommunityReport { public_version: reordered.public_version, note: None, ..report.clone() })
+        .await
+        .unwrap();
+
+    let mut draft: CardDraft = serde_json::from_value(serde_json::to_value(&first).unwrap()).unwrap();
+    draft.expected_revision = Some(first.revision);
+    draft.back.blocks = vec![ContentBlock::text("Corrected explanation")];
+    let edited = repo
+        .mutate_cards(tenant, &[memoswish_core::content::CardMutation::Draft { id: first.id, draft }])
+        .await
+        .unwrap();
+    req.cards[1].revision = edited[0].revision;
+    req.target = PublicationTarget::Update { public_deck_id: id.clone(), expected_version: 2 };
+    let corrected = publish(&req).await;
+    assert_eq!(corrected.public_version, 3);
+    let open = repo
+        .owner_card_reports(tenant, &author, &CommunityListQuery { limit: None, cursor: None })
+        .await
+        .unwrap()
+        .groups;
+    assert_eq!(
+        open.iter().map(|g| (g.target.public_version, g.target.card_id.as_str())).collect::<Vec<_>>(),
+        [(1, "card-2"), (2, "card-1")]
+    );
+    repo.report(&account, &report).await.unwrap();
+    let operator =
+        CommunityOperator::from_pinned_session(account.clone(), std::slice::from_ref(&account.user_id)).unwrap();
+    let reports = repo.reports(&operator, None, 50).await.unwrap();
+    assert_eq!(reports.len(), 6);
+    let corrected_reports = reports.iter().filter(|r| r.resolved_in_version == Some(3)).collect::<Vec<_>>();
+    assert_eq!(corrected_reports.len(), 3);
+    assert!(
+        corrected_reports
+            .iter()
+            .all(|r| r.report.public_version == 1 && r.card_snapshot.as_ref() == Some(&published.snapshot.cards[0]))
+    );
+    assert!(corrected_reports.iter().any(|r| r.reporter_user_id == reader.user_id && r.report.note == report.note));
+}
+
+async fn issue_report_test_card(
+    repo: &impl Repository,
+    p: &Principal,
+    card: Card,
+    mixed: bool,
+) -> (memoswish_core::repo::FeedIssuanceRequest, FeedPage) {
+    use crate::feed_issuance_conformance::{candidate, committed, first};
+    let mut request = first();
+    request.query.include_community = mixed.then_some(true);
+    request.query.deck_id = Some(card.deck_id.clone());
+    let mut candidate = candidate(repo, p, &request, false).await;
+    candidate.successor.recent_card_ids = vec![card.id.clone()];
+    candidate.page.items[0].card = card;
+    let page = committed(repo.feed_issuance(p, &request, Some(&candidate)).await.unwrap());
+    (request, page)
+}
+
+macro_rules! check_card_reports {
+    ($repo:expr) => {{
+        let repo = $repo;
+        card_report_suite(&repo, async |p, session, page| {
+            let result = sqlx::query(
+                "UPDATE feed_page_receipts SET page=$1 WHERE tenant_id=$2 AND user_id=$3 AND session_id=$4",
+            )
+            .bind(page)
+            .bind(&p.tenant_id)
+            .bind(&p.user_id)
+            .bind(session)
+            .execute(repo.pool())
+            .await
+            .unwrap();
+            assert_eq!(result.rows_affected(), 1);
+        })
+        .await;
+    }};
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_community_card_reports() {
+    check_card_reports!(crate::sqlite::SqliteRepository::in_memory().await.unwrap());
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+#[ignore = "integration: requires PostgreSQL"]
+fn postgres_community_card_reports() {
+    crate::pg_test_support::run_pg_test(|owner| async move {
+        let url = crate::test_environment::var("MEMOSWISH_TEST_POSTGRES_URL").expect("PostgreSQL URL required");
+        let fixture = owner.fixture(&url).await;
+        check_card_reports!(fixture.repository(4).await.unwrap());
         fixture.cleanup().await;
     });
 }

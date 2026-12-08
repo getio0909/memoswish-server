@@ -153,7 +153,7 @@ fn http_response(body: &[u8]) -> Vec<u8> {
 fn multi_block_card(text: &str) -> Card {
     let mut card: Card = serde_json::from_str(include_str!("../../../../protocol/fixtures/card.json")).unwrap();
     card.front.title = "Topic".into();
-    card.front.blocks = vec![ContentBlock::Text { text: text.into() }; 10];
+    card.front.blocks = vec![ContentBlock::Text { text: text.into(), lang: None, pronunciation_audio: None }; 10];
     card.back.title = "Definition".into();
     card.back.blocks.clear();
     crate::validate::validate_card(&card).unwrap();

@@ -562,6 +562,7 @@ async fn authenticated_stdio_imports_replay_with_original_credential_evidence() 
                 email: "import@example.com".into(),
                 password: "fixture-password".into(),
                 display_name: "Importer".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await

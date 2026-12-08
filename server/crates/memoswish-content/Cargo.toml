@@ -17,6 +17,7 @@ fuzzing = []
 memoswish-core = { workspace = true, features = ["outbound-tls"] }
 memoswish-protocol.workspace = true
 base64.workspace = true
+symphonia.workspace = true
 chrono.workspace = true
 reqwest.workspace = true
 schemars.workspace = true

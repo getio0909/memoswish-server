@@ -20,10 +20,15 @@ async fn app(mode: DeploymentMode) -> (Router, AppState, std::path::PathBuf) {
 }
 
 async fn app_state(mode: DeploymentMode) -> (AppState, std::path::PathBuf) {
+    app_state_with_database(mode, None).await
+}
+
+async fn app_state_with_database(mode: DeploymentMode, database_url: Option<String>) -> (AppState, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("memoswishd-test-{}", memoswish_core::ids::new_id()));
     let cfg = Config {
         mode,
         data_dir: dir.clone(),
+        database_url,
         registration_open: true,
 
         seed_demo: true,
@@ -1106,6 +1111,7 @@ async fn opaque_asset_fixture() -> (AppState, std::path::PathBuf, String, String
             email: "asset@example.com".into(),
             password: "password123".into(),
             display_name: "Asset owner".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -1300,6 +1306,7 @@ async fn opaque_asset_delivery_preserves_credential_domains_and_rotation_revocat
             email: "other@example.com".into(),
             password: "password123".into(),
             display_name: "Other".into(),
+            consent: None,
             tenant_name: None,
         })
         .await

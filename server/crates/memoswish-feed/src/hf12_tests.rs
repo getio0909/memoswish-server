@@ -55,6 +55,11 @@ async fn hf12_file_wal_ten_distinct_and_identical_requests() {
     let url = format!("sqlite://{}", root.join("feed.db").display());
     let repo = Arc::new(SqliteRepository::connect_with_max_connections(&url, 2).await.unwrap());
     let (feed, backend, p) = seeded_in(repo.clone(), 12).await;
+    // 此处验证磁盘 WAL 上的并发和重放，排队期限另有单独用例。
+    let feed = FeedService {
+        coordinator: Arc::new(crate::coordinator::Coordinator::with_deadline(std::time::Duration::from_secs(120))),
+        ..feed
+    };
     for identical in [false, true] {
         let barrier = Arc::new(tokio::sync::Barrier::new(10));
         let mut tasks = tokio::task::JoinSet::new();

@@ -57,7 +57,7 @@ authorities! {
     }
     SPEECH {
         name: "speech",
-        sql: "SELECT s.tenant_id,s.id FROM tts_syntheses s JOIN tenants t ON t.id=s.tenant_id WHERE NOT EXISTS(SELECT 1 FROM erased_tenants e WHERE e.tenant_id=s.tenant_id) AND NOT EXISTS(SELECT 1 FROM asset_upload_intents i WHERE i.tenant_id=s.tenant_id AND i.id=s.upload_id AND i.published_attempt IS NOT NULL)",
+        sql: "SELECT s.tenant_id,s.id FROM tts_syntheses s JOIN tenants t ON t.id=s.tenant_id JOIN background_jobs j ON j.tenant_id=s.tenant_id AND j.id=s.id AND j.kind='tts_synthesis' WHERE NOT EXISTS(SELECT 1 FROM erased_tenants e WHERE e.tenant_id=s.tenant_id) AND NOT EXISTS(SELECT 1 FROM asset_upload_intents i WHERE i.tenant_id=s.tenant_id AND i.id=s.upload_id AND i.published_attempt IS NOT NULL)",
         metrics: "SELECT 'speech',r.tenant_id,r.id,j.enqueued_at_ms FROM speech r LEFT JOIN background_jobs j ON j.tenant_id=r.tenant_id AND j.id=r.id",
     }
     BGM {

@@ -36,7 +36,13 @@ macro_rules! content_lifecycle_impl {
                     let deck = Deck { revision: Some(row.get::<i64,_>("revision") as u32), id: deck_id.into(), title:row.get("title"), description:row.get("description"), language:row.get("language"), tags:serde_json::from_str(&row.get::<String,_>("tags")).map_err(CoreError::internal)?, card_count:0, created_at:chrono::Utc::now() };
                     let previous_assets=current.as_ref().map(memoswish_core::assets::card_assets).unwrap_or_default().into_iter().cloned().collect::<Vec<_>>();
                     let card = mutation.apply(current, Some(&deck), chrono::Utc::now())?;
+                    let recordings = [&card.front, &card.back].into_iter().flat_map(memoswish_core::pronunciation::face_recordings).collect::<Vec<_>>();
                     for asset in memoswish_core::assets::card_assets(&card) {
+                        if recordings.iter().any(|recording| std::ptr::eq(*recording, asset))
+                            && asset.key.starts_with(&format!("tenants/{tenant}/"))
+                        {
+                            continue;
+                        }
                         if !previous_assets.iter().any(|old|old.key==asset.key && old.sha256==asset.sha256 && old.bytes==asset.bytes && old.mime==asset.mime) {return Err(CoreError::invalid("strict editor cannot introduce media; use portable import"));}
                     }
                     if let Some(report_id) = report_id {
@@ -58,7 +64,10 @@ macro_rules! content_lifecycle_impl {
                 async fn insert_authored_deck(&self,tenant:&str,p:&Principal,deck:&Deck)->CoreResult<()> {
                     let mut tx=self.lifecycle_tx(&[tenant.into()]).await?;
                     Self::author_authorize(&mut tx,tenant,p,&[Permission::ContentWrite]).await?;
-                    sqlx::query("INSERT INTO decks(id,tenant_id,title,description,language,tags,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(&deck.id).bind(tenant).bind(&deck.title).bind(&deck.description).bind(&deck.language).bind(Json(&deck.tags)).bind(deck.created_at).execute(&mut *tx).await.map_err(db_error)?;
+                    let notice = Self::encode_owned_deck_metadata(None, Default::default(), &p.user_id)?;
+                    sqlx::query("INSERT INTO decks(id,tenant_id,title,description,language,tags,created_at,community_notice) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+                        .bind(&deck.id).bind(tenant).bind(&deck.title).bind(&deck.description).bind(&deck.language)
+                        .bind(Json(&deck.tags)).bind(deck.created_at).bind(notice).execute(&mut *tx).await.map_err(db_error)?;
                     tx.commit().await.map_err(db_error)
                 }
                 async fn author_cards(&self,tenant:&str,p:&Principal,mutations:&[CardMutation])->CoreResult<Vec<Card>> {

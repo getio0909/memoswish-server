@@ -29,7 +29,7 @@
 		import memoswish_upstream
 	}
 	handle_path {$PUBLIC_PATH}/* {
-		@business path /v1/* /assets/* /mcp /oauth/* /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /legal/terms /legal/privacy /legal/acceptable-use /legal/policy.json /legal/style.css /c/* /community/confirm/* /community/confirm.js
+		@business path /v1/* /assets/* /mcp /oauth/* /signup /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /legal/terms /legal/privacy /legal/acceptable-use /legal/policy.json /legal/style.css /c/* /community/confirm/* /community/confirm.js
 		handle @business {
 			import memoswish_upstream
 		}

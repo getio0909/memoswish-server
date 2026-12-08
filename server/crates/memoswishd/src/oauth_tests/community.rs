@@ -2,6 +2,7 @@ use super::*;
 use memoswish_protocol::{CommunityAuthorProfileUpdate, ContentMetadata, DeckEdit, examples};
 
 const PROPOSE: &str = "community_publish_propose";
+const REPORTS: &str = "community_owner_card_reports";
 const STATUS: &str = "community_publication_status";
 const SCOPE: &str = "community:publish";
 
@@ -26,7 +27,7 @@ async fn publication_case(database: Option<String>, limit: u32) {
     let jwt = f.st.services.auth.authenticate(Some(&f.jwt)).await.unwrap();
     let api = f.st.services.auth.create_api_token(&jwt, "Wildcard", vec!["*".into()], None).await.unwrap();
     for credential in [&f.jwt, &api.plaintext] {
-        for name in [PROPOSE, STATUS] {
+        for name in [PROPOSE, STATUS, REPORTS] {
             let result = tool(&f, credential, name, &json!({})).await;
             assert_eq!(result["isError"], true);
             assert!(result["content"][0]["text"].as_str().unwrap().contains("[forbidden]"));
@@ -35,7 +36,7 @@ async fn publication_case(database: Option<String>, limit: u32) {
     let default_client = client(&f).await;
     assert!(!f.oauth.client(&default_client).await.unwrap().scopes.iter().any(|s| s == SCOPE));
     let mut registration = registration();
-    registration["scope"] = json!("content:write community:publish");
+    registration["scope"] = json!("content:read content:write community:publish");
     let (status, _, registered) = send(&f, json_req("/oauth/register", registration, None)).await;
     assert_eq!(status, StatusCode::CREATED);
     let client = serde_json::from_str::<Value>(&registered).unwrap()["client_id"].as_str().unwrap().to_owned();
@@ -59,7 +60,7 @@ async fn publication_case(database: Option<String>, limit: u32) {
         .await;
         assert_eq!(status, StatusCode::OK);
         let b = browser(&headers, html);
-        assert_eq!(b.html.contains(SCOPE), scope == SCOPE);
+        assert_eq!(b.html.contains(SCOPE), scope.contains(SCOPE));
         let code = approve(&f, &b, base).await;
         let mut fields = redeem(&client, &code);
         fields.iter_mut().find(|(key, _)| *key == "resource").unwrap().1 = &f.oauth.config.mcp_resource;
@@ -68,13 +69,15 @@ async fn publication_case(database: Option<String>, limit: u32) {
         serde_json::from_str::<Value>(&body).unwrap()["access_token"].as_str().unwrap().to_owned()
     };
     let writer = issue("content:write", &f.tenant).await;
-    for name in [PROPOSE, STATUS] {
+    for name in [PROPOSE, STATUS, REPORTS] {
         let (s, h, _) = mcp(&f, &writer, name, json!({})).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
         assert!(h[header::WWW_AUTHENTICATE].to_str().unwrap().contains(SCOPE));
     }
     let token = issue(SCOPE, &f.tenant).await;
     let other_grant = issue(SCOPE, &f.tenant).await;
+    let reviewer = issue("content:read community:publish", &f.tenant).await;
+    assert_eq!(mcp(&f, &token, REPORTS, json!({})).await.0, StatusCode::FORBIDDEN);
     let account =
         f.st.services
             .auth
@@ -150,6 +153,14 @@ async fn publication_case(database: Option<String>, limit: u32) {
     let public = lookup(&token).await["structuredContent"].clone();
     assert_eq!(public["status"], "approved");
     assert_eq!(public["publication"]["public_version"], 1);
+    let report = json!({"public_deck_id":public["publication"]["public_deck_id"],"public_version":1,
+        "card_id":"card-1","reason":"unclear","note":"operator-only note"});
+    assert_eq!(send(&f, json_req("/v1/community/reports", report, Some(&session))).await.0, StatusCode::NO_CONTENT);
+    let reports = tool(&f, &reviewer, REPORTS, &json!({})).await;
+    let group = &reports["structuredContent"]["groups"][0];
+    assert_eq!(group["target"]["card_id"], "card-1");
+    assert_eq!(group["categories"], json!({"unclear":1}));
+    assert!(!reports.to_string().contains("operator-only note"));
     let (_, _, html) =
         send(&f, get(&format!("/c/{}", public["publication"]["public_deck_id"].as_str().unwrap()))).await;
     assert!(html.contains("Squares") && html.contains("Paper"));

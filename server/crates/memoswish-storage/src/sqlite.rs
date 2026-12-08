@@ -5,7 +5,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use memoswish_core::content::{CardMutation, check_revision, next_revision};
 use memoswish_core::repo::*;
 use memoswish_core::{CoreError, CoreResult, Role};
-use memoswish_protocol::{BgmTrack, Card, Deck};
+use memoswish_protocol::{BgmTrack, Card, Deck, FeedItem};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection, Row, SqlitePool};
 use std::str::FromStr;
@@ -594,6 +594,7 @@ impl ContentRepo for SqliteRepository {
     async fn delete_deck(&self, tenant_id: &str, deck_id: &str) -> CoreResult<bool> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
         Self::forget_community_fork(&mut tx, tenant_id, deck_id).await?;
+        Self::forget_pronunciation_deck(&mut tx, tenant_id, deck_id).await?;
         sqlx::query("DELETE FROM cards WHERE tenant_id = ? AND deck_id = ?")
             .bind(tenant_id)
             .bind(deck_id)
@@ -759,6 +760,7 @@ impl ContentRepo for SqliteRepository {
             return Ok(false);
         };
         check_revision(expected_revision, revision as u32)?;
+        Self::forget_pronunciation_card(&mut tx, tenant_id, card_id).await?;
         let res = sqlx::query("DELETE FROM cards WHERE tenant_id=? AND id=? AND revision=?")
             .bind(tenant_id)
             .bind(card_id)
@@ -1030,7 +1032,7 @@ impl ReviewRepo for SqliteRepository {
         body.map(|s| serde_json::from_str(&s).map_err(CoreError::internal)).transpose()
     }
 
-    async fn authorize_feed_preview(&self, p: &memoswish_core::Principal) -> CoreResult<()> {
+    async fn prepare_feed_preview(&self, p: &memoswish_core::Principal, items: &mut [FeedItem]) -> CoreResult<()> {
         p.require(memoswish_core::Permission::FeedRead)?;
         let mut tx = self.learning_write_tx(&p.tenant_id, &p.user_id, Some(p.credential_generations()?)).await?;
         Self::learning_principal_tx(&mut tx, p).await?;
@@ -1043,7 +1045,7 @@ impl ReviewRepo for SqliteRepository {
         if !memoswish_core::Role::parse(&role)?.allows(memoswish_core::Permission::FeedRead) {
             return Err(CoreError::Forbidden("current role cannot read feed".into()));
         }
-        Ok(())
+        Self::verify_feed_report_targets(&mut tx, &p.tenant_id, items).await
     }
 
     async fn expire_feed_sessions(&self, limit: u32) -> CoreResult<u64> {
@@ -2878,6 +2880,7 @@ async fn community_catalog_needs_only_public_projection_tables() {
         session_access_hash: None,
     };
     let query = PublicCatalogQuery {
+        q: None,
         language: Some("zh".into()),
         tag: Some("starter".into()),
         difficulty: None,

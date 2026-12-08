@@ -21,6 +21,7 @@ async fn instance() -> (AppState, std::path::PathBuf, String, memoswish_core::Pr
             email: "portable@example.com".into(),
             password: "password123".into(),
             display_name: "Portable".into(),
+            consent: None,
             tenant_name: None,
         })
         .await

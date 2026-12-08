@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use memoswish_core::content::{CardMutation, check_revision, next_revision};
 use memoswish_core::repo::*;
 use memoswish_core::{CoreError, CoreResult, Role};
-use memoswish_protocol::{BgmTrack, Card, Deck, ImplicitFeedback};
+use memoswish_protocol::{BgmTrack, Card, Deck, FeedItem, ImplicitFeedback};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row};
@@ -458,6 +458,7 @@ impl ContentRepo for PostgresRepository {
     async fn delete_deck(&self, tenant_id: &str, deck_id: &str) -> CoreResult<bool> {
         let mut tx = self.content_write(tenant_id).await?;
         Self::forget_community_fork(&mut tx, tenant_id, deck_id).await?;
+        Self::forget_pronunciation_deck(&mut tx, tenant_id, deck_id).await?;
         sqlx::query("DELETE FROM cards WHERE tenant_id = $1 AND deck_id = $2")
             .bind(tenant_id)
             .bind(deck_id)
@@ -606,6 +607,7 @@ impl ContentRepo for PostgresRepository {
             return Ok(false);
         };
         check_revision(expected_revision, revision as u32)?;
+        Self::forget_pronunciation_card(&mut tx, tenant_id, card_id).await?;
         let res = sqlx::query("DELETE FROM cards WHERE tenant_id=$1 AND id=$2 AND revision=$3")
             .bind(tenant_id)
             .bind(card_id)
@@ -880,7 +882,7 @@ impl ReviewRepo for PostgresRepository {
         body.map(|s| serde_json::from_str(&s).map_err(CoreError::internal)).transpose()
     }
 
-    async fn authorize_feed_preview(&self, p: &memoswish_core::Principal) -> CoreResult<()> {
+    async fn prepare_feed_preview(&self, p: &memoswish_core::Principal, items: &mut [FeedItem]) -> CoreResult<()> {
         p.require(memoswish_core::Permission::FeedRead)?;
         let mut tx = self.learning_write_tx(&p.tenant_id, &p.user_id, Some(p.credential_generations()?)).await?;
         Self::learning_principal_tx(&mut tx, p).await?;
@@ -893,7 +895,7 @@ impl ReviewRepo for PostgresRepository {
         if !memoswish_core::Role::parse(&role)?.allows(memoswish_core::Permission::FeedRead) {
             return Err(CoreError::Forbidden("current role cannot read feed".into()));
         }
-        Ok(())
+        Self::verify_feed_report_targets(&mut tx, &p.tenant_id, items).await
     }
 
     async fn expire_feed_sessions(&self, limit: u32) -> CoreResult<u64> {

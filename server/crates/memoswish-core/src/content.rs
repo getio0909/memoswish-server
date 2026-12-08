@@ -1,9 +1,10 @@
 //! 在仓储短事务的当前快照上应用内容变更，两个后端共用相同的版本和合并规则。
 
 use chrono::{DateTime, Utc};
-use memoswish_protocol::{BgmBinding, Card, CardDraft, DEFAULT_TEMPLATE, Deck, TtsTrack};
+use memoswish_protocol::{BgmBinding, Card, CardDraft, CardFace, ContentBlock, DEFAULT_TEMPLATE, Deck, TtsTrack};
 
 use crate::content_validation::validate_card;
+use crate::tts::default_narration_text;
 use crate::{CoreError, CoreResult};
 
 /// 每批目标唯一，创建与更新由草稿原始 ID 是否存在区分。
@@ -94,7 +95,12 @@ impl CardMutation {
                     created_at: now,
                     updated_at: now,
                 });
-                if c.front != draft.front || c.back != draft.back || c.language != language {
+                let template = draft.template.as_deref().unwrap_or(&c.template);
+                if c.tts.is_some()
+                    && (c.language != language
+                        || default_narration_text(&c.front, &c.template)
+                            != default_narration_text(&draft.front, template))
+                {
                     c.tts = None;
                 }
                 if !draft.attributes.is_empty() {
@@ -106,8 +112,8 @@ impl CardMutation {
                 }
                 c.deck_id = draft.deck_id.clone();
                 c.language = language;
-                c.front = draft.front.clone();
-                c.back = draft.back.clone();
+                c.front = merge_face_pronunciation(&c.front, draft.front.clone());
+                c.back = merge_face_pronunciation(&c.back, draft.back.clone());
                 c.tags = draft.tags.clone();
                 if let Some(template) = &draft.template {
                     c.template = template.clone();
@@ -138,6 +144,47 @@ impl CardMutation {
         validate_card(&card)?;
         Ok(card)
     }
+}
+
+// 旧写入器省略发音标签。只有同一卡面标题原文相等，或正文块位置、类型和原文均相等时才沿用。
+fn merge_face_pronunciation(stored: &CardFace, mut incoming: CardFace) -> CardFace {
+    if incoming.title == stored.title {
+        if incoming.title_lang.is_none() {
+            incoming.title_lang.clone_from(&stored.title_lang);
+        }
+        if incoming.title_pronunciation_audio.is_none() && incoming.title_lang == stored.title_lang {
+            incoming.title_pronunciation_audio.clone_from(&stored.title_pronunciation_audio);
+        }
+    }
+    if incoming.title_pronunciation_audio == Some(None) {
+        incoming.title_pronunciation_audio = None;
+    }
+    for (next, previous) in incoming.blocks.iter_mut().zip(&stored.blocks) {
+        match (next, previous) {
+            (
+                ContentBlock::Text { text, lang, pronunciation_audio },
+                ContentBlock::Text { text: old_text, lang: old_lang, pronunciation_audio: old_audio },
+            )
+            | (
+                ContentBlock::Quote { text, lang, pronunciation_audio, .. },
+                ContentBlock::Quote { text: old_text, lang: old_lang, pronunciation_audio: old_audio, .. },
+            ) => {
+                if text == old_text {
+                    if lang.is_none() {
+                        lang.clone_from(old_lang);
+                    }
+                    if pronunciation_audio.is_none() && lang == old_lang {
+                        pronunciation_audio.clone_from(old_audio);
+                    }
+                }
+                if *pronunciation_audio == Some(None) {
+                    *pronunciation_audio = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    incoming
 }
 
 fn required(card: Option<Card>, id: &str) -> CoreResult<Card> {

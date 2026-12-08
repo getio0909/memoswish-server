@@ -12,6 +12,14 @@ impl Services {
         let repo = self.community();
         account_session(repo.as_ref(), bearer).await
     }
+    pub async fn submit_community_report(
+        &self,
+        account: &AccountPrincipal,
+        command: &CommunityReport,
+    ) -> CoreResult<()> {
+        self.limiter.check(&format!("community-report:{}", account.user_id), 1.0).await?;
+        self.community().report(account, command).await
+    }
     pub async fn anonymous_community(&self, cursor: Option<&str>, limit: u32) -> CoreResult<AnonymousCommunityFeed> {
         self.community().previews(CatalogViewer::Anonymous, cursor, limit).await
     }

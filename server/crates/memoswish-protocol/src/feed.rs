@@ -4,8 +4,8 @@ use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::PublicDeckSnapshot;
 use crate::card::{AssetRef, Card};
+use crate::{CommunityCardTarget, PublicDeckSnapshot};
 
 /// 某张卡进入信息流的原因（可变奖赏机制的可观测性）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -30,6 +30,9 @@ pub struct FeedItem {
     pub slot: u64,
     pub reason: FeedReason,
     pub card: Card,
+    /// 当前投递修订经服务端副本映射核验后的逐卡报告目标。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community_report_target: Option<CommunityCardTarget>,
     /// 用户对此卡当前的记忆可提取率估计（0~1），新卡为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrievability: Option<f32>,
@@ -79,6 +82,9 @@ pub struct FeedQuery {
     /// 仅显式为真时允许返回带标签的混排页。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_community: Option<bool>,
+    /// 混排中新发现的卡组优先采用此界面语言。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_community_language: Option<String>,
     /// preview 返回不可学习的预览页，缺省为普通学习页。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,

@@ -18,6 +18,39 @@ fn is_hex_color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// 校验有界的 BCP-47 标签语法。语音是否可用由设备决定。
+pub fn validate_pronunciation_lang(lang: Option<&str>) -> CoreResult<()> {
+    let Some(lang) = lang else { return Ok(()) };
+    let invalid = || CoreError::invalid("pronunciation language must be a well-formed BCP-47 tag of at most 64 bytes");
+    if lang.len() > 64 {
+        return Err(invalid());
+    }
+    let tag = oxilangtag::LanguageTag::parse(lang).map_err(|_| invalid())?;
+    let mut variants = std::collections::HashSet::new();
+    let mut extensions = std::collections::HashSet::new();
+    if tag.variant_subtags().any(|v| !variants.insert(v.to_ascii_lowercase()))
+        || tag.extension_subtags().any(|(key, _)| !extensions.insert(key.to_ascii_lowercase()))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// 录音只允许挂在已标记语言的非空文字上。
+pub fn validate_recording(
+    text: &str,
+    lang: Option<&str>,
+    asset: Option<&memoswish_protocol::AssetRef>,
+) -> CoreResult<()> {
+    if let Some(asset) = asset {
+        if lang.is_none() || text.trim().is_empty() {
+            return Err(CoreError::invalid("pronunciation audio requires nonempty tagged text"));
+        }
+        crate::pronunciation::validate_reference(asset)?;
+    }
+    Ok(())
+}
+
 /// 校验整张卡片。
 pub fn validate_card(card: &Card) -> CoreResult<()> {
     for asset in crate::assets::card_assets(card) {
@@ -39,6 +72,12 @@ pub fn validate_card(card: &Card) -> CoreResult<()> {
         if face.title.chars().count() > MAX_TITLE_CHARS {
             return Err(CoreError::invalid(format!("{name}.title exceeds {MAX_TITLE_CHARS} chars")));
         }
+        validate_pronunciation_lang(face.title_lang.as_deref())?;
+        validate_recording(
+            &face.title,
+            face.title_lang.as_deref(),
+            face.title_pronunciation_audio.as_ref().and_then(Option::as_ref),
+        )?;
         if let Some(sub) = &face.subtitle
             && sub.chars().count() > MAX_SUBTITLE_CHARS
         {
@@ -76,7 +115,9 @@ pub fn validate_card(card: &Card) -> CoreResult<()> {
 
 fn validate_block(face_name: &str, idx: usize, block: &ContentBlock) -> CoreResult<()> {
     match block {
-        ContentBlock::Text { text } => {
+        ContentBlock::Text { text, lang, .. } => {
+            validate_pronunciation_lang(lang.as_deref())?;
+            validate_recording(text, lang.as_deref(), block.pronunciation_audio())?;
             if text.chars().count() > MAX_BLOCK_CHARS {
                 return Err(CoreError::invalid(format!(
                     "{face_name}.blocks[{idx}] text exceeds {MAX_BLOCK_CHARS} chars"
@@ -97,7 +138,9 @@ fn validate_block(face_name: &str, idx: usize, block: &ContentBlock) -> CoreResu
                 )));
             }
         }
-        ContentBlock::Quote { text, .. } => {
+        ContentBlock::Quote { text, lang, .. } => {
+            validate_pronunciation_lang(lang.as_deref())?;
+            validate_recording(text, lang.as_deref(), block.pronunciation_audio())?;
             if text.chars().count() > MAX_BLOCK_CHARS {
                 return Err(CoreError::invalid(format!(
                     "{face_name}.blocks[{idx}] quote exceeds {MAX_BLOCK_CHARS} chars"
@@ -158,6 +201,36 @@ mod tests {
     fn sample_cards_are_valid() {
         validate_card(&examples::sample_card()).unwrap();
         validate_card(&examples::sample_rich_card()).unwrap();
+    }
+
+    #[test]
+    fn pronunciation_tags_validate_each_field() {
+        for value in
+            ["", "en_US", "en--US", "en-US-foo", "en-u", "sl-rozaj-ROZAJ", "en-u-ca-u-nu", &"en-x-abcd".repeat(10)]
+        {
+            let mut card = examples::sample_card();
+            card.front.title_lang = Some(value.into());
+            assert!(validate_card(&card).is_err(), "{value}");
+            card.front.title_lang = None;
+            card.front.blocks = vec![ContentBlock::Text {
+                text: "example".into(),
+                lang: Some(value.into()),
+                pronunciation_audio: None,
+            }];
+            assert!(validate_card(&card).is_err(), "{value}");
+            card.front.blocks = vec![ContentBlock::Quote {
+                text: "example".into(),
+                source: None,
+                lang: Some(value.into()),
+                pronunciation_audio: None,
+            }];
+            assert!(validate_card(&card).is_err(), "{value}");
+        }
+        for tag in
+            ["en-US", "zh-Hans-CN", "sl-rozaj-biske", "es-419", "en-GB-u-ca-gregory", "i-klingon", "x-private", "und"]
+        {
+            validate_pronunciation_lang(Some(tag)).unwrap();
+        }
     }
 
     #[test]

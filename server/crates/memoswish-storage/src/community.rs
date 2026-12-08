@@ -1,5 +1,6 @@
 //! 同一事务实现分别以 SQLite 和 PostgreSQL 的具体类型编译。
 mod privacy;
+mod search_match;
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -41,6 +42,12 @@ macro_rules! community_backend {
             }
             mod account {
                 include!("community/account.rs");
+            }
+            mod search {
+                include!("community/search.rs");
+            }
+            mod server_speech {
+                include!("community/server_speech.rs");
             }
             mod catalog {
                 include!("community/catalog.rs");

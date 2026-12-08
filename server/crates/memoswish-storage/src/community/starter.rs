@@ -8,7 +8,7 @@ fn lesson(
     description: &str,
     cards: &[(&str, &str)],
 ) -> (String, PublicDeckSnapshot) {
-    let text = |s: &str| vec![PublicBlock::Text { text: s.into() }];
+    let text = |s: &str| vec![PublicBlock::Text { text: s.into(), lang: None, title_lang: None, pronunciation_audio: None }];
     let snapshot = PublicDeckSnapshot {
         title: title.into(),
         description: description.into(),

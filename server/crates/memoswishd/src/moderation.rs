@@ -1,7 +1,7 @@
 //! 个人治理通过账户 HTTP 接口提供，实例操作使用离线数据库入口。
 use crate::{
     Config,
-    api::ApiResult,
+    api::{ApiResult, Auth},
     app::AppState,
     community::{Account, Body, Params, body, query},
 };
@@ -16,8 +16,15 @@ pub(crate) async fn report(
     Account(a): Account,
     q: Body<CommunityReport>,
 ) -> ApiResult<StatusCode> {
-    s.services.community().report(&a, &body(q)?).await?;
+    s.services.submit_community_report(&a, &body(q)?).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+pub(crate) async fn owner_card_reports(
+    State(s): State<AppState>,
+    Auth(p): Auth,
+    q: Params<CommunityListQuery>,
+) -> ApiResult<Json<CommunityCardReportsPage>> {
+    Ok(Json(s.services.community().owner_card_reports(&p.tenant_id, &p, &query(q)?).await?))
 }
 pub(crate) async fn hide(
     State(s): State<AppState>,
@@ -72,6 +79,8 @@ pub enum Command {
         after_id: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: u32,
+        #[arg(long)]
+        group_cards: bool,
     },
     Hide(Version),
     Restore(Version),
@@ -101,9 +110,13 @@ pub async fn run(cfg: &Config, command: Command) -> anyhow::Result<()> {
     let repo = local.repository();
     let operator = memoswish_application::moderation::operator(repo, token, &cfg.community.operator_user_ids).await?;
     let (action, reason) = match command {
-        Command::ListReports { after_id, limit } => {
+        Command::ListReports { after_id, limit, group_cards } => {
             let reports = repo.reports(&operator, after_id.as_deref(), limit).await?;
-            println!("{}", serde_json::to_string(&reports)?);
+            if group_cards {
+                println!("{}", serde_json::to_string(&group_reports(reports))?);
+            } else {
+                println!("{}", serde_json::to_string(&reports)?);
+            }
             return Ok(());
         }
         Command::Hide(v) => {
@@ -122,4 +135,35 @@ pub async fn run(cfg: &Config, command: Command) -> anyhow::Result<()> {
     repo.moderate(&operator, &action, &reason).await?;
     println!("Moderation action recorded");
     Ok(())
+}
+
+fn group_reports(reports: Vec<memoswish_core::community::ModerationReport>) -> serde_json::Value {
+    use std::collections::BTreeMap;
+    let after_id = reports.last().map(|report| report.report_id.clone());
+    let mut deck_reports = Vec::new();
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for report in reports {
+        let command = &report.report;
+        if let Some(card_id) = &command.card_id {
+            let key = (command.public_deck_id.clone(), command.public_version, card_id.clone());
+            groups.entry(key).or_default().push(report);
+        } else {
+            deck_reports.push(report);
+        }
+    }
+    let card_groups: Vec<_> = groups
+        .into_iter()
+        .map(|((public_deck_id, public_version, card_id), mut reports)| {
+            let snapshot = reports[0].card_snapshot.take();
+            for report in &mut reports[1..] {
+                report.card_snapshot = None;
+            }
+            serde_json::json!({
+                "target": { "public_deck_id": public_deck_id, "public_version": public_version, "card_id": card_id },
+                "snapshot": snapshot,
+                "reports": reports,
+            })
+        })
+        .collect();
+    serde_json::json!({ "deck_reports": deck_reports, "card_groups": card_groups, "after_id": after_id })
 }

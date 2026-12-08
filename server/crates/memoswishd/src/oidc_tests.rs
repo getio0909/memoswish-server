@@ -805,6 +805,7 @@ async fn oidc_email_preaccount_takeover_requires_recent_explicit_linking() {
                 email: "ada@example.com".into(),
                 password: "password123".into(),
                 display_name: "Existing".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -1075,6 +1076,7 @@ async fn oidc_link_callback_is_pending_until_pkce_and_original_account_session()
         email: email.into(),
         password: "password123".into(),
         display_name: "Account".into(),
+        consent: None,
         tenant_name: None,
     };
     let attacker = f.st.services.auth.register(&register("attacker@example.com")).await.unwrap();
@@ -1231,6 +1233,7 @@ async fn oidc_identity_management_requires_app_session_recent_auth_and_preserves
                 email: "password@example.com".into(),
                 password: "password123".into(),
                 display_name: "Password".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -1272,6 +1275,7 @@ async fn oidc_apple_unlink_persists_revocation_without_erasing_account() {
                 email: "apple-unlink@example.com".into(),
                 password: "password123".into(),
                 display_name: "Owner".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -1319,6 +1323,7 @@ async fn oidc_unlink_invalidates_pending_login_link_and_previously_started_callb
                 email: "unlink-fence@example.com".into(),
                 password: "password123".into(),
                 display_name: "Owner".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -1378,6 +1383,7 @@ async fn oidc_unlink_invalidates_alias_handoffs_callbacks_and_deferred_links() {
                 email: "alias-unlink@example.com".into(),
                 password: "password123".into(),
                 display_name: "Owner".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -1453,6 +1459,7 @@ async fn oidc_alias_complete_rechecks_canonical_identity_in_completion_transacti
                             email: "other-alias@example.com".into(),
                             password: "password123".into(),
                             display_name: "Other".into(),
+                            consent: None,
                             tenant_name: None,
                         })
                         .await
@@ -1737,6 +1744,7 @@ async fn s21b_link_completion_profiles_obey_logout_ordering() {
                     email: format!("{legacy}-{profile}-{logout_first}@example.com"),
                     password: "password123".into(),
                     display_name: "Link ordering".into(),
+                    consent: None,
                     tenant_name: None,
                 };
                 let (root, tenant, legacy_bearer) = if legacy {
@@ -1836,6 +1844,7 @@ async fn s21b_link_ack_preserves_session_and_rejects_wrong_bindings() {
                 email: "ack@example.com".into(),
                 password: "password123".into(),
                 display_name: "ACK".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await

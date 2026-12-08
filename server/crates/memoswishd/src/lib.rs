@@ -114,6 +114,7 @@ use runtime::{drain_background, serve_stdio};
 mod content_lifecycle;
 mod legal;
 mod privacy;
+mod signup;
 
 #[cfg(test)]
 mod privacy_tests;
@@ -136,6 +137,7 @@ mod access;
 mod community;
 mod learning_controls;
 pub mod moderation;
+mod server_speech;
 
 #[cfg(test)]
 mod test_environment {

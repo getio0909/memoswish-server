@@ -229,6 +229,7 @@ macro_rules! restore_suppression_impl {
                         Suppression::DeleteCard { tenant_id, card_id } => {
                             Self::lifecycle_lock_tenants(&mut tx, std::slice::from_ref(tenant_id)).await?;
                             Self::explanation_erase_card(&mut tx, tenant_id, card_id).await?;
+                            Self::forget_pronunciation_card(&mut tx, tenant_id, card_id).await?;
                             // 原触发器保存最小 ID；旧快照中尚无该卡时也建立同一屏障。
                             sqlx::query("DELETE FROM cards WHERE tenant_id=$1 AND id=$2")
                                 .bind(tenant_id).bind(card_id).execute(&mut *tx).await.map_err(db_error)?;

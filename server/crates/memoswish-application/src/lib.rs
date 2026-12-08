@@ -5,6 +5,8 @@ use std::sync::Arc;
 pub mod asset_delivery;
 pub mod asset_uploads;
 pub mod privacy;
+mod pronunciation;
+mod server_speech;
 use asset_delivery::{render_bgm, render_card, render_cards, render_page};
 mod community;
 mod content_lifecycle;
@@ -156,6 +158,7 @@ impl Services {
         tts: &SynthesizeOptions,
         bgm: Option<&BgmAssignment>,
     ) -> CoreResult<Vec<Card>> {
+        self.validate_pronunciation_drafts(p, &drafts).await?;
         self.quota.consume(p, Metric::CardWrites, drafts.len() as u64).await?;
         let mut cards = self.content.upsert_cards(p, drafts).await?;
         if auto_tts {

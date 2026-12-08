@@ -113,7 +113,11 @@ impl ContentService {
             card_count: 0,
             created_at: Utc::now(),
         };
-        self.repo.insert_deck(&p.tenant_id, &deck).await?;
+        if p.via == "session" {
+            self.repo.insert_authored_deck(&p.tenant_id, p, &deck).await?;
+        } else {
+            self.repo.insert_deck(&p.tenant_id, &deck).await?;
+        }
         Ok(deck)
     }
 

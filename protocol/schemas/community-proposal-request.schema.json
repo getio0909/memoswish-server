@@ -103,6 +103,14 @@
         "card_id": {
           "type": "string"
         },
+        "public_tags": {
+          "description": "明确选入公开背面的源卡标签。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16
+        },
         "revision": {
           "type": "integer",
           "format": "uint32",

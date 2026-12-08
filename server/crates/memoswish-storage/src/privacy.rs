@@ -60,10 +60,15 @@ macro_rules! privacy_impl {
                     }
                     Ok(())
                 }
-                pub(crate) async fn privacy_policy_tx(tx:&mut sqlx::Transaction<'_, $db>,policy:&PrivacyPolicy)->CoreResult<()> {
+                pub(crate) async fn privacy_active_policy_tx(tx:&mut sqlx::Transaction<'_, $db>)->CoreResult<Option<PrivacyPolicy>> {
                     let body:Option<String>=sqlx::query_scalar("SELECT body FROM privacy_deployment_policy WHERE id=1").fetch_optional(&mut **tx).await.map_err(db_err)?;
-                    let active:Option<PrivacyPolicy>=body.map(|body|serde_json::from_str(&body).map_err(CoreError::internal)).transpose()?;
-                    if active.as_ref()!=Some(policy) {return Err(CoreError::Forbidden("privacy deployment policy changed or is missing".into()));} Ok(())
+                    body.map(|body|serde_json::from_str(&body).map_err(CoreError::internal)).transpose()
+                }
+                pub(crate) async fn privacy_policy_tx(tx:&mut sqlx::Transaction<'_, $db>,policy:&PrivacyPolicy)->CoreResult<()> {
+                    if Self::privacy_active_policy_tx(tx).await?.as_ref()!=Some(policy) {
+                        return Err(CoreError::Forbidden("privacy deployment policy changed or is missing".into()));
+                    }
+                    Ok(())
                 }
                 pub(crate) async fn privacy_read_tx(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, user: &str) -> CoreResult<PrivacyState> {
                     let row=sqlx::query("SELECT revision,body FROM privacy_accounts WHERE user_id=$1").bind(user).fetch_optional(&mut **tx).await.map_err(db_err)?;

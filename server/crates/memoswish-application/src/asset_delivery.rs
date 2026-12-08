@@ -4,7 +4,7 @@ use memoswish_core::assets::{AssetDelivery, AssetSpec, ObjectVersion, card_asset
 use memoswish_core::repo::Repository;
 use memoswish_core::store::{ObjectStore, StoredObject, validate_key};
 use memoswish_core::{CoreError, CoreResult, Permission, Principal};
-use memoswish_protocol::{AssetRef, BgmTrack, Card, ContentBlock, FeedPage};
+use memoswish_protocol::{AssetRef, BgmTrack, Card, FeedPage};
 
 pub fn render_asset(asset: &mut AssetRef, surface: &str, owner: &str) {
     // 参数来自内部 ID，逐字节编码，不能把旧 URL 的凭据或 query 带入新地址。
@@ -13,21 +13,9 @@ pub fn render_asset(asset: &mut AssetRef, surface: &str, owner: &str) {
 }
 
 pub fn render_card(mut card: Card, surface: &str) -> Card {
-    for face in [&mut card.front, &mut card.back] {
-        for block in &mut face.blocks {
-            if let ContentBlock::Image { asset, .. } = block {
-                render_asset(asset, surface, &card.id);
-            }
-        }
-    }
-    if let Some(asset) = &mut card.visual.image {
-        render_asset(asset, surface, &card.id);
-    }
-    if let Some(tts) = &mut card.tts {
-        render_asset(&mut tts.audio, surface, &card.id);
-    }
-    if let Some(bgm) = &mut card.bgm {
-        render_asset(&mut bgm.track.asset, surface, &card.id);
+    let owner = card.id.clone();
+    for (_, asset) in memoswish_core::assets::card_asset_slots_mut(&mut card) {
+        render_asset(asset, surface, &owner);
     }
     card
 }
@@ -93,14 +81,29 @@ pub async fn select(
     surface: &str,
     owner: Option<&str>,
 ) -> CoreResult<SelectedDelivery> {
+    select_with_permission(repo, store, p, key, surface, owner, permission(surface)?).await
+}
+
+async fn select_with_permission(
+    repo: &dyn Repository,
+    store: &dyn ObjectStore,
+    p: &Principal,
+    key: &str,
+    surface: &str,
+    owner: Option<&str>,
+    permission: Permission,
+) -> CoreResult<SelectedDelivery> {
     validate_key(key)?;
     let public = is_builtin(key);
     if !public && !key.starts_with(&p.asset_prefix()) {
         return Err(missing());
     }
-    let perm = permission(surface)?;
     // 即使不是 S15 对象，此调用仍检查当前双世代及当前角色。
-    let published = if public { None } else { repo.asset_delivery(p, key, perm).await? };
+    let published = if public { None } else { repo.asset_delivery(p, key, permission).await? };
+    let managed = key.starts_with(&format!("{}uploads/", p.asset_prefix()));
+    // 受管导入沿用发布记录中的附件证据，包括独立的 TTS 结果。
+    let requires_card = (surface != "media" || !p.can(Permission::ContentWrite))
+        && !(managed && permission == Permission::ContentWrite);
     let mut reference = None;
     let mut reference_owner = None;
     if (public || surface == "media")
@@ -114,7 +117,7 @@ pub async fn select(
         reference_owner = Some(track.id);
         reference = Some(track.asset);
     }
-    if reference.is_none() && !public && (surface != "media" || !p.can(Permission::ContentWrite)) {
+    if reference.is_none() && !public && requires_card {
         let cards = if let Some(owner) = owner {
             repo.get_card(&p.tenant_id, owner).await?.into_iter().collect()
         } else {
@@ -133,14 +136,13 @@ pub async fn select(
             }
         }
     }
-    let managed = key.starts_with(&format!("{}uploads/", p.asset_prefix()));
     let (spec, version) = if managed {
         let asset = published.as_ref().ok_or_else(missing)?;
         if asset.store_id != store.namespace()? {
             return Err(CoreError::Conflict("asset store namespace mismatch".into()));
         }
         asset.spec.validate()?;
-        if reference.is_none() && (surface != "media" || !p.can(Permission::ContentWrite)) {
+        if reference.is_none() && requires_card {
             return Err(missing());
         }
         if let Some(reference) = &reference {
@@ -200,6 +202,24 @@ pub async fn read(
     owner: Option<&str>,
 ) -> CoreResult<StoredObject> {
     let selected = select(repo, store, p, key, surface, owner).await?;
+    read_selected(store, &selected).await
+}
+
+/// 导入只在内部读取附件作校验，仍要求当前内容写权限和可验证的附件。
+pub(crate) async fn read_for_import(
+    repo: &dyn Repository,
+    store: &dyn ObjectStore,
+    p: &Principal,
+    asset: &AssetRef,
+) -> CoreResult<StoredObject> {
+    let selected =
+        select_with_permission(repo, store, p, &asset.key, "content", None, Permission::ContentWrite).await?;
+    if selected.spec.sha256 != asset.sha256
+        || selected.spec.size as u64 != asset.bytes
+        || selected.spec.mime != asset.mime
+    {
+        return Err(CoreError::Conflict("asset attachment metadata mismatch".into()));
+    }
     read_selected(store, &selected).await
 }
 

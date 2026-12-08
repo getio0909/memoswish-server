@@ -273,6 +273,13 @@ pub fn catalog() -> Vec<ToolDef> {
             true,
             false,
         ),
+        def::<memoswish_protocol::CommunityListQuery>(
+            "community_owner_card_reports",
+            "List open reports on published cards",
+            "List grouped reports on your published cards in the current workspace, with the reported snapshot and counts by reason. Requires content:read and explicit community:publish OAuth consent.",
+            true,
+            false,
+        ),
         def::<memoswish_protocol::CardSave>(
             "card_save",
             "Save private card",
@@ -558,6 +565,12 @@ pub(crate) async fn call_configured(
     s.admit_mcp_call(p).await?;
     memoswish_application::OperationControl::current().checkpoint()?;
     match name {
+        "community_owner_card_reports" => {
+            p.require(memoswish_core::Permission::CommunityPublish)?;
+            p.require(memoswish_core::Permission::ContentRead)?;
+            community_base.ok_or_else(|| CoreError::Unsupported("community publishing is disabled".into()))?;
+            to_value(s.community().owner_card_reports(&p.tenant_id, p, &parse(args)?).await?)
+        }
         "community_publish_propose" | "community_publication_status" => {
             p.require(memoswish_core::Permission::CommunityPublish)?;
             let base =

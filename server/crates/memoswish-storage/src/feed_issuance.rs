@@ -33,10 +33,24 @@ pub(crate) struct SavedMix {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct MixedReceipt {
+pub(crate) struct StoredFeedPage {
     #[serde(flatten)]
     pub learning: memoswish_protocol::FeedPage,
-    pub mix: SavedMix,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix: Option<SavedMix>,
+    #[serde(default)]
+    pub verbatim_card_attributes: bool,
+}
+
+impl StoredFeedPage {
+    pub(crate) fn restore_card_attributes(&mut self) {
+        if !self.verbatim_card_attributes {
+            // 开发版旧回执可能内嵌服务端派生值，无法区分与同名用户属性。
+            for item in &mut self.learning.items {
+                item.card.attributes.remove("community_report_target");
+            }
+        }
+    }
 }
 
 pub(crate) fn validate_request(request: &FeedIssuanceRequest) -> CoreResult<()> {
@@ -203,18 +217,20 @@ macro_rules! feed_issuance_impl {
                         return Err(CoreError::Conflict("feed query differs from the issued context".into()));
                     }
                     let raw: String = receipt.get("page");
-                    let page = if mixed {
-                        let saved: crate::feed_issuance::MixedReceipt = serde_json::from_str(&raw).map_err(CoreError::internal)?;
-                        let previews = Self::resolve_feed_previews(&mut tx, p, request, &saved.mix.previews).await?;
-                        memoswish_core::repo::IssuedFeed { learning: saved.learning, previews }
+                    let mut saved: crate::feed_issuance::StoredFeedPage = serde_json::from_str(&raw).map_err(CoreError::internal)?;
+                    saved.restore_card_attributes();
+                    Self::verify_feed_report_targets(&mut tx, &p.tenant_id, &mut saved.learning.items).await?;
+                    let previews = if mixed {
+                        let mix = saved.mix.ok_or_else(|| CoreError::internal("mixed feed receipt is missing its preview state"))?;
+                        Self::resolve_feed_previews(&mut tx, p, request, &mix.previews).await?
                     } else {
-                        memoswish_core::repo::IssuedFeed::from(serde_json::from_str::<memoswish_protocol::FeedPage>(&raw).map_err(CoreError::internal)?)
+                        vec![]
                     };
                     sqlx::query("UPDATE feed_sessions SET expires_at_ms=$1 WHERE tenant_id=$2 AND user_id=$3 AND id=$4")
                         .bind(now + SESSION_LIFETIME_MS).bind(&p.tenant_id).bind(&p.user_id).bind(&session.id)
                         .execute(&mut *tx).await.map_err(db_error)?;
                     tx.commit().await.map_err(db_error)?;
-                    return Ok(FeedIssuanceOutcome::Committed(page));
+                    return Ok(FeedIssuanceOutcome::Committed(memoswish_core::repo::IssuedFeed { learning: saved.learning, previews }));
                 }
                 if let Some(request_cursor) = &q.cursor {
                     if state.replayable {
@@ -294,19 +310,27 @@ macro_rules! feed_issuance_impl {
                             .execute(&mut *tx).await.map_err(db_error)?;
                     }
                 }
-                let (raw, previews) = if mixed {
-                    let previews = Self::resolve_feed_previews(&mut tx, p, request, &candidate.previews).await?;
-                    let receipt = crate::feed_issuance::MixedReceipt {
-                        learning: candidate.page.clone(),
-                        mix: crate::feed_issuance::SavedMix { previews: candidate.previews.clone(), credit: candidate.preview_credit, issued_ms: now },
-                    };
-                    (serde_json::to_string(&receipt), previews)
+                let previews = if mixed {
+                    Self::resolve_feed_previews(&mut tx, p, request, &candidate.previews).await?
                 } else {
-                    (serde_json::to_string(&candidate.page), vec![])
+                    vec![]
                 };
+                let mut receipt = crate::feed_issuance::StoredFeedPage {
+                    learning: candidate.page.clone(),
+                    mix: mixed.then(|| crate::feed_issuance::SavedMix {
+                        previews: candidate.previews.clone(), credit: candidate.preview_credit, issued_ms: now,
+                    }),
+                    verbatim_card_attributes: true,
+                };
+                for item in &mut receipt.learning.items {
+                    item.community_report_target = None;
+                }
+                // 仅响应附带派生目标，每次重放重新核验。
+                let raw = serde_json::to_string(&receipt).map_err(CoreError::internal)?;
+                Self::verify_feed_report_targets(&mut tx, &p.tenant_id, &mut receipt.learning.items).await?;
                 sqlx::query("INSERT INTO feed_page_receipts(tenant_id,user_id,session_id,issuance_key,revision,context,page) VALUES($1,$2,$3,$4,$5,$6,$7)")
                     .bind(&p.tenant_id).bind(&p.user_id).bind(&session.id).bind(key).bind(revision).bind(&context)
-                    .bind(raw.map_err(CoreError::internal)?)
+                    .bind(raw)
                     .execute(&mut *tx).await.map_err(db_error)?;
                 #[cfg(test)]
                 if let Some(gate) = &self.feed_gate { gate.pause(crate::learning::TestPoint::AfterInsert).await; }
@@ -323,7 +347,7 @@ macro_rules! feed_issuance_impl {
                 #[cfg(test)]
                 if let Some(gate) = &self.feed_gate { gate.pause(crate::learning::TestPoint::BeforeCommit).await; }
                 tx.commit().await.map_err(db_error)?;
-                Ok(FeedIssuanceOutcome::Committed(memoswish_core::repo::IssuedFeed { learning: candidate.page.clone(), previews }))
+                Ok(FeedIssuanceOutcome::Committed(memoswish_core::repo::IssuedFeed { learning: receipt.learning, previews }))
             }
 
             async fn expire_feed_sessions_command(&self, limit: u32) -> CoreResult<u64> {

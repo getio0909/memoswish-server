@@ -378,6 +378,25 @@
           "description": "主标题（正面通常是要记住的对象或问题；背面可为空）。",
           "type": "string",
           "default": ""
+        },
+        "title_lang": {
+          "description": "主标题的独立发音语言。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "title_pronunciation_audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -409,6 +428,27 @@
         "accent"
       ]
     },
+    "CommunityCardTarget": {
+      "type": "object",
+      "properties": {
+        "card_id": {
+          "type": "string"
+        },
+        "public_deck_id": {
+          "type": "string"
+        },
+        "public_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "public_deck_id",
+        "public_version",
+        "card_id"
+      ]
+    },
     "ContentBlock": {
       "description": "卡面内容块。以 `type` 字段区分；客户端必须容忍未知的 `type`（跳过或降级为纯文本）。",
       "oneOf": [
@@ -416,6 +456,24 @@
           "description": "文本，支持轻量 Markdown（粗体、斜体、行内代码、链接）。",
           "type": "object",
           "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "text": {
               "type": "string"
             },
@@ -508,6 +566,24 @@
           "description": "引用 / 名言。",
           "type": "object",
           "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "source": {
               "type": [
                 "string",
@@ -748,6 +824,17 @@
       "properties": {
         "card": {
           "$ref": "#/$defs/Card"
+        },
+        "community_report_target": {
+          "description": "当前投递修订经服务端副本映射核验后的逐卡报告目标。",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommunityCardTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "delivery_id": {
           "type": [

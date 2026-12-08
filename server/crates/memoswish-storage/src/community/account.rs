@@ -107,6 +107,18 @@ impl Repo {
             sqlx::query(&sql).bind(id).execute(&mut **tx).await.map_err(db)?;
         }
         if user.is_some() {
+            // 共享卡组和署名仍在工作区，仅清除已擦除账户的私有归属。
+            let without_owner = if <Db as sqlx::Database>::NAME == "PostgreSQL" {
+                "CAST(CAST(d.community_notice AS JSONB) - 'owner_user_id' AS TEXT)"
+            } else {
+                "json_remove(d.community_notice, '$.owner_user_id')"
+            };
+            let owner = super::publication::deck_owner_sql();
+            sqlx::query(&format!("UPDATE decks AS d SET community_notice={without_owner} WHERE {owner}=$1"))
+                .bind(id)
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
             sqlx::query(
                 "UPDATE community_catalog
              SET added_by_count=added_by_count-1
@@ -300,5 +312,11 @@ impl CommunityAccountRepo for Repo {
     }
     async fn report(&self, a: &AccountPrincipal, q: &CommunityReport) -> CoreResult<()> {
         self.submit_report(a, q).await
+    }
+
+    async fn owner_card_reports(
+        &self, tenant: &str, p: &Principal, q: &CommunityListQuery,
+    ) -> CoreResult<CommunityCardReportsPage> {
+        self.publisher_card_reports(tenant, p, q).await
     }
 }

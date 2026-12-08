@@ -200,10 +200,10 @@ fn card_assets(card: &Card) -> Vec<AssetRef> {
     if let Some(b) = &card.bgm {
         v.push(b.track.asset.clone());
     }
-    let block_assets = card.front.blocks.iter().chain(card.back.blocks.iter()).filter_map(|b| b.asset());
-    for img in block_assets.chain(card.visual.image.as_ref()) {
-        if !v.iter().any(|a: &AssetRef| a.sha256 == img.sha256) {
-            v.push(img.clone());
+    let face_assets = card.front.assets().chain(card.back.assets());
+    for asset in face_assets.chain(card.visual.image.as_ref()) {
+        if !v.iter().any(|a: &AssetRef| a.sha256 == asset.sha256) {
+            v.push(asset.clone());
         }
     }
     v
@@ -394,7 +394,7 @@ impl FeedService {
         };
         let (mut page, _, _) = self.generate_page(p, q, session, now, false).await?;
         // 返回前再次核验撤销，不能用旧主体读取新的凭据世代。
-        self.repo.authorize_feed_preview(p).await?;
+        self.repo.prepare_feed_preview(p, &mut page.items).await?;
         page.mode = Some("preview".into());
         page.next_cursor.clear();
         Ok(page)
@@ -513,6 +513,7 @@ impl FeedService {
                 slot,
                 reason: bucket.reason(),
                 card: card.clone(),
+                community_report_target: None,
                 retrievability: memory.get(&card.id).map(|m| self.retrievability(m, now) as f32),
             });
             session.next_slot += 1;

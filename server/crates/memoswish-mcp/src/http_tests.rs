@@ -256,6 +256,7 @@ async fn concurrent_same_ids_and_session_headers_never_share_identity() {
                 email: format!("{name}@example.test"),
                 password: "password123".into(),
                 display_name: name.into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -358,6 +359,7 @@ async fn inventory_revocation_blocks_active_and_subsequent_mcp_calls() {
             email: "revocation@example.test".into(),
             password: "password123".into(),
             display_name: "revocation".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -769,6 +771,7 @@ async fn cancellation_never_transfers_between_api_tokens_and_revocation_is_reche
             email: "control@example.test".into(),
             password: "password123".into(),
             display_name: "Control".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -809,6 +812,7 @@ async fn same_ids_and_progress_tokens_in_two_tenants_keep_cancellation_and_resul
                 email: email.into(),
                 password: "password123".into(),
                 display_name: "Progress".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -968,6 +972,7 @@ async fn inventory_grant_revocation_fences_active_authoring_and_retained_stdio()
             email: "grant-control@example.test".into(),
             password: "password123".into(),
             display_name: "Owner".into(),
+            consent: None,
             tenant_name: None,
         })
         .await

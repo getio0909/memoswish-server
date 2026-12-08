@@ -722,7 +722,7 @@ impl OidcService {
             .repo
             .identity_resolve(
                 &identity,
-                if self.auth.registration_open() && !link { Some((&t, &u)) } else { None },
+                if self.auth.oidc_registration_open() && !link { Some((&t, &u)) } else { None },
                 link,
                 encrypted.as_deref(),
                 a.link_generation

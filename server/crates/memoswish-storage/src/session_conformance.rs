@@ -902,6 +902,14 @@ macro_rules! prerequisites_tests {
                 fence + 100
             );
             // 凭据唯一键失败发生在租户/账户/成员/族写入之后，必须整体撤销注册。
+            use memoswish_core::privacy::PrivacyRepo;
+            let policy = memoswish_protocol::examples::sample_privacy_policy();
+            repo.privacy_install_policy(&policy).await.unwrap();
+            let consent = memoswish_protocol::RegistrationConsent {
+                notice_version: policy.notice_version.clone(),
+                terms_version: policy.terms_version.clone(),
+                adult_region: policy.allowed_regions[0].clone(),
+            };
             let (template, c) = crate::session_conformance::setup(&repo).await;
             let mut user = repo.get_user(c.tenant_id.as_deref().unwrap(), &template.user_id).await.unwrap().unwrap();
             let mut tenant = repo.get_tenant(&user.tenant_id).await.unwrap().unwrap();
@@ -914,11 +922,21 @@ macro_rules! prerequisites_tests {
             registration.user_id = user.id.clone();
             let mut collision = crate::session_conformance::credential(&registration, None);
             collision.refresh_hash = workspace.refresh_hash.clone();
-            assert!(repo.session_register(&tenant, &user, &registration, &collision).await.is_err());
+            assert!(repo.account_register(&tenant, &user, Some(&memoswish_core::session::SessionAccess { family: registration.clone(), credential: collision.clone() }), &policy, Some(&consent)).await.is_err());
             assert!(repo.get_tenant(&tenant.id).await.unwrap().is_none());
             assert!(repo.account_by_id(&user.id).await.unwrap().is_none());
             assert!(repo.memberships(&user.id).await.unwrap().is_empty());
             assert!(repo.account_generation(&user.id).await.is_err());
+            for table in ["privacy_accounts", "privacy_purposes"] {
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {table} WHERE user_id=$1"))
+                        .bind(&user.id)
+                        .fetch_one(pool)
+                        .await
+                        .unwrap(),
+                    0
+                );
+            }
             assert_eq!(
                 sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM app_sessions WHERE id=$1")
                     .bind(&registration.id)
@@ -928,7 +946,7 @@ macro_rules! prerequisites_tests {
                 0
             );
             collision.refresh_hash = memoswish_core::ids::new_id();
-            repo.session_register(&tenant, &user, &registration, &collision).await.unwrap();
+            repo.account_register(&tenant, &user, Some(&memoswish_core::session::SessionAccess { family: registration.clone(), credential: collision.clone() }), &policy, Some(&consent)).await.unwrap();
             assert!(repo.session_access(&collision.access_hash).await.is_ok());
             assert_eq!(repo.account_generation(&user.id).await.unwrap(), 0);
             assert_eq!(repo.memberships(&user.id).await.unwrap()[0].generation, 0);
@@ -942,6 +960,11 @@ macro_rules! prerequisites_tests {
                 session_access_hash: Some(workspace.access_hash.clone()),
                 ..memoswish_core::Principal::local_owner("session")
             };
+            let privacy = repo.privacy_state(&tenant.id, &principal).await.unwrap();
+            assert_eq!(privacy.revision, 3);
+            assert_eq!(privacy.account_records.len(), 3);
+            assert!(privacy.purpose_records.is_empty());
+            assert!(memoswish_core::privacy::require_collection(&privacy, &policy).is_ok());
             let deck = memoswish_protocol::examples::sample_deck();
             let card = memoswish_protocol::examples::sample_card();
             repo.insert_deck_with_cards(&tenant.id, &deck, std::slice::from_ref(&card)).await.unwrap();
@@ -957,12 +980,13 @@ macro_rules! prerequisites_tests {
             duplicate_family.user_id = duplicate_user.id.clone();
             let duplicate_c = crate::session_conformance::credential(&duplicate_family, None);
             assert!(
-                repo.session_register(&duplicate_tenant, &duplicate_user, &duplicate_family, &duplicate_c)
+                repo.account_register(&duplicate_tenant, &duplicate_user, Some(&memoswish_core::session::SessionAccess { family: duplicate_family.clone(), credential: duplicate_c.clone() }), &policy, Some(&consent))
                     .await
                     .is_err()
             );
             assert!(repo.get_tenant(&duplicate_tenant.id).await.unwrap().is_none());
             assert_eq!(repo.session_memberships(&collision.access_hash).await.unwrap().len(), 1);
+            repo.privacy_install_policy(&Default::default()).await.unwrap();
             // 新注册的初始所有者可走正常生命周期入口，删除工作区后账户根仍保留。
             repo.delete_workspace(
                 &principal,

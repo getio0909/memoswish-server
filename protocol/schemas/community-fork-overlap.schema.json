@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CommunityForkOverlap",
+  "type": "object",
+  "properties": {
+    "decks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CommunityOverlapDeck"
+      }
+    },
+    "more_matches": {
+      "type": "boolean"
+    },
+    "scan_limited": {
+      "type": "boolean"
+    },
+    "target_card_count": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "target_card_count",
+    "decks",
+    "scan_limited",
+    "more_matches"
+  ],
+  "$defs": {
+    "CommunityOverlapDeck": {
+      "type": "object",
+      "properties": {
+        "deck_id": {
+          "type": "string"
+        },
+        "matching_cards": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "same_lineage": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deck_id",
+        "title",
+        "matching_cards",
+        "same_lineage"
+      ]
+    }
+  }
+}

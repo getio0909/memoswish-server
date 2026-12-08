@@ -1,0 +1,13 @@
+{
+  "decks": [
+    {
+      "deck_id": "copy",
+      "matching_cards": 1,
+      "same_lineage": true,
+      "title": "Shell basics"
+    }
+  ],
+  "more_matches": false,
+  "scan_limited": false,
+  "target_card_count": 2
+}

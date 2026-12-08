@@ -1039,7 +1039,7 @@ mod apkg_tests {
         let p = Principal::local_owner("stdio");
         let list = tools::list_tools_json();
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 34);
+        assert_eq!(tools.len(), 35);
         let tool = tools.iter().find(|t| t["name"] == "deck_import_apkg").unwrap();
         assert_eq!(tool["inputSchema"]["properties"]["apkg_base64"]["type"], "string");
         let args = json!({"apkg_base64":STANDARD.encode(apkg_support::basic().await),"title":"MCP import"});

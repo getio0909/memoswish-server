@@ -6,6 +6,12 @@
     "deck_id": {
       "type": "string"
     },
+    "preview_token": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "public_deck_id": {
       "type": "string"
     },

@@ -175,7 +175,18 @@ impl AuthService {
     }
 
     pub fn registration_open(&self) -> bool {
-        self.cfg.mode == DeploymentMode::MultiTenant && self.cfg.registration_open && !self.privacy_policy.hosted
+        self.cfg.mode == DeploymentMode::MultiTenant
+            && self.cfg.registration_open
+            && (!self.privacy_policy.hosted || self.password_enabled)
+    }
+
+    pub fn password_registration_open(&self) -> bool {
+        self.registration_open() && self.password_enabled
+    }
+
+    #[cfg(feature = "oidc")]
+    pub(crate) fn oidc_registration_open(&self) -> bool {
+        self.registration_open() && !self.privacy_policy.hosted
     }
 
     /// 确保本地租户与本地所有者存在（单用户模式启动时调用，幂等）。
@@ -211,11 +222,16 @@ impl AuthService {
 
     /// 自助注册：创建新租户与所有者。
     pub async fn register(&self, req: &RegisterRequest) -> CoreResult<AuthResponse> {
-        let (tenant, user) = self.prepare_registration(req).await?;
-        self.repo.upsert_tenant(&tenant).await?;
-        self.repo.insert_user(&user).await?;
-        Self::log_registration(&tenant, &user);
+        let user = self.create_password_account(req).await?;
         self.interactive_response(&user).await
+    }
+
+    /// 浏览器开户只创建账户，后续登录独立验证口令。
+    pub async fn create_password_account(&self, req: &RegisterRequest) -> CoreResult<UserRecord> {
+        let (tenant, user) = self.prepare_registration(req).await?;
+        self.repo.account_register(&tenant, &user, None, &self.privacy_policy, req.consent.as_ref()).await?;
+        Self::log_registration(&tenant, &user);
+        Ok(user)
     }
 
     pub(crate) fn log_registration(tenant: &TenantRecord, user: &UserRecord) {
@@ -227,6 +243,7 @@ impl AuthService {
         if !self.registration_open() {
             return Err(CoreError::Forbidden("registration is closed".into()));
         }
+        memoswish_core::privacy::registration_state(&self.privacy_policy, req.consent.as_ref(), 0)?;
         let email = normalized_email(&req.email)?;
         if !email.contains('@') || email.len() > 254 {
             return Err(CoreError::invalid("invalid email"));
@@ -768,6 +785,7 @@ mod tests {
             email: email.into(),
             password: "password123".into(),
             display_name: "Ada".into(),
+            consent: None,
             tenant_name: None,
         }
     }
@@ -874,6 +892,7 @@ mod membership_tests {
                 email: req.email.clone(),
                 password: req.password.clone(),
                 display_name: "Ada".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -939,6 +958,7 @@ mod membership_tests {
                 email: req.email.clone(),
                 password: req.password.clone(),
                 display_name: "Security".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await

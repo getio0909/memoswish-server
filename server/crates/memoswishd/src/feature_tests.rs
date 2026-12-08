@@ -20,6 +20,7 @@ async fn feature_matrix_quota_selection_and_metering_are_independent_of_authenti
                     email: "quota@example.com".into(),
                     password: "strong-password-123".into(),
                     display_name: "Quota".into(),
+                    consent: None,
                     tenant_name: None,
                 })
                 .await
@@ -69,6 +70,7 @@ async fn configured_resource_policy_case(database_url: Option<String>) {
                 email: email.into(),
                 password: "strong-password-123".into(),
                 display_name: "Quota".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await

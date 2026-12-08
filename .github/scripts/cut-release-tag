@@ -4,7 +4,6 @@ set -euo pipefail
 tag=${1:?Pass the tag}
 target=${2:?Pass the public release commit}
 scripts=$(dirname -- "$0")
-release_workflow=.github/workflows/release.yml
 full_repo="${GITHUB_REPOSITORY_OWNER:?}/memoswish"
 
 fail() {
@@ -25,9 +24,15 @@ case "$GITHUB_REPOSITORY" in
 esac
 
 "$scripts/require-release-line" . "$target"
+[[ $(git cat-file -t "$target") == commit ]] || fail 'Target SHA must identify a commit.'
 # 只从带有已审阅工作流及门禁的提交切标签，历史提交即使是发布线祖先也不能使用。
-paths=(.github/workflows/cut-release-tag.yml "$scripts/cut-release-tag" "$scripts/require-release-line" "$scripts/release-version")
-if [[ $GITHUB_REPOSITORY != "$full_repo" ]]; then paths+=("$release_workflow"); fi
+paths=(.github/workflows/cut-release-tag.yml .github/scripts/)
+if [[ $GITHUB_REPOSITORY != "$full_repo" ]]; then
+  paths+=(.github/workflows/release.yml .github/workflows/promote.yml)
+fi
+if [[ $manifest == pubspec.yaml ]]; then
+  paths+=(.github/release-signer.sha256 .github/actions/setup-flutter/)
+fi
 git diff --quiet HEAD "$target" -- "${paths[@]}" ||
   fail 'Target must contain the same release workflows and gates as the main workflow.'
 

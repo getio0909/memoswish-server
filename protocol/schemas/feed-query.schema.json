@@ -41,6 +41,13 @@
         "null"
       ]
     },
+    "preferred_community_language": {
+      "description": "混排中新发现的卡组优先采用此界面语言。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "request_id": {
       "description": "首次请求的客户端身份；重试保持原值，与 session_id/cursor 互斥。",
       "type": [

@@ -14,7 +14,7 @@ async fn call(app: &Router, token: &str, method: &str, path: &str, language: &st
 
 async fn page(app: &Router, token: &str, path: &str, language: &str) -> Value {
     let (status, body) = call(app, token, "GET", path, language, Value::Null).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::OK, "{path}: {body}");
     body
 }
 
@@ -103,6 +103,66 @@ async fn project(database: &str, sql: &str, user: &str) {
     }
 }
 
+async fn preferred_language(app: &Router, state: &AppState) {
+    let account = state
+        .services
+        .auth
+        .register_session(&RegisterRequest {
+            email: "locale-reader@example.com".into(),
+            password: "example locale phrase 123".into(),
+            display_name: "Locale reader".into(),
+            consent: None,
+            tenant_name: None,
+        })
+        .await
+        .unwrap();
+    let tenant = &state.services.auth.session_memberships(&account.access_token).await.unwrap()[0].tenant_id;
+    let session = state.services.auth.select_session_workspace(&account.access_token, tenant).await.unwrap();
+    let token = &session.access_token;
+    let path = "/v1/feed?include_community=true&limit=1&request_id=language";
+    let english = page(app, token, &format!("{path}&preferred_community_language=EN-GB"), "").await;
+    assert_eq!(english["items"][0]["public_deck_id"], "starter-paper-folds");
+    assert_eq!(english["items"][0]["card_index"], 0);
+    assert_eq!(page(app, token, &format!("{path}&preferred_community_language=zh-Hans"), "").await, english);
+    let fallback =
+        page(app, token, "/v1/feed?include_community=true&limit=1&preferred_community_language=fr", "").await;
+    assert_eq!(fallback["items"][0]["public_deck_id"], "starter-grid-walk");
+
+    let (status, body) = call(
+        app,
+        token,
+        "PUT",
+        "/v1/community/subscription",
+        "",
+        json!({"public_deck_id":"starter-paper-folds","subscribed":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let follow =
+        page(app, token, "/v1/feed?include_community=true&limit=1&preferred_community_language=zh", "zh").await;
+    assert_eq!(follow["items"][0]["public_deck_id"], "starter-paper-folds");
+    assert_eq!(follow["items"][0]["card_index"], 1);
+
+    let (status, copy) = call(
+        app,
+        token,
+        "POST",
+        "/v1/community/forks",
+        "",
+        json!({"public_deck_id":"starter-paper-folds","public_version":1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{copy}");
+    let joined = page(app, token, "/v1/feed?include_community=true&limit=1&preferred_community_language=zh", "").await;
+    assert_eq!(joined["items"][0]["item_kind"], "learning");
+    assert_eq!(joined["items"][0]["card"]["deck_id"], copy["deck_id"]);
+
+    let catalog = page(app, token, "/v1/community/decks?language=en", "").await;
+    let listed = catalog["items"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["public_deck_id"], "starter-paper-folds");
+}
+
 async fn scenario(database_url: Option<String>) {
     let dir = std::env::temp_dir().join(memoswish_core::ids::new_id());
     let cfg = Config {
@@ -123,6 +183,7 @@ async fn scenario(database_url: Option<String>) {
             email: "learner@example.com".into(),
             password: "a sample phrase 123".into(),
             display_name: "Reader".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -131,6 +192,7 @@ async fn scenario(database_url: Option<String>) {
     let session = state.services.auth.select_session_workspace(&account.access_token, &tenant).await.unwrap();
     let token = &session.access_token;
     let app = crate::auth_defenses::test_router(state.clone());
+    preferred_language(&app, &state).await;
     let preference = "/v1/me/feed-preferences";
     assert_eq!(page(&app, &account.access_token, preference, "").await["only_own_knowledge"], false);
     let empty = "/v1/feed?request_id=empty&include_community=true&limit=1";
@@ -141,6 +203,7 @@ async fn scenario(database_url: Option<String>) {
             email: "second@example.com".into(),
             password: "a sample phrase 234".into(),
             display_name: "Second reader".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -267,7 +330,7 @@ async fn scenario(database_url: Option<String>) {
     project(&db,"INSERT INTO community_subscriptions(user_id,public_deck_id,baseline_version) VALUES($1,'starter-paper-folds',1)",user).await;
     project(&db,"INSERT INTO community_versions(public_deck_id,public_version,snapshot_json,published_at_ms) SELECT public_deck_id,2,snapshot_json,published_at_ms FROM community_versions WHERE public_deck_id=$1","starter-paper-folds").await;
     project(&db, "UPDATE community_catalog SET current_version=2 WHERE public_deck_id=$1", "starter-paper-folds").await;
-    let followed = "/v1/feed?include_community=true&limit=5&request_id=followed";
+    let followed = "/v1/feed?include_community=true&limit=5&request_id=followed&preferred_community_language=zh";
     let updated = page(&app, token, followed, "zh").await;
     let new_version =
         updated["items"].as_array().unwrap().iter().find(|i| i["item_kind"] == "community_preview").unwrap();

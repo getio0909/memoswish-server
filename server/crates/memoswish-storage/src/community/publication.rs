@@ -1,16 +1,33 @@
 // 提案把有序修订和净化结果一起封存，批准只读取已存原件。
 use super::*;
 use crate::community::privacy::SnapshotPrivacy;
+use memoswish_core::pronunciation::{face_recordings, public_reference, snapshot_recordings, tenant_reference};
 use std::collections::{BTreeMap, HashSet};
 
 mod forks {
     include!("forks.rs");
 }
+pub(super) use forks::report_source_ids;
 
-#[derive(Serialize, Deserialize)]
-struct StoredDeckNotices {
+#[derive(Default, Serialize, Deserialize)]
+struct StoredDeckMetadata {
     primary: Option<CommunityDeckNotice>,
     versions: CommunityNotices,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_user_id: Option<String>,
+}
+
+// 仅服务端创建卡组时写入账户归属，旧通知和无通知的卡组均无可验证归属。
+pub(super) fn deck_owner_sql() -> &'static str {
+    if <Db as sqlx::Database>::NAME == "PostgreSQL" {
+        "(CAST(d.community_notice AS JSONB)->>'owner_user_id')"
+    } else {
+        "(d.community_notice->>'owner_user_id')"
+    }
+}
+
+mod overlap {
+    include!("overlap.rs");
 }
 
 fn forbidden() -> CoreError {
@@ -137,14 +154,68 @@ async fn validate(
     privacy: &SnapshotPrivacy,
     tx: &mut Tx<'_>,
     snapshot: &PublicDeckSnapshot,
+    cards: &[CommunitySourceCard],
     notices: &[PublicAttribution],
 ) -> CoreResult<()> {
+    use memoswish_core::content_validation::{MAX_BLOCKS_PER_FACE, validate_pronunciation_lang, validate_recording};
+
+    for (source, card) in cards.iter().zip(&snapshot.cards) {
+        for (name, blocks) in [("front", &card.front), ("back", &card.back)] {
+            for (index, block) in blocks.iter().enumerate() {
+                match block {
+                    PublicBlock::Text { text, lang, title_lang, pronunciation_audio } => {
+                        validate_pronunciation_lang(lang.as_deref())?;
+                        validate_pronunciation_lang(title_lang.as_deref())?;
+                        validate_recording(text, lang.as_deref().or(title_lang.as_deref()), pronunciation_audio.as_ref())?;
+                        if title_lang.is_some() && (index != 0 || lang.is_some()) {
+                            return Err(CoreError::invalid("title_lang must belong to the leading title"));
+                        }
+                    }
+                    PublicBlock::Quote { text, lang, pronunciation_audio, .. } => {
+                        validate_pronunciation_lang(lang.as_deref())?;
+                        validate_recording(text, lang.as_deref(), pronunciation_audio.as_ref())?;
+                    }
+                    _ => {}
+                }
+            }
+            let (_, _, remaining) = split_face(blocks);
+            if remaining.len() > MAX_BLOCKS_PER_FACE {
+                return Err(CoreError::invalid(format!(
+                    "card {}: projected {name} exceeds {MAX_BLOCKS_PER_FACE} content blocks",
+                    source.card_id
+                )));
+            }
+        }
+    }
     if snapshot.title.trim().chars().count() > memoswish_core::content_validation::MAX_TITLE_CHARS
         || snapshot.language.len() > 64
     {
         return Err(CoreError::invalid("invalid portable deck metadata"));
     }
-    let mut value = serde_json::to_value(snapshot).map_err(CoreError::internal)?;
+    let mut seen = HashSet::new();
+    let mut bytes = 0;
+    for asset in snapshot_recordings(snapshot) {
+        if *asset != public_reference(asset)? {
+            return Err(CoreError::invalid("invalid public pronunciation reference"));
+        }
+        if seen.insert(&asset.key) {
+            bytes += asset.bytes;
+        }
+    }
+    if bytes > 8 * 1024 * 1024 {
+        return Err(CoreError::invalid("public pronunciation recordings exceed 8 MiB"));
+    }
+    // 独立检查类型化媒体槽位，只将允许公开的文字与来源交给隐私扫描。
+    let mut scrubbed = snapshot.clone();
+    for block in scrubbed.cards.iter_mut().flat_map(|card| card.front.iter_mut().chain(&mut card.back)) {
+        match block {
+            PublicBlock::Text { pronunciation_audio, .. } | PublicBlock::Quote { pronunciation_audio, .. } => {
+                *pronunciation_audio = None;
+            }
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(&scrubbed).map_err(CoreError::internal)?;
     if privacy.private_value(&value["attribution"]) {
         return Err(CoreError::invalid(PRIVATE_ATTRIBUTION_MESSAGE));
     }
@@ -193,16 +264,19 @@ fn sanitize_face(
     omitted: &mut Vec<String>,
 ) -> CoreResult<Vec<PublicBlock>> {
     let mut out = Vec::new();
-    for text in std::iter::once(&face.title).chain(face.subtitle.iter()) {
+    for (text, title_lang, asset) in std::iter::once((
+        &face.title, face.title_lang.clone(), face.title_pronunciation_audio.as_ref().and_then(Option::as_ref),
+    )).chain(face.subtitle.iter().map(|text| (text, None, None)))
+    {
         if privacy.private_text(text) {
             omitted.push("private reference".into())
         } else if !text.trim().is_empty() {
-            out.push(PublicBlock::Text { text: text.clone() })
+            out.push(PublicBlock::Text { text: text.clone(), lang: None, title_lang, pronunciation_audio: asset.map(public_reference).transpose()? })
         }
     }
     for b in &face.blocks {
-        let block = match b {
-            ContentBlock::Text { text } if !text.trim().is_empty() => PublicBlock::Text { text: text.clone() },
+        let mut block = match b {
+            ContentBlock::Text { text, lang, .. } if !text.trim().is_empty() => PublicBlock::Text { text: text.clone(), lang: lang.clone(), title_lang: None, pronunciation_audio: None },
             ContentBlock::Code { language, source, highlight_lines } if !source.trim().is_empty() => {
                 PublicBlock::Code {
                     language: language.clone(),
@@ -213,8 +287,8 @@ fn sanitize_face(
             ContentBlock::Math { latex, display } if !latex.trim().is_empty() => {
                 PublicBlock::Math { latex: latex.clone(), display: *display }
             }
-            ContentBlock::Quote { text, source } if !text.trim().is_empty() => {
-                PublicBlock::Quote { text: text.clone(), source: source.clone() }
+            ContentBlock::Quote { text, source, lang, .. } if !text.trim().is_empty() => {
+                PublicBlock::Quote { text: text.clone(), source: source.clone(), lang: lang.clone(), pronunciation_audio: None }
             }
             ContentBlock::List { items, ordered } if items.iter().any(|v| !v.trim().is_empty()) => {
                 PublicBlock::List { items: items.clone(), ordered: *ordered }
@@ -237,6 +311,12 @@ fn sanitize_face(
         if privacy.private_value(&serde_json::to_value(&block).map_err(CoreError::internal)?) {
             omitted.push("private reference".into())
         } else {
+            match &mut block {
+                PublicBlock::Text { pronunciation_audio, .. } | PublicBlock::Quote { pronunciation_audio, .. } => {
+                    *pronunciation_audio = b.pronunciation_audio().map(public_reference).transpose()?;
+                }
+                _ => {}
+            }
             out.push(block)
         }
     }
@@ -347,13 +427,16 @@ async fn inherited_notice(
 pub(super) enum Access {
     Publication,
     AgentProposal,
+    OwnerReports,
     Fork,
     ForkUpdate,
     Profile,
 }
 impl Repo {
     pub(super) async fn community_workspace(&self, tenant: &str, p: &Principal, access: Access) -> CoreResult<Tx<'_>> {
-        if matches!(access, Access::AgentProposal) {
+        if matches!(access, Access::AgentProposal)
+            || matches!(access, Access::OwnerReports) && p.via == "mcp_oauth"
+        {
             p.require(Permission::CommunityPublish)?;
         } else if p.via != "session" || p.scopes.is_some() {
             return Err(CoreError::Forbidden("first-party workspace session required".into()));
@@ -362,6 +445,7 @@ impl Repo {
         let required: &[Permission] = match access {
             Access::Publication | Access::Fork | Access::ForkUpdate => &[Permission::ContentWrite],
             Access::AgentProposal => &[Permission::CommunityPublish],
+            Access::OwnerReports => &[Permission::ContentRead],
             Access::Profile => &[],
         };
         let current = Self::author_authorize(&mut tx, tenant, p, required).await?;
@@ -370,7 +454,7 @@ impl Repo {
             return Err(CoreError::Forbidden("fork updates require the workspace owner".into()));
         }
         let publish = matches!(access, Access::Publication | Access::AgentProposal);
-        if publish && !matches!(current.role, Role::Owner | Role::Admin) {
+        if (publish || matches!(access, Access::OwnerReports)) && !matches!(current.role, Role::Owner | Role::Admin) {
             return Err(forbidden());
         }
         let banned: i64 =
@@ -384,6 +468,14 @@ impl Repo {
             return Err(CoreError::Forbidden("community access suspended".into()));
         }
         Ok(tx)
+    }
+
+    pub(super) async fn visible_fork_source(
+        tx: &mut Tx<'_>, p: &Principal, id: &str, version: u32,
+    ) -> CoreResult<PublicDeckDetail> {
+        Self::visible_detail(tx, CatalogViewer::Account { user_id: &p.user_id }, id, Some(version))
+            .await?
+            .ok_or_else(missing)
     }
 
     pub(crate) async fn forget_community_fork(tx: &mut Tx<'_>, tenant: &str, deck: &str) -> CoreResult<()> {
@@ -434,6 +526,11 @@ impl Repo {
     pub(crate) async fn stored_deck_notices_tx(
         tx: &mut Tx<'_>, tenant: &str, deck: &str,
     ) -> CoreResult<(Option<CommunityDeckNotice>, CommunityNotices)> {
+        let notices = Self::stored_deck_metadata_tx(tx, tenant, deck).await?;
+        Ok((notices.primary, notices.versions))
+    }
+
+    async fn stored_deck_metadata_tx(tx: &mut Tx<'_>, tenant: &str, deck: &str) -> CoreResult<StoredDeckMetadata> {
         let raw: Option<String> = sqlx::query_scalar("SELECT community_notice FROM decks WHERE tenant_id=$1 AND id=$2")
             .bind(tenant)
             .bind(deck)
@@ -441,22 +538,17 @@ impl Repo {
             .await
             .map_err(db)?
             .flatten();
-        let Some(raw) = raw else { return Ok((None, CommunityNotices::new())) };
+        let Some(raw) = raw else { return Ok(StoredDeckMetadata::default()) };
         if let Ok(notice) = serde_json::from_str::<CommunityDeckNotice>(&raw) {
-            return Ok((Some(notice), CommunityNotices::new()));
+            return Ok(StoredDeckMetadata { primary: Some(notice), ..Default::default() });
         }
-        let notices: StoredDeckNotices = parse(&raw)?;
-        Ok((notices.primary, notices.versions))
+        parse(&raw)
     }
 
-    pub(crate) fn encode_deck_notices(
-        primary: Option<CommunityDeckNotice>, versions: CommunityNotices,
-    ) -> CoreResult<Option<String>> {
-        if versions.is_empty() {
-            return primary.as_ref().map(json).transpose();
-        }
-        // 逐版署名随卡组保存，沿用旧版卡组通知的列及清理边界。
-        Ok(Some(json(&StoredDeckNotices { primary, versions })?))
+    pub(crate) fn encode_owned_deck_metadata(
+        primary: Option<CommunityDeckNotice>, versions: CommunityNotices, owner_user_id: &str,
+    ) -> CoreResult<String> {
+        json(&StoredDeckMetadata { primary, versions, owner_user_id: Some(owner_user_id.into()) })
     }
 
     async fn inherited_attributions(
@@ -681,12 +773,25 @@ impl CommunityPublicationRepo for Repo {
             credits.extend([previous.credits.clone(), previous.author.pseudonym.clone()]);
             rights.extend(["CC-BY-SA-4.0".into(), format!("CC-BY-SA-4.0\n{}", previous.rights_statement)]);
         }
-        for card in &cards {
+        for (selected, card) in q.cards.iter().zip(&cards) {
             if card.tts.is_some() || card.bgm.is_some() || card.visual.image.is_some() || !card.attributes.is_empty() {
                 omitted.push("private media or attributes".into())
             }
             let front = sanitize_face(&card.front, &privacy, &mut omitted)?;
-            let back = sanitize_face(&card.back, &privacy, &mut omitted)?;
+            let mut back = sanitize_face(&card.back, &privacy, &mut omitted)?;
+            if selected.public_tags.len() > 16
+                || selected.public_tags.iter().any(|tag| {
+                    tag.is_empty()
+                        || tag.chars().count() > 80
+                        || tag.chars().any(char::is_control)
+                        || !card.tags.contains(tag)
+                        || privacy.private_text(tag)
+                })
+            {
+                return Err(CoreError::invalid("invalid public card tags"));
+            }
+            // 所选标签进入背面纯文本，同时出现在既有审批预览中。
+            back.extend(selected.public_tags.iter().map(|tag| PublicBlock::Text { text: tag.clone(), lang: None, title_lang: None, pronunciation_audio: None }));
             if front.is_empty() && back.is_empty() {
                 return Err(CoreError::invalid("empty public card"));
             }
@@ -727,7 +832,7 @@ impl CommunityPublicationRepo for Repo {
             attr.modification_note = format!("{}\n{}", previous.modification_note, attr.modification_note);
             notices.push(previous);
         }
-        validate(&privacy, &mut tx, &snapshot, &notices).await?;
+        validate(&privacy, &mut tx, &snapshot, &q.cards, &notices).await?;
         let (client_id, grant_id) = binding.unzip();
         let c = CanonicalCommunityProposal {
             tenant_id: tenant.into(),
@@ -859,12 +964,70 @@ impl CommunityPublicationRepo for Repo {
         .map_err(db)?;
         row.map(|r| preview(id, r)).transpose()
     }
-    async fn approve(
+    async fn approval_recording_sources(
+        &self, tenant: &str, p: &Principal, q: &CommunityApproval,
+    ) -> CoreResult<Vec<(String, AssetRef)>> {
+        let mut tx = self.community_workspace(tenant, p, Access::Publication).await?;
+        let row: Option<(String, String, i64, String)> = sqlx::query_as(
+            "SELECT canonical_json,snapshot_digest,expires_at_ms,status FROM community_proposals
+             WHERE tenant_id=$1 AND user_id=$2 AND proposal_id=$3",
+        )
+        .bind(tenant).bind(&p.user_id).bind(&q.proposal_id)
+        .fetch_optional(&mut *tx).await.map_err(db)?;
+        let (raw, digest, expires, status) = row.ok_or_else(missing)?;
+        if digest != q.snapshot_digest.as_str() || sha256_hex(raw.as_bytes()) != digest {
+            return Err(changed());
+        }
+        if status == "approved" {
+            return Ok(vec![]);
+        }
+        let c: CanonicalCommunityProposal = parse(&raw)?;
+        if status != "pending" || Self::asset_now(&mut tx).await? >= expires || q.license != c.snapshot.attribution.license {
+            return Err(changed());
+        }
+        let mut expected: BTreeMap<_, _> = snapshot_recordings(&c.snapshot).map(|a| (&a.key, a)).collect();
+        if expected.is_empty() {
+            return Ok(vec![]);
+        }
+        if let (Some(client), Some(grant)) = (&c.client_id, &c.grant_id) {
+            Self::check_proposal_grant(&mut tx, tenant, p, client, grant).await?;
+        }
+        Self::check_target(&mut tx, p, &c).await?;
+        let cards = Self::source_cards(&mut tx, tenant, &c.source_deck_id, c.source_deck_revision, &c.cards).await?;
+        let mut sources = vec![];
+        for card in cards {
+            for asset in [&card.front, &card.back].into_iter().flat_map(face_recordings) {
+                let public = public_reference(asset)?;
+                if expected.get(&public.key).is_some_and(|a| **a == public) {
+                    expected.remove(&public.key);
+                    sources.push((card.id.clone(), asset.clone()));
+                }
+            }
+        }
+        if !expected.is_empty() {
+            return Err(changed());
+        }
+        Ok(sources)
+    }
+
+    async fn catalog_recording(
+        &self, viewer: CatalogViewer<'_>, id: &str, version: u32, clip: &str,
+    ) -> CoreResult<Option<AssetRef>> {
+        let mut tx = self.pool().begin().await.map_err(db)?;
+        let Some(detail) = Self::visible_detail(&mut tx, viewer, id, Some(version)).await? else { return Ok(None); };
+        let Some(asset) = snapshot_recordings(&detail.snapshot).find(|a| a.key == clip) else { return Ok(None); };
+        let tenant: Option<String> = sqlx::query_scalar("SELECT tenant_id FROM community_source_decks WHERE public_deck_id=$1")
+            .bind(id).fetch_optional(&mut *tx).await.map_err(db)?;
+        tenant.map(|tenant| tenant_reference(&tenant, asset)).transpose()
+    }
+
+    async fn approve_with_recordings(
         &self,
         tenant: &str,
         p: &Principal,
         q: &CommunityApproval,
         base: Option<&str>,
+        recordings_ready: bool,
     ) -> CoreResult<PublicDeckDetail> {
         let mut tx = self.community_workspace(tenant, p, Access::Publication).await?;
         let r = sqlx::query(
@@ -928,8 +1091,11 @@ impl CommunityPublicationRepo for Repo {
             notices.push(notice);
         }
         let privacy = workspace_privacy(&mut tx, tenant, &p.user_id, base).await?;
-        validate(&privacy, &mut tx, &c.snapshot, &notices).await?;
+        validate(&privacy, &mut tx, &c.snapshot, &c.cards, &notices).await?;
         Self::check_target(&mut tx, p, &c).await?;
+        if !recordings_ready && snapshot_recordings(&c.snapshot).next().is_some() {
+            return Err(CoreError::Conflict("pronunciation media has not been prepared".into()));
+        }
         let author = &c.snapshot.attribution.author.public_author_id;
         let valid: i64 = sqlx::query_scalar(
             "SELECT COUNT(*)
@@ -1004,6 +1170,9 @@ impl CommunityPublicationRepo for Repo {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        if version > 1 {
+            Self::resolve_changed_card_reports(&mut tx, &id, version, &c.snapshot, &c.cards).await?;
+        }
         let receipt = Self::visible_detail(&mut tx, CatalogViewer::Account { user_id: &p.user_id }, &id, Some(version))
             .await?
             .ok_or_else(missing)?;
@@ -1060,23 +1229,17 @@ impl CommunityPublicationRepo for Repo {
         }
         tx.commit().await.map_err(db)
     }
-    async fn fork(
+    async fn fork_with_recordings(
         &self,
         tenant: &str,
         p: &Principal,
         q: &CommunityFork,
         card_write_limit: Option<i64>,
         public_base_url: Option<&str>,
+        recordings_ready: bool,
     ) -> CoreResult<CommunityForkReceipt> {
         let mut tx = self.community_workspace(tenant, p, Access::Fork).await?;
-        let d = Self::visible_detail(
-            &mut tx,
-            CatalogViewer::Account { user_id: &p.user_id },
-            &q.public_deck_id,
-            Some(q.public_version),
-        )
-        .await?
-        .ok_or_else(missing)?;
+        let d = Self::visible_fork_source(&mut tx, p, &q.public_deck_id, q.public_version).await?;
         let existing: Option<String> = sqlx::query_scalar(
             "SELECT f.deck_id
              FROM community_forks f JOIN decks d ON d.tenant_id=f.tenant_id AND d.id=f.deck_id
@@ -1093,6 +1256,9 @@ impl CommunityPublicationRepo for Repo {
         let deck_id = match existing {
             Some(id) => id,
             None => {
+                if !recordings_ready && snapshot_recordings(&d.snapshot).next().is_some() {
+                    return Err(CoreError::Conflict("pronunciation media has not been prepared".into()));
+                }
                 Self::measure_fork_writes(&mut tx, tenant, d.snapshot.cards.len() as i64, card_write_limit).await?;
                 Self::copy_snapshot(&mut tx, tenant, &d, public_base_url).await?
             }
@@ -1115,36 +1281,79 @@ impl CommunityPublicationRepo for Repo {
         tx.commit().await.map_err(db)?;
         Ok(CommunityForkReceipt { public_deck_id: q.public_deck_id.clone(), public_version: q.public_version, deck_id })
     }
+    async fn fork_recording_source(
+        &self, tenant: &str, p: &Principal, q: &CommunityFork,
+    ) -> CoreResult<PublicDeckDetail> {
+        let mut tx = self.community_workspace(tenant, p, Access::Fork).await?;
+        let target = Self::visible_fork_source(&mut tx, p, &q.public_deck_id, q.public_version).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(target)
+    }
+
+    async fn fork_update_recording_source(
+        &self, tenant: &str, p: &Principal, q: &CommunityForkUpdate,
+    ) -> CoreResult<Option<PublicDeckDetail>> {
+        self.find_fork_update_recording_source(tenant, p, q).await
+    }
+
     async fn current_fork(
         &self, tenant: &str, p: &Principal, id: &str, deck: Option<&str>,
     ) -> CoreResult<Option<CommunityForkReceipt>> {
         self.find_fork(tenant, p, id, deck).await
     }
 
-    async fn update_fork(
+    async fn fork_diff(
+        &self, tenant: &str, p: &Principal, query: &CommunityForkDiffQuery, public_base_url: Option<&str>,
+    ) -> CoreResult<CommunityForkDiff> {
+        self.diff_fork_update(tenant, p, query, public_base_url).await
+    }
+
+    async fn fork_overlap(&self, tenant: &str, p: &Principal, command: &CommunityFork) -> CoreResult<CommunityForkOverlap> {
+        self.check_fork_overlap(tenant, p, command).await
+    }
+
+    async fn update_fork_with_recordings(
         &self, tenant: &str, p: &Principal, q: &CommunityForkUpdate,
-        card_write_limit: Option<i64>, public_base_url: Option<&str>,
+        card_write_limit: Option<i64>, public_base_url: Option<&str>, recordings_ready: bool,
     ) -> CoreResult<CommunityForkUpdateReceipt> {
-        self.apply_fork_update(tenant, p, q, card_write_limit, public_base_url).await
+        self.apply_fork_update(tenant, p, q, card_write_limit, public_base_url, recordings_ready).await
     }
 
     async fn hydrate_historical_fork_credits(&self, tenant: &str, cards: &mut [Card]) -> CoreResult<()> {
         Repo::hydrate_historical_fork_credits(self, tenant, cards).await
     }
 }
-fn private_face(blocks: &[PublicBlock], fallback: &str) -> CoreResult<CardFace> {
+type ProjectedTitle<'a> = (&'a str, Option<&'a str>, Option<&'a AssetRef>);
+
+fn split_face(blocks: &[PublicBlock]) -> (Option<ProjectedTitle<'_>>, Option<&str>, &[PublicBlock]) {
     use memoswish_core::content_validation::{MAX_SUBTITLE_CHARS, MAX_TITLE_CHARS};
     let mut remaining = blocks;
-    let mut take_text = |limit| match remaining.split_first() {
-        Some((PublicBlock::Text { text }, rest)) if !text.trim().is_empty() && text.chars().count() <= limit => {
+    let mut take_text = |limit, allow_title| match remaining.split_first() {
+        Some((PublicBlock::Text { text, lang: None, title_lang, pronunciation_audio }, rest))
+            if (allow_title || title_lang.is_none()) && !text.trim().is_empty() && text.chars().count() <= limit => {
             remaining = rest;
-            Some(text.clone())
+            Some((text.as_str(), title_lang.as_deref(), pronunciation_audio.as_ref()))
         }
         _ => None,
     };
-    let title = take_text(MAX_TITLE_CHARS).unwrap_or_else(|| fallback.trim().chars().take(MAX_TITLE_CHARS).collect());
-    let subtitle = take_text(MAX_SUBTITLE_CHARS);
-    Ok(CardFace { title, subtitle, blocks: parse(&json(&remaining)?)? })
+    let title = take_text(MAX_TITLE_CHARS, true);
+    let subtitle = title.and_then(|_| take_text(MAX_SUBTITLE_CHARS, false)).map(|(text, _, _)| text);
+    (title, subtitle, remaining)
+}
+
+fn private_card_faces(card: &PublicCardSnapshot, snapshot_title: &str) -> CoreResult<(CardFace, CardFace)> {
+    Ok((private_face(&card.front, snapshot_title)?, private_face(&card.back, "")?))
+}
+
+fn private_face(blocks: &[PublicBlock], fallback: &str) -> CoreResult<CardFace> {
+    use memoswish_core::content_validation::MAX_TITLE_CHARS;
+
+    let (title, subtitle, remaining) = split_face(blocks);
+    let (title, title_lang, title_pronunciation_audio) = title.map_or_else(
+        || (fallback.trim().chars().take(MAX_TITLE_CHARS).collect(), None, None),
+        |(text, lang, audio)| (text.to_owned(), lang.map(str::to_owned), audio.cloned().map(Some)),
+    );
+    Ok(CardFace { title, title_lang, title_pronunciation_audio, subtitle: subtitle.map(str::to_owned), blocks: parse(&json(&remaining)?)? })
 }
 
 #[cfg(test)]
@@ -1157,7 +1366,7 @@ mod tests {
     fn fork_preserves_structured_and_long_blocks_when_front_has_no_title() {
         let code =
             PublicBlock::Code { language: "rust".into(), source: "fn main() {}".into(), highlight_lines: vec![1] };
-        let long_text = PublicBlock::Text { text: "长".repeat(300) };
+        let long_text = PublicBlock::Text { text: "长".repeat(300), lang: None, title_lang: None, pronunciation_audio: None };
         for blocks in [vec![], vec![code], vec![long_text]] {
             let face = private_face(&blocks, "Snapshot title").unwrap();
             assert_eq!(face.title, "Snapshot title");
@@ -1204,7 +1413,11 @@ mod tests {
             examples::all_fixtures().into_iter().find(|f| f.0 == "public-deck-snapshot").unwrap().1,
         )
         .unwrap();
-        let public = snapshot.cards[0].front.iter().chain(&snapshot.cards[0].back).cloned().collect::<Vec<_>>();
+        let card = &snapshot.cards[0];
+        let [PublicBlock::Text { text: title, title_lang, .. }, front @ ..] = card.front.as_slice() else {
+            panic!("expected a public title");
+        };
+        let public = front.iter().chain(&card.back).cloned().collect::<Vec<_>>();
         let mut blocks: Vec<ContentBlock> = parse(&json(&public).unwrap()).unwrap();
         let mut asset = examples::sample_tts_asset();
         asset.url = "https://example.com/private-download".into();
@@ -1213,14 +1426,14 @@ mod tests {
         blocks.push(ContentBlock::Link { url: asset.url.clone(), title: None });
         let mut omitted = vec![];
         let sanitized = sanitize_face(
-            &CardFace { title: "Title".into(), subtitle: Some("Subtitle".into()), blocks },
+            &CardFace { title: title.clone(), title_lang: title_lang.clone(), title_pronunciation_audio: None, subtitle: Some("Subtitle".into()), blocks },
             &SnapshotPrivacy::new(HashSet::from([asset.url.clone(), asset.key.clone()]), None).unwrap(),
             &mut omitted,
         )
         .unwrap();
         assert_eq!(
             sanitized[..2],
-            [PublicBlock::Text { text: "Title".into() }, PublicBlock::Text { text: "Subtitle".into() }]
+            [card.front[0].clone(), PublicBlock::Text { text: "Subtitle".into(), lang: None, title_lang: None, pronunciation_audio: None }]
         );
         assert_eq!(sanitized[2..], public);
         assert_eq!(omitted, ["private reference", "image", "link"]);

@@ -48,8 +48,19 @@
     "CommunityBgmPreset": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityBlock": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityBlockedAuthorsPage": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityCardReportGroup": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityCardReportsPage": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityCardTarget": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityDeckNotice": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityDiffEntry": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityDiffExcerpt": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityDiffField": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityDiffFieldName": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityDiffKind": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityFork": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityForkDiff": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityForkDiffQuery": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityForkOverlap": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityForkReceipt": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityForkUpdate": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityForkUpdateReceipt": "server/crates/memoswish-protocol/src/community.rs",
@@ -57,6 +68,7 @@
     "CommunityHide": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityLicense": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityListQuery": "server/crates/memoswish-protocol/src/community.rs",
+    "CommunityOverlapDeck": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityPreview": "server/crates/memoswish-protocol/src/feed.rs",
     "CommunityProposalPreview": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityProposalReceipt": "server/crates/memoswish-protocol/src/community.rs",
@@ -138,6 +150,7 @@
     "PublicAuthor": "server/crates/memoswish-protocol/src/community.rs",
     "PublicBlock": "server/crates/memoswish-protocol/src/community.rs",
     "PublicCardSnapshot": "server/crates/memoswish-protocol/src/community.rs",
+    "PublicCatalogMatch": "server/crates/memoswish-protocol/src/community.rs",
     "PublicCatalogPage": "server/crates/memoswish-protocol/src/community.rs",
     "PublicCatalogQuery": "server/crates/memoswish-protocol/src/community.rs",
     "PublicDeckDetail": "server/crates/memoswish-protocol/src/community.rs",
@@ -147,6 +160,7 @@
     "PublicationTarget": "server/crates/memoswish-protocol/src/community.rs",
     "PublicationTargetPreview": "server/crates/memoswish-protocol/src/community.rs",
     "RegisterRequest": "server/crates/memoswish-protocol/src/server.rs",
+    "RegistrationConsent": "server/crates/memoswish-protocol/src/server.rs",
     "RejectedEvent": "server/crates/memoswish-protocol/src/feedback.rs",
     "ReportCreate": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "RetentionCommand": "server/crates/memoswish-protocol/src/learning_controls.rs",
@@ -260,6 +274,18 @@
       "GET",
       "/v1/cards/{card_id}",
       "get_card"
+    ],
+    [
+      "server/crates/memoswishd/src/api.rs",
+      "GET",
+      "/v1/cards/{id}/pronunciation/{revision}/{block}",
+      "crate :: server_speech :: workspace_track"
+    ],
+    [
+      "server/crates/memoswishd/src/api.rs",
+      "GET",
+      "/v1/cards/{id}/pronunciation/{revision}/{block}/{clip}",
+      "crate :: server_speech :: workspace_clip"
     ],
     [
       "server/crates/memoswishd/src/api.rs",
@@ -390,6 +416,12 @@
     [
       "server/crates/memoswishd/src/api.rs",
       "POST",
+      "/v1/cards/{id}/pronunciation/{revision}/{block}",
+      "crate :: server_speech :: workspace_track"
+    ],
+    [
+      "server/crates/memoswishd/src/api.rs",
+      "POST",
       "/v1/decks",
       "create_deck"
     ],
@@ -422,6 +454,12 @@
       "POST",
       "/v1/feedback",
       "feedback"
+    ],
+    [
+      "server/crates/memoswishd/src/api.rs",
+      "POST",
+      "/v1/media/pronunciation",
+      "upload_pronunciation"
     ],
     [
       "server/crates/memoswishd/src/api.rs",
@@ -480,8 +518,38 @@
     [
       "server/crates/memoswishd/src/community.rs",
       "GET",
+      "/v1/community/decks/{id}/versions/{version}/cards/{index}/pronunciation/{block}",
+      "crate :: server_speech :: public_track"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/decks/{id}/versions/{version}/cards/{index}/pronunciation/{block}/{clip}",
+      "crate :: server_speech :: public_clip"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/decks/{id}/versions/{version}/pronunciation/{clip}",
+      "public_pronunciation"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
       "/v1/community/feed",
       "feed"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/fork-diff",
+      "fork_diff"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/fork-overlap",
+      "fork_overlap"
     ],
     [
       "server/crates/memoswishd/src/community.rs",
@@ -494,6 +562,12 @@
       "GET",
       "/v1/community/hidden-decks",
       "hidden_decks"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/owner/card-reports",
+      "owner_card_reports"
     ],
     [
       "server/crates/memoswishd/src/community.rs",
@@ -536,6 +610,12 @@
       "POST",
       "/v1/community/approvals",
       "approve"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "POST",
+      "/v1/community/decks/{id}/versions/{version}/cards/{index}/pronunciation/{block}",
+      "crate :: server_speech :: public_track"
     ],
     [
       "server/crates/memoswishd/src/community.rs",

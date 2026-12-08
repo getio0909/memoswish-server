@@ -7,8 +7,27 @@ pub const SAMPLE_RATE: u32 = 22_050;
 
 /// 把 [-1, 1] 浮点样本编码为 16-bit PCM 单声道 WAV。
 pub fn encode_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
-    let data_len = (samples.len() * 2) as u32;
-    let mut out = Vec::with_capacity(44 + data_len as usize);
+    let mut out = pcm16_mono_header(samples.len() * 2, sample_rate);
+    for s in samples {
+        let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+// 保留供应商返回的整数采样值。
+pub(crate) fn wrap_pcm16_mono(pcm: &[u8], sample_rate: u32) -> memoswish_core::CoreResult<Vec<u8>> {
+    if pcm.is_empty() || !pcm.len().is_multiple_of(2) || pcm.len() > crate::tts::AUDIO_BYTES - 44 {
+        return Err(memoswish_core::CoreError::invalid("invalid raw PCM length"));
+    }
+    let mut out = pcm16_mono_header(pcm.len(), sample_rate);
+    out.extend_from_slice(pcm);
+    Ok(out)
+}
+
+fn pcm16_mono_header(bytes: usize, sample_rate: u32) -> Vec<u8> {
+    let data_len = bytes as u32;
+    let mut out = Vec::with_capacity(44 + bytes);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&(36 + data_len).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
@@ -22,10 +41,6 @@ pub fn encode_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     out.extend_from_slice(&16u16.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
-    for s in samples {
-        let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-        out.extend_from_slice(&v.to_le_bytes());
-    }
     out
 }
 

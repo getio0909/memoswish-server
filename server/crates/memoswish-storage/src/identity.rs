@@ -342,6 +342,9 @@ macro_rules! identity_impl {
                     }
                 } else {
                     let (t, u) = new_account.ok_or_else(|| CoreError::Forbidden("registration is closed".into()))?;
+                    if Self::privacy_active_policy_tx(&mut tx).await?.is_some_and(|p| p.hosted) {
+                        return Err(CoreError::Forbidden("registration is closed".into()));
+                    }
                     if let Some(email) = i.email.as_ref().filter(|_| i.email_verified) {
                         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE lower(email)=lower($1)")
                             .bind(email)

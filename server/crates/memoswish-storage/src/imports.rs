@@ -364,7 +364,7 @@ macro_rules! imports_impl {
                         memoswish_core::content_validation::validate_card(card)?;
                     }
                     let deck=&e.work.deck;
-                    let notice = Self::encode_deck_notices(e.work.community_notice, e.work.community_notices)?;
+                    let notice = Self::encode_owned_deck_metadata(e.work.community_notice, e.work.community_notices, &p.user_id)?;
                     sqlx::query("INSERT INTO decks(id,tenant_id,title,description,language,tags,created_at,community_notice) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(&deck.id).bind(tenant).bind(&deck.title).bind(&deck.description).bind(&deck.language).bind(Json(&deck.tags)).bind(($ts)(&deck.created_at)).bind(notice).execute(&mut *tx).await.map_err(db_error)?;
                     for c in &e.work.cards {
                         sqlx::query("INSERT INTO cards(id,tenant_id,deck_id,template,revision,body,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(&c.id).bind(tenant).bind(&c.deck_id).bind(&c.template).bind(i64::from(c.revision)).bind(Json(c)).bind(($ts)(&c.created_at)).bind(($ts)(&c.updated_at)).execute(&mut *tx).await.map_err(db_error)?;

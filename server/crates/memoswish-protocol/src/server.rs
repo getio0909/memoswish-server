@@ -39,6 +39,9 @@ pub struct ServerInfo {
     pub opaque_sessions: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_lifecycle: Option<bool>,
+    /// 启用社区逐卡提交路由时为 true，旧服务端可省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community_card_reports: Option<bool>,
     pub tts_engines: Vec<String>,
     #[serde(default)]
     pub oidc_providers: Vec<OidcProviderInfo>,
@@ -60,6 +63,18 @@ pub struct RegisterRequest {
     /// 新建租户名称；为空时使用 display_name。
     #[serde(default)]
     pub tenant_name: Option<String>,
+    // 仅托管开户需要。省略时旧客户端仍可连接自托管实例。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<RegistrationConsent>,
+}
+
+/// 显式接受的当前版本与选定的成年地区。空字段按未确认处理。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RegistrationConsent {
+    pub notice_version: String,
+    pub terms_version: String,
+    pub adult_region: String,
 }
 
 /// 登录 / 注册成功响应。

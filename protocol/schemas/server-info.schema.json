@@ -4,6 +4,13 @@
   "description": "`GET /v1/server-info` 响应：App 在“输入 Server URL”后首先调用。",
   "type": "object",
   "properties": {
+    "community_card_reports": {
+      "description": "启用社区逐卡提交路由时为 true，旧服务端可省略。",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "content_lifecycle": {
       "type": [
         "boolean",

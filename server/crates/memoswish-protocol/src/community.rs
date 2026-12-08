@@ -9,6 +9,15 @@ use serde::{Deserialize, Serialize};
 pub enum PublicBlock {
     Text {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(length(min = 1, max = 64))]
+        lang: Option<String>,
+        /// 卡面标题投影使用此字段，便于复制时与普通正文区分。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(length(min = 1, max = 64))]
+        title_lang: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pronunciation_audio: Option<crate::AssetRef>,
     },
     Code {
         language: String,
@@ -25,6 +34,11 @@ pub enum PublicBlock {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(length(min = 1, max = 64))]
+        lang: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pronunciation_audio: Option<crate::AssetRef>,
     },
     List {
         items: Vec<String>,
@@ -36,6 +50,26 @@ pub enum PublicBlock {
         header: Vec<String>,
         rows: Vec<Vec<String>>,
     },
+}
+
+impl PublicBlock {
+    pub fn pronunciation_audio(&self) -> Option<&crate::AssetRef> {
+        match self {
+            Self::Text { pronunciation_audio, .. } | Self::Quote { pronunciation_audio, .. } => {
+                pronunciation_audio.as_ref()
+            }
+            _ => None,
+        }
+    }
+
+    pub fn pronunciation_audio_mut(&mut self) -> Option<&mut crate::AssetRef> {
+        match self {
+            Self::Text { pronunciation_audio, .. } | Self::Quote { pronunciation_audio, .. } => {
+                pronunciation_audio.as_mut()
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -190,6 +224,15 @@ pub struct PublicDeckSummary {
     pub author: PublicAuthor,
     pub card_count: u32,
     pub added_by_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_match: Option<PublicCatalogMatch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PublicCatalogMatch {
+    pub matching_card_count: u32,
+    #[schemars(length(max = 3))]
+    pub snippets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -200,9 +243,12 @@ pub struct PublicDeckDetail {
     pub snapshot: PublicDeckSnapshot,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PublicCatalogQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 120))]
+    pub q: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,6 +273,10 @@ pub struct PublicCatalogPage {
 pub struct CommunitySourceCard {
     pub card_id: String,
     pub revision: u32,
+    /// 明确选入公开背面的源卡标签。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    pub public_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -304,6 +354,8 @@ pub struct CommunityForkUpdate {
     pub deck_id: String,
     pub public_deck_id: String,
     pub public_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -319,6 +371,84 @@ pub struct CommunityForkUpdateReceipt {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct CommunityForkDiffQuery {
+    pub deck_id: String,
+    pub public_deck_id: String,
+    pub public_version: u32,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommunityDiffKind {
+    Added,
+    Edited,
+    Archived,
+    KeptLocal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommunityDiffFieldName {
+    Front,
+    Back,
+    Language,
+    Tags,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityDiffExcerpt {
+    pub text: String,
+    pub code: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityDiffField {
+    pub field: CommunityDiffFieldName,
+    pub before: Vec<CommunityDiffExcerpt>,
+    pub after: Vec<CommunityDiffExcerpt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityDiffEntry {
+    pub kind: CommunityDiffKind,
+    pub title: Option<String>,
+    pub changes: Vec<CommunityDiffField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityForkDiff {
+    pub from_version: u32,
+    pub preview_token: String,
+    pub added: u32,
+    pub edited: u32,
+    pub archived: u32,
+    pub kept_local: u32,
+    pub unchanged: u32,
+    pub legacy_untracked: bool,
+    pub entries: Vec<CommunityDiffEntry>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityOverlapDeck {
+    pub deck_id: String,
+    pub title: String,
+    pub matching_cards: u32,
+    pub same_lineage: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityForkOverlap {
+    pub target_card_count: u32,
+    pub decks: Vec<CommunityOverlapDeck>,
+    pub scan_limited: bool,
+    pub more_matches: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CommunitySubscription {
     pub public_deck_id: String,
     pub subscribed: bool,
@@ -330,6 +460,46 @@ pub struct CommunityReport {
     pub public_deck_id: String,
     pub public_version: u32,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 500))]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityCardTarget {
+    pub public_deck_id: String,
+    pub public_version: u32,
+    pub card_id: String,
+}
+
+impl CommunityCardTarget {
+    pub fn card_id(index: usize) -> String {
+        format!("card-{}", index + 1)
+    }
+
+    pub fn card_index(id: &str) -> Option<usize> {
+        let ordinal = id.strip_prefix("card-")?;
+        if ordinal.starts_with('0') || ordinal.is_empty() || !ordinal.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        ordinal.parse::<usize>().ok()?.checked_sub(1)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityCardReportGroup {
+    pub target: CommunityCardTarget,
+    pub snapshot: PublicCardSnapshot,
+    pub categories: std::collections::BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommunityCardReportsPage {
+    pub groups: Vec<CommunityCardReportGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

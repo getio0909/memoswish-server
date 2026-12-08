@@ -11,6 +11,7 @@
       "back": {
         "blocks": [
           {
+            "lang": "en-US",
             "text": "It was pure serendipity that we met.",
             "type": "quote"
           },
@@ -66,7 +67,8 @@
           }
         ],
         "subtitle": "/ˌserənˈdɪpəti/",
-        "title": "serendipity"
+        "title": "serendipity",
+        "title_lang": "en-US"
       },
       "id": "0192f3a0-0000-7000-8000-000000000001",
       "language": "en-US",

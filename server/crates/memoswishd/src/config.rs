@@ -6,6 +6,7 @@ use anyhow::Context;
 use memoswish_content::AiExplainConfig;
 use memoswish_feed::FeedConfig;
 use memoswish_media::tts::command::CommandTtsConfig;
+use memoswish_media::tts::elevenlabs::ElevenLabsConfig;
 use memoswish_media::tts::http::HttpTtsConfig;
 use memoswish_protocol::DeploymentMode;
 use serde::{Deserialize, Serialize};
@@ -124,6 +125,8 @@ pub struct TtsConfig {
     pub commands: Vec<CommandTtsConfig>,
     /// 额外的 HTTP / 云端神经语音引擎。
     pub http: Vec<HttpTtsConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elevenlabs: Option<ElevenLabsConfig>,
 }
 
 /// MCP 配置。
@@ -190,7 +193,13 @@ impl Default for Config {
 
 impl Default for TtsConfig {
     fn default() -> Self {
-        Self { default_engine: "unconfigured".into(), auto_detect_espeak: false, commands: vec![], http: vec![] }
+        Self {
+            default_engine: "unconfigured".into(),
+            auto_detect_espeak: false,
+            commands: vec![],
+            http: vec![],
+            elevenlabs: None,
+        }
     }
 }
 
@@ -339,6 +348,7 @@ impl Config {
         c.smtp = c.smtp.redacted();
         c.tts.commands.clear();
         c.tts.http.clear();
+        c.tts.elevenlabs = None;
         c.admission.redis_url = c.admission.redis_url.map(|_| "***".into());
         c.oidc = c.oidc.redacted();
         for k in c.jwt_keys.values_mut() {

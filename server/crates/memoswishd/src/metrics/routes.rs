@@ -23,6 +23,7 @@ pub(super) const ROUTES: &[&str] = &[
     "/oauth/revoke",
     "/oauth/token",
     "/readyz",
+    "/signup",
     "/startupz",
     "/v1/account",
     "/v1/account/access/{kind}",

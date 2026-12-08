@@ -75,6 +75,7 @@ async fn fixture_with_community(
             email: "ada@example.com".into(),
             password: "password123".into(),
             display_name: "Ada <script>alert(1)</script>".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -251,6 +252,7 @@ async fn password_login_rejects_replacement_account(database_url: Option<String>
                     email: "ada@example.com".into(),
                     password: "replacement-password-456".into(),
                     display_name: "Replacement".into(),
+                    consent: None,
                     tenant_name: None,
                 })
                 .await
@@ -968,6 +970,7 @@ async fn tenant_isolation_and_current_role_downgrade() {
                 email: "other@example.com".into(),
                 password: "password123".into(),
                 display_name: "Other".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -1607,6 +1610,7 @@ async fn registered_learner_can_grant_and_revoke_mounted_workspace_after_legacy_
                 email: "member@example.com".into(),
                 password: "member-password".into(),
                 display_name: "Member".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await
@@ -1677,4 +1681,118 @@ async fn registered_learner_can_grant_and_revoke_mounted_workspace_after_legacy_
     assert_eq!(send(&f, account_request("DELETE", url)).await.0, StatusCode::NO_CONTENT);
     assert_eq!(mcp(&f, token, "deck_list", json!({})).await.0, StatusCode::UNAUTHORIZED);
     f.cleanup().await;
+}
+
+async fn signup_oauth_return(database_url: Option<String>) {
+    let base = "https://example.com/team/learn";
+    let mut f = fixture_with_oauth(
+        database_url.or_else(|| Some("sqlite::memory:".into())),
+        OAuthConfig {
+            enabled: true,
+            issuer: base.into(),
+            public_base_url: base.into(),
+            mcp_resource: format!("{base}/mcp"),
+            ..Default::default()
+        },
+    )
+    .await;
+    let policy = memoswish_protocol::examples::sample_privacy_policy();
+    f.st.repo.privacy_install_policy(&policy).await.unwrap();
+    f.st.services.auth = f.st.services.auth.with_privacy_policy(policy).unwrap();
+    f.oauth =
+        Arc::new(OAuthService::new(f.st.repo.clone(), f.st.services.auth.clone(), f.st.config.oauth.clone()).unwrap());
+    f.st.oauth = Some(f.oauth.clone());
+    f.app = crate::auth_defenses::test_router(f.st.clone());
+
+    let id = client(&f).await;
+    let original = start(&f, &id, "content:read").await;
+    let link = original.html.split_once("href=\"../signup?").unwrap().1.split('"').next().unwrap();
+    assert_eq!(link, format!("oauth={}", original.id));
+    assert!(!link.contains(&original.csrf));
+    let (status, headers, html) = send(&f, get(&format!("/signup?{link}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let get_value =
+        |name: &str| html.split_once(&format!("name=\"{name}\" value=\"")).unwrap().1.split('"').next().unwrap();
+    let csrf = get_value("csrf");
+    let oauth = get_value("oauth");
+    assert_eq!(oauth, original.id);
+    let signup_cookie = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+    let cookies = format!("{signup_cookie}; {}", original.cookie);
+    for (cookies, email) in [(signup_cookie, "other-browser@example.com"), (&cookies, "oauth-signup@example.com")] {
+        let (status, headers, body) = send(
+            &f,
+            post(
+                "/signup?lang=en",
+                &[
+                    ("csrf", csrf),
+                    ("oauth", oauth),
+                    ("email", email),
+                    ("password", "synthetic-password"),
+                    ("confirm_password", "synthetic-password"),
+                    ("display_name", "Learner"),
+                    ("notice", "yes"),
+                    ("notice_version", "notice-v1"),
+                    ("terms", "yes"),
+                    ("terms_version", "terms-v1"),
+                    ("adult", "yes"),
+                    ("adult_region", "example-region"),
+                ],
+                Some(cookies),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert!(headers.get(header::LOCATION).is_none());
+        if email == "other-browser@example.com" {
+            assert!(body.contains("start authorization again"));
+            assert!(!body.contains("oauth/authorize?"));
+            continue;
+        }
+        let query =
+            body.split_once("href=\"oauth/authorize?").unwrap().1.split('"').next().unwrap().replace("&amp;", "&");
+        let actual: std::collections::HashMap<_, _> =
+            url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+        let expected: std::collections::HashMap<_, _> = auth_params(&f, &id, "content:read").into_iter().collect();
+        assert_eq!(actual, expected);
+        let (status, headers, html) = send(&f, get(&format!("/oauth/authorize?{query}"))).await;
+        assert_eq!(status, StatusCode::OK);
+        let resumed = browser(&headers, html);
+        assert_ne!(resumed.csrf, original.csrf);
+        assert_ne!(resumed.cookie, original.cookie);
+        let (status, _, body) = send(
+            &f,
+            post(
+                "/oauth/login",
+                &[
+                    ("request_id", &resumed.id),
+                    ("csrf", &resumed.csrf),
+                    ("email", email),
+                    ("password", "synthetic-password"),
+                ],
+                Some(&resumed.cookie),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("授权客户端"));
+    }
+    f.cleanup().await;
+}
+
+#[tokio::test]
+async fn signup_oauth_return_requires_the_original_browser_and_preserves_pkce() {
+    signup_oauth_return(None).await;
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+#[ignore = "integration: requires PostgreSQL"]
+fn postgres_signup_oauth_return_preserves_original_client_and_pkce() {
+    memoswish_storage::pg_test_support::run_pg_test(|owner| async move {
+        let (fixture, url) = crate::feature_tests::postgres_database(&owner).await;
+        signup_oauth_return(Some(url)).await;
+        fixture.cleanup().await;
+    });
 }

@@ -24,8 +24,10 @@ pub mod oauth;
 #[cfg(feature = "outbound-tls")]
 pub mod outbound_tls;
 pub mod principal;
+pub mod pronunciation;
 pub mod rate_limit;
 pub mod repo;
+pub mod server_speech;
 pub mod store;
 pub mod tts;
 

@@ -29,6 +29,14 @@
       "format": "uint32",
       "minimum": 0
     },
+    "q": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 120,
+      "minLength": 1
+    },
     "tag": {
       "type": [
         "string",

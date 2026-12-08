@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) const FOLLOWED: &str = "EXISTS (SELECT 1 FROM community_subscriptions s WHERE s.user_id=$1
     AND s.public_deck_id=c.public_deck_id AND s.baseline_version<v.public_version)";
+const SUBSCRIBED: &str = "EXISTS (SELECT 1 FROM community_subscriptions s WHERE s.user_id=$1
+    AND s.public_deck_id=c.public_deck_id)";
 pub(super) const UNADDED: &str = "NOT EXISTS (SELECT 1 FROM community_additions a WHERE a.user_id=$1
     AND a.public_deck_id=c.public_deck_id)";
 
@@ -112,19 +114,35 @@ impl Repo {
                 "json_array_length(v.snapshot_json,'$.cards')",
             )
         };
+        // 比较主要语言，数据库参数只接受有限长的 ASCII 字母。
+        let preferred = req
+            .query
+            .preferred_community_language
+            .as_deref()
+            .and_then(|tag| tag.split('-').next())
+            .filter(|tag| (1..=8).contains(&tag.len()) && tag.bytes().all(|b| b.is_ascii_alphabetic()))
+            .map(str::to_ascii_lowercase);
         let matches = format!("{lang}=langs.value OR {lang} LIKE langs.value || '-%'");
         let sql = format!(
             "SELECT c.public_deck_id,v.public_version,{card_count} {PROJECTION}
             WHERE {VISIBILITY} AND v.public_version=c.current_version AND (({FOLLOWED}) OR (({UNADDED})
-            AND EXISTS (SELECT 1 FROM {accepted} WHERE langs.value='*' OR {matches})
-            AND NOT EXISTS (SELECT 1 FROM {excluded} WHERE {matches})))
-            ORDER BY CASE WHEN {FOLLOWED} THEN 0 ELSE 1 END,v.published_at_ms DESC,c.public_deck_id LIMIT $4"
+            AND ((
+                EXISTS (SELECT 1 FROM {accepted} WHERE langs.value='*' OR {matches})
+                AND NOT EXISTS (SELECT 1 FROM {excluded} WHERE {matches})
+            ) OR ($4 IS NOT NULL AND ({SUBSCRIBED})))))
+            ORDER BY CASE
+                WHEN {FOLLOWED} THEN 0
+                WHEN $4 IS NOT NULL AND ({SUBSCRIBED}) THEN 1
+                WHEN {lang}=$4 OR {lang} LIKE $4 || '-%' THEN 2
+                ELSE 3
+            END,v.published_at_ms DESC,c.public_deck_id LIMIT $5"
         );
         let n = req.query.limit.unwrap_or(50).clamp(1, 50) as usize;
         let rows: Vec<(String, i64, i64)> = sqlx::query_as(&sql)
             .bind(&p.user_id)
             .bind(json(&languages.accepted)?)
             .bind(json(&languages.excluded)?)
+            .bind(preferred)
             .bind((seen.len() + n) as i64)
             .fetch_all(&mut **tx)
             .await

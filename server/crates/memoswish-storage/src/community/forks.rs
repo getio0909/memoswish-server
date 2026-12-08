@@ -62,28 +62,34 @@ fn match_versions(
     new: &[PublicCardSnapshot],
     old_ids: &[String],
     new_ids: &[String],
-) -> Vec<Option<usize>> {
+) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut matches = vec![None; new.len()];
     let mut used = vec![false; old.len()];
     match_unique(&mut matches, &mut used, |i, j| old_ids.get(i).zip(new_ids.get(j)).is_some_and(|(a, b)| a == b));
     let legacy = |i, j| old_ids.get(i).is_none() || new_ids.get(j).is_none();
     match_unique(&mut matches, &mut used, |i, j| legacy(i, j) && old[i] == new[j]);
-    matches
+    // 含双向歧义的旧卡保留，不把学习历史绑定到任意候选。
+    let ambiguous = old.iter().enumerate().map(|(i, card)| {
+        !used[i] && new.iter().enumerate().any(|(j, candidate)| {
+            matches[j].is_none() && legacy(i, j) && card == candidate
+        })
+    }).collect();
+    (matches, ambiguous)
 }
 
 #[cfg(test)]
 #[test]
 fn legacy_matches_require_unique_equal_faces() {
     let card = |front: &str, back: &str| PublicCardSnapshot {
-        front: vec![PublicBlock::Text { text: front.into() }],
-        back: vec![PublicBlock::Text { text: back.into() }],
+        front: vec![PublicBlock::Text { text: front.into(), lang: None, title_lang: None, pronunciation_audio: None }],
+        back: vec![PublicBlock::Text { text: back.into(), lang: None, title_lang: None, pronunciation_audio: None }],
     };
     let old = [card("A", "one"), card("B", "two"), card("B", "two"), card("C", "four")];
     let new = [card("B", "two"), card("A", "changed"), card("C", "four")];
-    assert_eq!(match_versions(&old, &new, &[], &[]), [None, None, Some(3)]);
+    assert_eq!(match_versions(&old, &new, &[], &[]), (vec![None, None, Some(3)], vec![false, true, true, false]));
     let old_ids = ["a", "b", "c", "d"].map(String::from);
     let new_ids = ["c", "b", "a"].map(String::from);
-    assert_eq!(match_versions(&old, &new, &old_ids, &new_ids), [Some(2), Some(1), Some(0)]);
+    assert_eq!(match_versions(&old, &new, &old_ids, &new_ids), (vec![Some(2), Some(1), Some(0)], vec![false; 4]));
 }
 
 struct Projection<'a> {
@@ -142,16 +148,16 @@ impl<'a> Projection<'a> {
         })
     }
 
-    fn card(&self, index: usize, deck: &str, now: chrono::DateTime<Utc>) -> CoreResult<Card> {
-        let source = &self.snapshot.cards[index];
-        let card = Card {
+    fn card(&self, index: usize, tenant: &str, deck: &str, now: chrono::DateTime<Utc>) -> CoreResult<Card> {
+        let (front, back) = private_card_faces(&self.snapshot.cards[index], &self.snapshot.title)?;
+        let mut card = Card {
             id: new_id(),
             deck_id: deck.into(),
             revision: 1,
             template: "basic".into(),
             language: self.snapshot.language.clone(),
-            front: private_face(&source.front, &self.snapshot.title)?,
-            back: private_face(&source.back, "")?,
+            front,
+            back,
             tags: self.tags.clone(),
             content: Some(ContentMetadata {
                 observed_generation: None,
@@ -166,6 +172,9 @@ impl<'a> Projection<'a> {
             created_at: now,
             updated_at: now,
         };
+        for (_, asset) in memoswish_core::assets::card_asset_slots_mut(&mut card) {
+            *asset = tenant_reference(tenant, asset)?;
+        }
         validate_card(&card)?;
         Ok(card)
     }
@@ -209,9 +218,9 @@ impl Repo {
             return Ok(());
         }
         // 与卡片移动共用写事务，保留目标卡组已有的首要通知和其他来源。
-        let (primary, mut notices) = Self::stored_deck_notices_tx(tx, tenant, &card.deck_id).await?;
+        let mut metadata = Self::stored_deck_metadata_tx(tx, tenant, &card.deck_id).await?;
         for (digest, notice) in copied {
-            let stored = notices.entry(digest).or_insert_with(|| CommunityAttributionNotice {
+            let stored = metadata.versions.entry(digest).or_insert_with(|| CommunityAttributionNotice {
                 origins: vec![],
                 attribution: notice.attribution,
             });
@@ -222,7 +231,7 @@ impl Repo {
             }
         }
         sqlx::query("UPDATE decks SET community_notice=$1 WHERE tenant_id=$2 AND id=$3")
-            .bind(Self::encode_deck_notices(primary, notices)?)
+            .bind(json(&metadata)?)
             .bind(tenant)
             .bind(&card.deck_id)
             .execute(&mut **tx)
@@ -262,6 +271,44 @@ impl Repo {
                 .push_bind(tenant).push(" AND deck_id=").push_bind(deck).push(")");
         }
         query.build_query_as().fetch_all(&mut **tx).await.map_err(db)?.into_iter().map(notice).collect()
+    }
+
+    pub(crate) async fn verify_feed_report_targets(
+        tx: &mut Tx<'_>, tenant: &str, items: &mut [FeedItem],
+    ) -> CoreResult<()> {
+        let mut origins = HashMap::<(String, String, u32), Vec<&mut FeedItem>>::new();
+        for item in items {
+            // 副本来源只用于查找，报告目标必须匹配仓储中的卡片 ID 和投递修订。
+            item.community_report_target = None;
+            let card = &item.card;
+            let Some(value) = card.attributes.get("community_origin") else { continue };
+            if let Ok(origin) = serde_json::from_value::<CommunityFork>(value.clone()) {
+                origins.entry((card.deck_id.clone(), origin.public_deck_id, origin.public_version))
+                    .or_default().push(item);
+            }
+        }
+        for ((deck, id, version), related) in origins {
+            let maps: Vec<String> = sqlx::query_scalar(
+                "SELECT card_map_json FROM community_forks
+                 WHERE tenant_id=$1 AND deck_id=$2 AND public_deck_id=$3 AND public_version=$4 AND card_map_json IS NOT NULL
+                 UNION ALL SELECT card_map_json FROM community_fork_updates
+                 WHERE tenant_id=$1 AND deck_id=$2 AND public_deck_id=$3 AND public_version=$4",
+            )
+            .bind(tenant).bind(&deck).bind(&id).bind(i64::from(version))
+            .fetch_all(&mut **tx).await.map_err(crate::feed_issuance::db_error)?;
+            let [raw] = maps.as_slice() else { continue };
+            let map: CardMap = parse(raw)?;
+            for item in related {
+                let card = &item.card;
+                let Some(index) = map.iter().position(|binding| binding.as_ref()
+                    .is_some_and(|b| b.card_id == card.id && b.revision == card.revision))
+                else { continue };
+                item.community_report_target = Some(CommunityCardTarget {
+                    public_deck_id: id.clone(), public_version: version, card_id: CommunityCardTarget::card_id(index),
+                });
+            }
+        }
+        Ok(())
     }
 
     pub(crate) async fn hydrate_historical_fork_credits(&self, tenant: &str, cards: &mut [Card]) -> CoreResult<()> {
@@ -382,7 +429,7 @@ impl Repo {
         .map_err(db)?;
         let mut map: CardMap = Vec::with_capacity(s.cards.len());
         for i in 0..s.cards.len() {
-            let card = projection.card(i, &deck, now)?;
+            let card = projection.card(i, tenant, &deck, now)?;
             Self::insert_copy_card(tx, tenant, &card).await?;
             map.push(Some(Binding::from(&card)));
         }
@@ -404,7 +451,7 @@ impl Repo {
 }
 
 // 已有提案是旧版本的私有稳定身份来源，源账户擦除后自然退回卡面匹配。
-async fn source_ids(tx: &mut Tx<'_>, id: &str, version: u32, len: usize) -> CoreResult<Vec<String>> {
+pub(in super::super) async fn report_source_ids(tx: &mut Tx<'_>, id: &str, version: u32, len: usize) -> CoreResult<Vec<String>> {
     let receipt = if <Db as sqlx::Database>::NAME == "PostgreSQL" { "CAST(p.receipt_json AS JSONB)" } else { "p.receipt_json" };
     let sql = format!(
         "SELECT p.canonical_json FROM community_source_decks s
@@ -428,11 +475,6 @@ async fn source_ids(tx: &mut Tx<'_>, id: &str, version: u32, len: usize) -> Core
     }
 }
 
-async fn clean_card(tx: &mut Tx<'_>, tenant: &str, deck: &str, binding: &Binding) -> CoreResult<Option<Card>> {
-    let card = Repo::author_current(tx, tenant, &binding.card_id).await?;
-    Ok(card.filter(|c| c.deck_id == deck && c.revision == binding.revision && memoswish_core::content_lifecycle::published(c)))
-}
-
 async fn write_revision(tx: &mut Tx<'_>, tenant: &str, mut card: Card, old_revision: u32) -> CoreResult<Binding> {
     card.revision = next_revision(None, old_revision)?;
     let changed = sqlx::query(
@@ -454,37 +496,52 @@ async fn write_revision(tx: &mut Tx<'_>, tenant: &str, mut card: Card, old_revis
     Ok(Binding::from(&card))
 }
 
+async fn update_base(
+    tx: &mut Tx<'_>, tenant: &str, p: &Principal, q: &CommunityForkUpdate,
+) -> CoreResult<(PublicDeckDetail, u32, Option<String>)> {
+    let deck = &q.deck_id;
+    let id = &q.public_deck_id;
+    let target = Repo::visible_fork_source(tx, p, id, q.public_version).await?;
+    let (version, raw_map): (i64, Option<String>) = sqlx::query_as(
+        "SELECT f.public_version,f.card_map_json FROM community_forks f
+         JOIN decks d ON d.tenant_id=f.tenant_id AND d.id=f.deck_id
+         WHERE f.tenant_id=$1 AND f.deck_id=$2 AND f.public_deck_id=$3
+         UNION ALL
+         SELECT public_version,card_map_json FROM community_fork_updates
+         WHERE tenant_id=$1 AND deck_id=$2 AND public_deck_id=$3
+         ORDER BY public_version DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(deck)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .ok_or_else(missing)?;
+    let version = u32::try_from(version).map_err(CoreError::internal)?;
+    Ok((target, version, raw_map))
+}
+
+include!("fork_diff.rs");
+
 impl Repo {
+    pub(super) async fn find_fork_update_recording_source(
+        &self, tenant: &str, p: &Principal, q: &CommunityForkUpdate,
+    ) -> CoreResult<Option<PublicDeckDetail>> {
+        let mut tx = self.community_workspace(tenant, p, Access::ForkUpdate).await?;
+        let (target, version, _) = update_base(&mut tx, tenant, p, q).await?;
+        tx.commit().await.map_err(db)?;
+        Ok((q.public_version > version).then_some(target))
+    }
+
     pub(super) async fn apply_fork_update(
         &self, tenant: &str, p: &Principal, q: &CommunityForkUpdate, limit: Option<i64>,
-        public_base_url: Option<&str>,
+        public_base_url: Option<&str>, recordings_ready: bool,
     ) -> CoreResult<CommunityForkUpdateReceipt> {
         let mut tx = self.community_workspace(tenant, p, Access::ForkUpdate).await?;
         let deck = &q.deck_id;
         let id = &q.public_deck_id;
-        let target = Self::visible_detail(
-            &mut tx,
-            CatalogViewer::Account { user_id: &p.user_id },
-            id,
-            Some(q.public_version),
-        ).await?.ok_or_else(missing)?;
-        let (version, raw_map): (i64, Option<String>) = sqlx::query_as(
-            "SELECT f.public_version,f.card_map_json FROM community_forks f
-             JOIN decks d ON d.tenant_id=f.tenant_id AND d.id=f.deck_id
-             WHERE f.tenant_id=$1 AND f.deck_id=$2 AND f.public_deck_id=$3
-             UNION ALL
-             SELECT public_version,card_map_json FROM community_fork_updates
-             WHERE tenant_id=$1 AND deck_id=$2 AND public_deck_id=$3
-             ORDER BY public_version DESC LIMIT 1",
-        )
-        .bind(tenant)
-        .bind(deck)
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?
-        .ok_or_else(missing)?;
-        let version = u32::try_from(version).map_err(CoreError::internal)?;
+        let (target, version, raw_map) = update_base(&mut tx, tenant, p, q).await?;
         if q.public_version <= version {
             let raw: Option<String> = sqlx::query_scalar(
                 "SELECT receipt_json FROM community_fork_updates
@@ -505,75 +562,48 @@ impl Repo {
             return Ok(receipt);
         }
 
-        // 仅用于比对的旧版可已下架，响应只暴露新版回执及计数。
-        let previous: String = sqlx::query_scalar(
-            "SELECT snapshot_json FROM community_versions WHERE public_deck_id=$1 AND public_version=$2",
-        )
-        .bind(id)
-        .bind(i64::from(version))
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
-        let previous: PublicDeckSnapshot = parse(&previous)?;
-        let mut prior: CardMap = match raw_map {
-            Some(raw) => parse(&raw)?,
-            // 旧副本没有服务端卡片映射，卡片属性与历史正文不能证明其属于副本。
-            None => vec![None; previous.cards.len()],
-        };
-        if prior.len() != previous.cards.len() {
-            return Err(CoreError::internal("invalid community fork card map"));
+        if !recordings_ready && snapshot_recordings(&target.snapshot).next().is_some() {
+            return Err(CoreError::Conflict("pronunciation media has not been prepared".into()));
         }
-        let old_ids = source_ids(&mut tx, id, version, previous.cards.len()).await?;
-        let new_ids = source_ids(&mut tx, id, q.public_version, target.snapshot.cards.len()).await?;
-        let matches = match_versions(&previous.cards, &target.snapshot.cards, &old_ids, &new_ids);
         let projection = Projection::new(&target, public_base_url)?;
+        let mut plan = plan_update(&mut tx, tenant, q, version, raw_map, &projection).await?;
+        if q.preview_token.as_ref().is_some_and(|token| *token != plan.token) {
+            return Err(changed());
+        }
         let mut receipt = CommunityForkUpdateReceipt {
             deck_id: deck.clone(), public_deck_id: id.clone(), public_version: q.public_version,
             updated: 0, added: 0, archived: 0, kept_local: 0,
         };
         let now = Utc::now();
-        let mut map = Vec::with_capacity(matches.len());
-        for (index, previous_index) in matches.into_iter().enumerate() {
-            let desired = projection.card(index, deck, now)?;
-            let Some(binding) = previous_index.and_then(|i| prior[i].take()) else {
-                Self::insert_copy_card(&mut tx, tenant, &desired).await?;
-                receipt.added += 1;
-                map.push(Some(Binding::from(&desired)));
-                continue;
-            };
-            let Some(mut card) = clean_card(&mut tx, tenant, deck, &binding).await? else {
-                receipt.kept_local += 1;
-                map.push(Some(binding));
-                continue;
-            };
-            if card.front == desired.front && card.back == desired.back && card.language == desired.language
-                && card.tags == desired.tags
-            {
-                map.push(Some(binding));
-                continue;
+        for (index, change) in plan.changes {
+            match change {
+                Change::Add(card) => {
+                    Self::insert_copy_card(&mut tx, tenant, &card).await?;
+                    plan.map[index] = Some(Binding::from(&*card));
+                    receipt.added += 1;
+                }
+                Change::Edit(mut card, desired) => {
+                    let revision = card.revision;
+                    card.front = desired.front;
+                    card.back = desired.back;
+                    card.language = desired.language;
+                    card.tags = desired.tags;
+                    card.content = desired.content;
+                    card.attributes = desired.attributes;
+                    card.updated_at = now;
+                    plan.map[index] = Some(write_revision(&mut tx, tenant, *card, revision).await?);
+                    receipt.updated += 1;
+                }
+                Change::Archive(mut card) => {
+                    let revision = card.revision;
+                    // 归档将卡移出刷流，保留卡片身份、复习历史和重新发布能力。
+                    card.content.as_mut().ok_or_else(|| CoreError::internal("fork card metadata missing"))?.publication = "archived".into();
+                    card.updated_at = now;
+                    write_revision(&mut tx, tenant, *card, revision).await?;
+                    receipt.archived += 1;
+                }
+                Change::Keep(_) => receipt.kept_local += 1,
             }
-            let revision = card.revision;
-            card.front = desired.front;
-            card.back = desired.back;
-            card.language = desired.language;
-            card.tags = desired.tags;
-            card.content = desired.content;
-            card.attributes = desired.attributes;
-            card.updated_at = now;
-            map.push(Some(write_revision(&mut tx, tenant, card, revision).await?));
-            receipt.updated += 1;
-        }
-        for binding in prior.iter().flatten() {
-            let Some(mut card) = clean_card(&mut tx, tenant, deck, binding).await? else {
-                receipt.kept_local += 1;
-                continue;
-            };
-            let revision = card.revision;
-            // 仅社区归档保留了从刷流移除的卡及可见的历史。编辑器可重新发布。
-            card.content.as_mut().ok_or_else(|| CoreError::internal("fork card metadata missing"))?.publication = "archived".into();
-            card.updated_at = now;
-            write_revision(&mut tx, tenant, card, revision).await?;
-            receipt.archived += 1;
         }
         // 含归档的包只会更大；过滤归档仍超限时回滚本次更新。
         let exportable: i64 = sqlx::query_scalar(
@@ -602,7 +632,7 @@ impl Repo {
         .bind(id)
         .bind(i64::from(q.public_version))
         .bind(projection.attribution)
-        .bind(json(&map)?)
+        .bind(json(&plan.map)?)
         .bind(json(&receipt)?)
         .execute(&mut *tx)
         .await

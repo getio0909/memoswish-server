@@ -36,6 +36,7 @@ pub fn validate_timestamps(text: &str, words: &[WordTimestamp], duration_ms: u32
 
 pub mod command;
 pub mod disabled;
+pub mod elevenlabs;
 pub mod http;
 pub mod placeholder;
 

@@ -25,6 +25,7 @@ async fn compatibility_legacy_export_whitelists_and_excludes_credentials() {
             email: "export@example.com".into(),
             password: "compatibility-password".into(),
             display_name: "Export".into(),
+            consent: None,
             tenant_name: None,
         })
         .await

@@ -29,6 +29,15 @@ const POLICY_KEY: &str = "/learntok/shared/deployment-v4.resource-policy.sha256"
 const RESTORE_PLAN_FIXTURE_SCHEMA: &str = "
     DROP TABLE community_fork_updates;
     DROP INDEX community_forks_source;
+    DROP TABLE community_reports;
+    CREATE TABLE community_reports (
+        report_id TEXT NOT NULL UNIQUE,
+        user_id TEXT NOT NULL, public_deck_id TEXT NOT NULL, public_version BIGINT NOT NULL,
+        reason TEXT NOT NULL, created_at_ms BIGINT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'other' CHECK (category IN ('copyright','privacy','abuse','spam','unsafe','other')),
+        PRIMARY KEY (user_id, public_deck_id, public_version),
+        FOREIGN KEY (public_deck_id, public_version) REFERENCES community_versions(public_deck_id, public_version)
+    );
     DELETE FROM _sqlx_migrations WHERE version >= 43;
 ";
 
@@ -213,6 +222,11 @@ async fn sqlite_legacy_upgrade_publishes_policy_before_commit() {
     cfg.object_store.s3.secret_access_key = "test".into();
     let repo = memoswish_storage::sqlite::SqliteRepository::connect(&cfg.database_url()).await.unwrap();
     sqlx::raw_sql(&format!("{RESTORE_PLAN_FIXTURE_SCHEMA}
+        DROP TRIGGER community_search_insert;
+        DROP TRIGGER community_search_delete;
+        DROP TRIGGER community_search_update;
+        DROP TABLE community_search_fts;
+        DROP TABLE community_search_keys;
         ALTER TABLE community_forks RENAME TO community_forks_v44;
         CREATE TABLE community_forks (
             tenant_id TEXT NOT NULL, public_deck_id TEXT NOT NULL, public_version BIGINT NOT NULL CHECK (public_version > 0),
@@ -298,6 +312,8 @@ fn horizontal_bootstrap_and_role_isolation() {
         let legacy = fixture.repository(1).await.unwrap();
         sqlx::raw_sql(&format!(
             "{RESTORE_PLAN_FIXTURE_SCHEMA}
+            DROP INDEX community_search_gin;
+            DROP FUNCTION community_search_grams(TEXT);
             ALTER TABLE community_forks DROP COLUMN card_map_json;
             ALTER TABLE community_forks DROP CONSTRAINT community_forks_pkey;
             ALTER TABLE community_forks ADD PRIMARY KEY (tenant_id, public_deck_id, public_version);
@@ -534,6 +550,7 @@ fn horizontal_bootstrap_and_role_isolation() {
                 email: "roles@example.com".into(),
                 password: "password123".into(),
                 display_name: "Roles".into(),
+                consent: None,
                 tenant_name: None,
             })
             .await

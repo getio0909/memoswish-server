@@ -3,6 +3,19 @@
   "title": "CommunityReport",
   "type": "object",
   "properties": {
+    "card_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 500
+    },
     "public_deck_id": {
       "type": "string"
     },

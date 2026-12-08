@@ -50,6 +50,27 @@
         "pseudonym"
       ]
     },
+    "PublicCatalogMatch": {
+      "type": "object",
+      "properties": {
+        "matching_card_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "snippets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 3
+        }
+      },
+      "required": [
+        "matching_card_count",
+        "snippets"
+      ]
+    },
     "PublicDeckSummary": {
       "type": "object",
       "properties": {
@@ -85,6 +106,16 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "search_match": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublicCatalogMatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "tags": {
           "type": "array",

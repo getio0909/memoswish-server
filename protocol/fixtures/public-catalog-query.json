@@ -2,5 +2,6 @@
   "difficulty": "introductory",
   "language": "en",
   "limit": 5,
+  "q": "area",
   "tag": "geometry"
 }

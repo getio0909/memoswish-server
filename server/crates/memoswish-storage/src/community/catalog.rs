@@ -8,14 +8,17 @@ pub(super) const PROJECTION: &str = "FROM community_catalog c
 pub(super) const VISIBILITY:&str="c.visibility='published' AND c.taken_down=0 AND v.taken_down=0 AND a.banned=0
  AND NOT EXISTS (SELECT 1 FROM community_hidden_decks h WHERE h.user_id=$1 AND h.public_deck_id=c.public_deck_id)
  AND NOT EXISTS (SELECT 1 FROM community_blocked_authors b WHERE b.user_id=$1 AND b.public_author_id=c.public_author_id)";
-const FIELDS: &str = "SELECT c.public_deck_id,v.public_version,c.added_by_count,v.snapshot_json";
-type Record = (String, i64, i64, String);
+pub(super) const FIELDS: &str = "SELECT c.public_deck_id,v.public_version,c.added_by_count,v.snapshot_json";
+pub(super) type Record = (String, i64, i64, String);
 pub(super) fn detail((public_deck_id, version, added, snapshot): Record) -> CoreResult<PublicDeckDetail> {
+    let public_version = version.try_into().map_err(CoreError::internal)?;
+    let mut snapshot = parse(&snapshot)?;
+    memoswish_core::pronunciation::render_snapshot_recordings(&mut snapshot, &public_deck_id, public_version);
     Ok(PublicDeckDetail {
         public_deck_id,
-        public_version: version.try_into().map_err(CoreError::internal)?,
+        public_version,
         added_by_count: added.try_into().map_err(CoreError::internal)?,
-        snapshot: parse(&snapshot)?,
+        snapshot,
     })
 }
 pub(super) fn summary(d: PublicDeckDetail) -> PublicDeckSummary {
@@ -31,9 +34,10 @@ pub(super) fn summary(d: PublicDeckDetail) -> PublicDeckSummary {
         author: s.attribution.author,
         card_count: s.cards.len() as u32,
         added_by_count: d.added_by_count,
+        search_match: None,
     }
 }
-fn user(viewer: CatalogViewer<'_>) -> Option<&str> {
+pub(super) fn user(viewer: CatalogViewer<'_>) -> Option<&str> {
     match viewer {
         CatalogViewer::Anonymous => None,
         CatalogViewer::Account { user_id } => Some(user_id),
@@ -49,32 +53,59 @@ pub(super) fn limit(n: Option<u32>) -> CoreResult<usize> {
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Position {
     pub id: String,
-    version: u32,
-    index: usize,
+    pub(super) version: u32,
+    pub(super) index: usize,
 }
 impl Position {
     pub fn after(id: String) -> Self {
         Self { id, ..Default::default() }
     }
     pub fn decode(raw: Option<&str>, scope: &str) -> CoreResult<Self> {
-        let Some(raw) = raw else { return Ok(Self::default()) };
+        decode_cursor(raw, scope).map(Option::unwrap_or_default)
+    }
+    pub fn encode(&self, scope: &str) -> CoreResult<String> {
+        encode_cursor(self, scope)
+    }
+}
+
+pub(super) fn decode_cursor<T: DeserializeOwned + CursorPosition>(raw: Option<&str>, scope: &str) -> CoreResult<Option<T>> {
+        let Some(raw) = raw else { return Ok(None) };
         let invalid = || CoreError::invalid("invalid community cursor");
         if raw.len() > 1024 {
             return Err(invalid());
         }
         let bytes = hex::decode(raw).map_err(|_| invalid())?;
-        let (binding, p): (String, Self) = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if binding != scope || p.id.is_empty() {
+        let (binding, p): (String, T) = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if binding != scope || p.id().is_empty() {
             return Err(invalid());
         }
-        Ok(p)
-    }
-    pub fn encode(&self, scope: &str) -> CoreResult<String> {
-        Ok(hex::encode(json(&(scope, self))?))
+        Ok(Some(p))
+}
+pub(super) fn encode_cursor(position: &impl Serialize, scope: &str) -> CoreResult<String> {
+    Ok(hex::encode(json(&(scope, position))?))
+}
+pub(super) trait CursorPosition {
+    fn id(&self) -> &str;
+}
+impl CursorPosition for Position {
+    fn id(&self) -> &str {
+        &self.id
     }
 }
 pub(super) fn scope(kind: &str, data: impl Serialize) -> CoreResult<String> {
     Ok(sha256_hex(json(&(kind, data))?.as_bytes()))
+}
+
+pub(super) fn filters() -> &'static str {
+    if <Db as sqlx::Database>::NAME == "PostgreSQL" {
+        " AND (CAST($3 AS TEXT) IS NULL OR CAST(v.snapshot_json AS JSONB)->>'language'=$3)
+ AND (CAST($4 AS TEXT) IS NULL OR CAST(v.snapshot_json AS JSONB)->>'difficulty'=$4)
+ AND (CAST($5 AS TEXT) IS NULL OR (CAST(v.snapshot_json AS JSONB)->'tags') ? $5)"
+    } else {
+        " AND ($3 IS NULL OR json_extract(v.snapshot_json,'$.language')=$3)
+ AND ($4 IS NULL OR json_extract(v.snapshot_json,'$.difficulty')=$4)
+ AND ($5 IS NULL OR EXISTS (SELECT 1 FROM json_each(v.snapshot_json,'$.tags') WHERE value=$5))"
+    }
 }
 
 impl Repo {
@@ -113,18 +144,13 @@ impl Repo {
 #[async_trait]
 impl PublicCatalogRepo for Repo {
     async fn list(&self, account: &AccountPrincipal, q: &PublicCatalogQuery) -> CoreResult<PublicCatalogPage> {
+        if q.q.is_some() {
+            return self.search(CatalogViewer::Account { user_id: &account.user_id }, q).await;
+        }
         let scope = scope("catalog", (&account.user_id, &q.language, &q.difficulty, &q.tag))?;
         let pos = Position::decode(q.cursor.as_deref(), &scope)?;
         let n = limit(q.limit)?;
-        let filter = if <Db as sqlx::Database>::NAME == "PostgreSQL" {
-            " AND (CAST($3 AS TEXT) IS NULL OR CAST(v.snapshot_json AS JSONB)->>'language'=$3)
- AND (CAST($4 AS TEXT) IS NULL OR CAST(v.snapshot_json AS JSONB)->>'difficulty'=$4)
- AND (CAST($5 AS TEXT) IS NULL OR (CAST(v.snapshot_json AS JSONB)->'tags') ? $5)"
-        } else {
-            " AND ($3 IS NULL OR json_extract(v.snapshot_json,'$.language')=$3)
- AND ($4 IS NULL OR json_extract(v.snapshot_json,'$.difficulty')=$4)
- AND ($5 IS NULL OR EXISTS (SELECT 1 FROM json_each(v.snapshot_json,'$.tags') WHERE value=$5))"
-        };
+        let filter = filters();
         let sql = format!(
             "{FIELDS} {PROJECTION} WHERE {VISIBILITY} AND v.public_version=c.current_version AND c.public_deck_id>$2 {filter} ORDER BY c.public_deck_id LIMIT $6"
         );
@@ -146,6 +172,9 @@ impl PublicCatalogRepo for Repo {
             .map(|i| Position::after(i.public_deck_id.clone()).encode(&scope))
             .transpose()?;
         Ok(PublicCatalogPage { items, next_cursor })
+    }
+    async fn search(&self, viewer: CatalogViewer<'_>, q: &PublicCatalogQuery) -> CoreResult<PublicCatalogPage> {
+        self.search_catalog(viewer, q).await
     }
     async fn detail(
         &self,

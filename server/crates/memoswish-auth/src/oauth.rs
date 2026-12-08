@@ -255,17 +255,52 @@ impl OAuthService {
         self.repo.oauth_begin(&session, &r).await?;
         Ok((r, cookie, csrf))
     }
+    /// 从同一浏览器的未登录请求重建授权入口，丢弃过期或已登录的续接。
+    pub async fn signup_return(&self, id: &str, cookie: &str) -> CoreResult<String> {
+        let (request, browser) = self.bound_browser_request(id, cookie).await?;
+        if browser.user_id.is_some() {
+            return Err(denied());
+        }
+        let scope = request.scopes.join(" ");
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query.extend_pairs([
+            ("client_id", request.client_id.as_str()),
+            ("redirect_uri", request.redirect_uri.as_str()),
+            ("resource", request.resource.as_str()),
+            ("response_type", "code"),
+            ("scope", &scope),
+            ("code_challenge", request.challenge.as_str()),
+            ("code_challenge_method", "S256"),
+        ]);
+        if let Some(state) = &request.state {
+            query.append_pair("state", state);
+        }
+        Ok(format!("oauth/authorize?{}", query.finish()))
+    }
+
+    async fn bound_browser_request(
+        &self,
+        id: &str,
+        cookie: &str,
+    ) -> CoreResult<(AuthorizationRequest, BrowserSession)> {
+        let r = self.repo.oauth_request(id).await?.ok_or_else(denied)?;
+        if r.expires_at <= now() || !equal(&r.browser_hash, &digest(cookie)) {
+            return Err(denied());
+        }
+        let s = self.repo.oauth_browser(&r.browser_hash).await?.filter(|s| s.expires_at > now()).ok_or_else(denied)?;
+        Ok((r, s))
+    }
+
     pub async fn browser_request(
         &self,
         id: &str,
         cookie: &str,
         csrf: &str,
     ) -> CoreResult<(AuthorizationRequest, BrowserSession)> {
-        let r = self.repo.oauth_request(id).await?.ok_or_else(denied)?;
-        if r.expires_at <= now() || !equal(&r.browser_hash, &digest(cookie)) || !equal(&r.csrf_hash, &digest(csrf)) {
+        let (r, s) = self.bound_browser_request(id, cookie).await?;
+        if !equal(&r.csrf_hash, &digest(csrf)) {
             return Err(denied());
         }
-        let s = self.repo.oauth_browser(&r.browser_hash).await?.filter(|s| s.expires_at > now()).ok_or_else(denied)?;
         Ok((r, s))
     }
     pub async fn login(

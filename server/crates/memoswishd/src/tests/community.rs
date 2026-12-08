@@ -32,6 +32,18 @@ async fn community_guest_reads_under_mount_without_issuing_learning_events() {
     }
     assert!(!html.contains("<script"));
     assert_eq!(send(&app, get("/study/v1/community/decks")).await.0, StatusCode::UNAUTHORIZED);
+    let search = "/v1/community/decks?q=%E5%90%91%E4%B8%9C&limit=1";
+    let search = format!("/study{search}");
+    let (status, headers, wire) = send(&app, get(&search)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    let results: Value = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(results["items"][0]["public_deck_id"], "starter-grid-walk");
+    assert!(results["items"][0]["search_match"]["matching_card_count"].as_u64().unwrap() > 0);
+    assert_eq!(send(&app, get("/study/v1/community/decks?q=")).await.0, StatusCode::BAD_REQUEST);
+    let mut bad_credentials = get(&search);
+    bad_credentials.headers_mut().insert(header::AUTHORIZATION, "Bearer bad".parse().unwrap());
+    assert_eq!(send(&app, bad_credentials).await.0, StatusCode::UNAUTHORIZED);
     let feed = "/study/v1/community/feed?limit=1";
     let (status, _, wire) = send(&app, get(feed)).await;
     assert_eq!(status, StatusCode::OK);
@@ -49,6 +61,9 @@ async fn community_guest_reads_under_mount_without_issuing_learning_events() {
         }
     }
     assert!(limited);
+    let (status, headers, _) = send(&app, get(&search)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(headers.contains_key(header::RETRY_AFTER));
     assert_eq!(before, counts().await);
     pool.close().await;
     drop(app);
@@ -106,6 +121,7 @@ async fn publication_and_fork(database_url: Option<String>, independent_url: Opt
             email: "author@example.com".into(),
             password: "a sample phrase 123".into(),
             display_name: "张三".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -120,6 +136,7 @@ async fn publication_and_fork(database_url: Option<String>, independent_url: Opt
             email: "member@example.com".into(),
             password: "another sample phrase 123".into(),
             display_name: "Unlisted contributor".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -153,7 +170,12 @@ async fn publication_and_fork(database_url: Option<String>, independent_url: Opt
         card.front.blocks.push(ContentBlock::text(format!("Reference ({reference})")));
     }
     card.front.blocks.push(ContentBlock::text(download));
-    card.front.blocks.push(ContentBlock::Quote { text: format!("Private contributor {member_id}"), source: None });
+    card.front.blocks.push(ContentBlock::Quote {
+        text: format!("Private contributor {member_id}"),
+        source: None,
+        lang: None,
+        pronunciation_audio: None,
+    });
     let sentence = "这组卡片由张三整理，署名为「张三」。";
     card.back.blocks.push(ContentBlock::text(sentence));
     let later_download = "https://example.com/second-attachment";
@@ -522,6 +544,7 @@ async fn independent_upgrade(
             email: "remixer@example.com".into(),
             password: "another sample phrase 123".into(),
             display_name: "Remixer".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -597,10 +620,12 @@ async fn starter_round_trip(state: &AppState, app: &Router, tenant: &str, bearer
     let command = json!({"public_deck_id":id,"public_version":1});
     let attribution = fork_attribution(&detail);
     for expected in &public.cards {
-        let [PublicBlock::Text { text: title }] = expected.front.as_slice() else {
+        let [PublicBlock::Text { text: title, .. }] = expected.front.as_slice() else {
             panic!("expected starter question")
         };
-        let [PublicBlock::Text { text: answer }] = expected.back.as_slice() else { panic!("expected starter answer") };
+        let [PublicBlock::Text { text: answer, .. }] = expected.back.as_slice() else {
+            panic!("expected starter answer")
+        };
         let card = cards.iter().find(|card| &card.front.title == title).unwrap();
         assert_eq!(&card.back.title, answer);
         assert_eq!(card.attributes["community_attribution"], json!(attribution));
@@ -737,6 +762,8 @@ async fn community_rest_boundaries_require_first_party_credentials_except_guest_
         ("GET", "/v1/community/decks", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/decks/starter-grid-walk", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/feed", StatusCode::OK),
+        ("GET", "/v1/community/fork-diff", StatusCode::UNAUTHORIZED),
+        ("GET", "/v1/community/fork-overlap", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/forks/starter-grid-walk?deck_id=sample-copy", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/proposals", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/proposals/absent-proposal", StatusCode::UNAUTHORIZED),

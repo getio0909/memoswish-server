@@ -123,6 +123,7 @@ async fn asset_verify_accepts_hosted_policy_with_derived_urls() {
             email: "learner@example.com".into(),
             password: "synthetic-test-password".into(),
             display_name: "Test Learner".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -810,6 +811,7 @@ async fn signup_account_delete_cli_revokes_only_target_and_leaves_durable_erasur
         email: format!("{name}@example.com"),
         password: "synthetic-password".into(),
         display_name: name.into(),
+        consent: None,
         tenant_name: None,
     };
     let request = register("target");

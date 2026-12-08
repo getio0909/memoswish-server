@@ -44,6 +44,7 @@ async fn fixture_with_database(database_url: Option<String>) -> (AppState, std::
             email: "owner@example.com".into(),
             password: "password123".into(),
             display_name: "Owner".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -1152,6 +1153,7 @@ async fn s5_workspace_deletion_case(database_url: Option<String>) {
             email: "s5-other@example.com".into(),
             password: "password123".into(),
             display_name: "Other".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -1347,6 +1349,7 @@ async fn s5_opaque_lifecycle_case(database_url: Option<String>) {
             email: "s5-successor@example.com".into(),
             password: "password123".into(),
             display_name: "Successor".into(),
+            consent: None,
             tenant_name: None,
         })
         .await

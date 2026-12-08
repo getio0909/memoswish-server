@@ -16,6 +16,8 @@ pub enum CoreError {
     Invalid(String),
     #[error("workspace drafts require review")]
     CommunityDrafts(Vec<String>),
+    #[error("current registration policy required")]
+    RegistrationPolicyRequired,
     #[error("conflict: {0}")]
     Conflict(String),
     #[error("use LeaveWorkspace, DeleteWorkspace or CloseAccount")]
@@ -24,6 +26,10 @@ pub enum CoreError {
     SessionExpired,
     #[error("quota exceeded: {0}")]
     QuotaExceeded(String),
+    #[error("server speech daily account character cap reached")]
+    SpeechDailyCap,
+    #[error("server speech monthly deployment character cap reached")]
+    SpeechMonthlyCap,
     #[error("workspace storage quota exceeded")]
     StorageQuotaExceeded,
     #[error("speech is unconfigured; configure local eSpeak or explicitly select demo")]
@@ -81,9 +87,14 @@ impl CoreError {
                     "Review and publish these workspace drafts with card_publish, then retry with their new revisions: {cards}"
                 ).into();
             }
+            Self::RegistrationPolicyRequired => {
+                "Fetch the current policy from GET /v1/privacy/policy and confirm the privacy notice and terms before registering."
+            }
             Self::Conflict(_) => "resource conflict",
             Self::QuotaExceeded(_) => "quota exceeded",
             Self::StorageQuotaExceeded => "workspace storage quota exceeded",
+            Self::SpeechDailyCap => "server speech daily account character cap reached",
+            Self::SpeechMonthlyCap => "server speech monthly deployment character cap reached",
             Self::SpeechUnconfigured => {
                 "Speech is unconfigured. Configure local eSpeak or explicitly select a demo engine."
             }
@@ -109,9 +120,12 @@ impl CoreError {
             CoreError::Unauthorized(_) => "unauthorized",
             CoreError::Forbidden(_) => "forbidden",
             CoreError::Invalid(_) => "bad_request",
+            CoreError::RegistrationPolicyRequired => "registration_policy_required",
             CoreError::Conflict(_) | CoreError::CommunityDrafts(_) => "conflict",
             CoreError::QuotaExceeded(_) => "quota_exceeded",
             CoreError::StorageQuotaExceeded => "storage_quota_exceeded",
+            CoreError::SpeechDailyCap => "speech_daily_cap",
+            CoreError::SpeechMonthlyCap => "speech_monthly_cap",
             CoreError::SpeechUnconfigured => "speech_unconfigured",
             CoreError::SpeechEngineUnavailable => "speech_engine_unavailable",
             CoreError::SpeechVoiceUnavailable => "speech_voice_unavailable",
@@ -129,8 +143,14 @@ impl CoreError {
             CoreError::Unauthorized(_) => 401,
             CoreError::Forbidden(_) => 403,
             CoreError::Invalid(_) => 400,
-            CoreError::Conflict(_) | CoreError::CommunityDrafts(_) | CoreError::UseExplicitCommand => 409,
-            CoreError::QuotaExceeded(_) | CoreError::StorageQuotaExceeded => 429,
+            CoreError::Conflict(_)
+            | CoreError::CommunityDrafts(_)
+            | CoreError::UseExplicitCommand
+            | CoreError::RegistrationPolicyRequired => 409,
+            CoreError::QuotaExceeded(_)
+            | CoreError::StorageQuotaExceeded
+            | CoreError::SpeechDailyCap
+            | CoreError::SpeechMonthlyCap => 429,
             CoreError::SpeechUnconfigured
             | CoreError::SpeechEngineUnavailable
             | CoreError::SpeechVoiceUnavailable

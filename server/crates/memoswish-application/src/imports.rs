@@ -103,6 +103,7 @@ impl Services {
                     Some(existing) => existing,
                     None => {
                         let work = services.content.prepare_deck_pack(&p, pack, auto_tts)?;
+                        services.validate_import_recordings(&p, &work.cards).await?;
                         let limit = services.quota.card_write_limit(&p.tenant_id).await?;
                         control.begin_acceptance()?;
                         services.content.accept_import(&authority, &key, &fingerprint, &work, limit).await?

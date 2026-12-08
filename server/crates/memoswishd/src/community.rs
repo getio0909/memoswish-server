@@ -1,5 +1,5 @@
 //! 社区 HTTP 入口。访客只读取公共快照，账户操作要求第一方凭据。
-use crate::moderation::{block, blocked_authors, hidden_decks, hide, report};
+use crate::moderation::{block, blocked_authors, hidden_decks, hide, owner_card_reports, report};
 use crate::{
     api::{ApiErr, ApiResult, Auth},
     app::AppState,
@@ -28,6 +28,10 @@ pub struct CommunityConfig {
     pub public_base_url: Option<String>,
 }
 impl CommunityConfig {
+    pub(crate) fn routes_enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         if let Some(base) = &self.public_base_url {
             let url = url::Url::parse(base)?;
@@ -64,13 +68,22 @@ pub(crate) async fn initialize(state: &AppState) -> anyhow::Result<()> {
 }
 /// 参考条件：community.enabled 为 true。
 pub fn router(cfg: &CommunityConfig) -> Router<AppState> {
-    if !cfg.enabled {
+    if !cfg.routes_enabled() {
         return Router::new();
     }
     Router::new()
         .route("/v1/community/feed", get(feed))
         .route("/v1/community/decks", get(decks))
         .route("/v1/community/decks/{id}", get(deck))
+        .route("/v1/community/decks/{id}/versions/{version}/pronunciation/{clip}", get(public_pronunciation))
+        .route(
+            "/v1/community/decks/{id}/versions/{version}/cards/{index}/pronunciation/{block}",
+            get(crate::server_speech::public_track).post(crate::server_speech::public_track),
+        )
+        .route(
+            "/v1/community/decks/{id}/versions/{version}/cards/{index}/pronunciation/{block}/{clip}",
+            get(crate::server_speech::public_clip),
+        )
         .route("/v1/community/proposals", get(pending).post(propose))
         .route("/v1/community/proposals/{id}", get(proposal).delete(reject))
         .route("/v1/community/approvals", post(approve))
@@ -78,7 +91,10 @@ pub fn router(cfg: &CommunityConfig) -> Router<AppState> {
         .route("/v1/community/forks", post(fork))
         .route("/v1/community/forks/{id}", get(current_fork))
         .route("/v1/community/fork-updates", post(update_fork))
+        .route("/v1/community/fork-diff", get(fork_diff))
+        .route("/v1/community/fork-overlap", get(fork_overlap))
         .route("/v1/community/reports", post(report))
+        .route("/v1/community/owner/card-reports", get(owner_card_reports))
         .route("/v1/community/hidden-deck", put(hide))
         .route("/v1/community/blocked-author", put(block))
         .route("/v1/community/hidden-decks", get(hidden_decks))
@@ -93,6 +109,7 @@ pub fn router(cfg: &CommunityConfig) -> Router<AppState> {
         .layer(axum::extract::DefaultBodyLimit::max(128 * 1024))
         .layer(axum::middleware::from_fn(no_store))
 }
+
 async fn no_store(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let mut res = next.run(req).await;
     res.headers_mut().insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
@@ -243,10 +260,25 @@ async fn feed(
 }
 async fn decks(
     State(s): State<AppState>,
-    Account(a): Account,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     q: Params<PublicCatalogQuery>,
 ) -> ApiResult<Json<PublicCatalogPage>> {
-    Ok(Json(s.services.community().list(&a, &query(q)?).await?))
+    // 旧目录浏览仍需登录。带查询的请求共用匿名刷流的来源预算。
+    let has_session = headers.contains_key(header::AUTHORIZATION);
+    let q = query(q)?;
+    if q.q.is_some() {
+        let source = s.config.proxy_trust.source(Some(peer), &headers)?;
+        s.community_limiter.check(&source, 1.0).await?;
+        let account =
+            if has_session { Some(s.services.community_account(session_bearer(&headers)?).await?) } else { None };
+        let viewer =
+            account.as_ref().map_or(CatalogViewer::Anonymous, |a| CatalogViewer::Account { user_id: &a.user_id });
+        Ok(Json(s.services.community().search(viewer, &q).await?))
+    } else {
+        let account = s.services.community_account(session_bearer(&headers)?).await?;
+        Ok(Json(s.services.community().list(&account, &q).await?))
+    }
 }
 async fn deck(
     State(s): State<AppState>,
@@ -261,6 +293,29 @@ async fn deck(
             .ok_or_else(missing)?,
     ))
 }
+async fn public_pronunciation(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path((id, version, clip)): Path<(String, u32, String)>,
+) -> ApiResult<impl IntoResponse> {
+    let source = s.config.proxy_trust.source(Some(peer), &headers)?;
+    s.community_limiter.check(&source, 1.0).await?;
+    let account = if headers.contains_key(header::AUTHORIZATION) {
+        Some(s.services.community_account(session_bearer(&headers)?).await?)
+    } else {
+        None
+    };
+    let viewer = account.as_ref().map_or(CatalogViewer::Anonymous, |a| CatalogViewer::Account { user_id: &a.user_id });
+    let object = tokio::time::timeout(
+        memoswish_application::asset_delivery::DELIVERY_DEADLINE,
+        s.services.read_public_pronunciation(viewer, &id, version, &clip),
+    )
+    .await
+    .map_err(|_| CoreError::Unavailable("pronunciation delivery deadline exceeded".into()))??;
+    Ok(([(header::CONTENT_TYPE, object.mime), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into())], object.bytes))
+}
+
 async fn propose(
     State(s): State<AppState>,
     Auth(p): Auth,
@@ -308,8 +363,7 @@ async fn approve(
 ) -> ApiResult<Json<PublicDeckDetail>> {
     Ok(Json(
         s.services
-            .community()
-            .approve(&p.tenant_id, &p, &body(q)?, s.config.community.public_base_url.as_deref())
+            .approve_community_with_recordings(&p, &body(q)?, s.config.community.public_base_url.as_deref())
             .await?,
     ))
 }
@@ -322,8 +376,7 @@ async fn fork(
     let limit = s.services.quota.card_write_limit(&p.tenant_id).await?;
     Ok(Json(
         s.services
-            .community()
-            .fork(&p.tenant_id, &p, &command, limit, s.config.community.public_base_url.as_deref())
+            .fork_community_with_recordings(&p, &command, limit, s.config.community.public_base_url.as_deref())
             .await?,
     ))
 }
@@ -340,6 +393,27 @@ async fn current_fork(
 ) -> ApiResult<Json<Option<CommunityForkReceipt>>> {
     Ok(Json(s.services.community().current_fork(&p.tenant_id, &p, &id, query(q)?.deck_id.as_deref()).await?))
 }
+async fn fork_diff(
+    State(s): State<AppState>,
+    Auth(p): Auth,
+    q: Params<CommunityForkDiffQuery>,
+) -> ApiResult<Json<CommunityForkDiff>> {
+    Ok(Json(
+        s.services
+            .community()
+            .fork_diff(&p.tenant_id, &p, &query(q)?, s.config.community.public_base_url.as_deref())
+            .await?,
+    ))
+}
+
+async fn fork_overlap(
+    State(s): State<AppState>,
+    Auth(p): Auth,
+    q: Params<CommunityFork>,
+) -> ApiResult<Json<CommunityForkOverlap>> {
+    Ok(Json(s.services.community().fork_overlap(&p.tenant_id, &p, &query(q)?).await?))
+}
+
 async fn update_fork(
     State(s): State<AppState>,
     Auth(p): Auth,
@@ -349,8 +423,7 @@ async fn update_fork(
     let limit = s.services.quota.card_write_limit(&p.tenant_id).await?;
     Ok(Json(
         s.services
-            .community()
-            .update_fork(&p.tenant_id, &p, &command, limit, s.config.community.public_base_url.as_deref())
+            .update_community_with_recordings(&p, &command, limit, s.config.community.public_base_url.as_deref())
             .await?,
     ))
 }
@@ -398,8 +471,8 @@ fn escape(v: &str) -> String {
 }
 fn block_text(b: &PublicBlock) -> String {
     match b {
-        PublicBlock::Text { text } => text.clone(),
-        PublicBlock::Quote { text, source } => {
+        PublicBlock::Text { text, .. } => text.clone(),
+        PublicBlock::Quote { text, source, .. } => {
             [Some(text.as_str()), source.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n")
         }
         PublicBlock::Math { latex, .. } => latex.clone(),
@@ -426,6 +499,12 @@ async fn share(State(s): State<AppState>, headers: HeaderMap, Path(id): Path<Str
             for block in face {
                 cards.push_str(&escape(&block_text(block)));
                 cards.push('\n');
+                if let Some(asset) = block.pronunciation_audio() {
+                    cards.push_str(&format!(
+                        "<audio controls preload=\"none\" src=\"{}\"></audio>\n",
+                        escape(&format!("..{}", asset.url))
+                    ));
+                }
             }
             cards.push_str("</pre>");
         }
@@ -455,7 +534,7 @@ async fn share(State(s): State<AppState>, headers: HeaderMap, Path(id): Path<Str
         [
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+                "default-src 'none'; media-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
             ),
             (header::REFERRER_POLICY, "no-referrer"),
         ],

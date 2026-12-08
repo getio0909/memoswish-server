@@ -84,6 +84,28 @@ fn compatibility_lifecycle_extensions_preserve_missing_null_and_explicit_default
 }
 
 #[test]
+fn card_report_metadata_is_additive_and_never_decoded_from_attributes() {
+    let fixtures: BTreeMap<_, _> = examples::all_fixtures().into_iter().collect();
+    let item = &fixtures["mixed-feed-page"]["items"][0];
+    let mut legacy_item = item.clone();
+    let target = legacy_item.as_object_mut().unwrap().remove("community_report_target").unwrap();
+    assert_eq!(item["card"], legacy_item["card"]);
+    let mut legacy_card = legacy_item["card"].clone();
+    legacy_card["attributes"] = json!({ "community_report_target": target });
+    legacy_item["card"] = legacy_card;
+    assert!(serde_json::from_value::<FeedItem>(legacy_item).unwrap().community_report_target.is_none());
+
+    let mut legacy_info = fixtures["server-info"].clone();
+    legacy_info["protocol_version"] = json!("2.27.0");
+    legacy_info.as_object_mut().unwrap().remove("community_card_reports");
+    let decoded = serde_json::from_value::<ServerInfo>(legacy_info.clone()).unwrap();
+    assert_eq!(decoded.community_card_reports, None);
+    assert_eq!(serde_json::to_value(decoded).unwrap(), legacy_info);
+    assert_eq!(fixtures["server-info"]["community_card_reports"], false);
+    assert_eq!(fixtures["server-info-oidc"]["community_card_reports"], true);
+}
+
+#[test]
 fn compatibility_all_current_fixtures_have_typed_roundtrip_and_recursive_schema() {
     let fixtures: BTreeMap<_, _> = examples::all_fixtures().into_iter().collect();
     assert_eq!(fixtures.len(), examples::all_fixtures().len(), "duplicate fixture identifier");
@@ -97,7 +119,7 @@ fn compatibility_all_current_fixtures_have_typed_roundtrip_and_recursive_schema(
             let raw = fixtures[$name].clone();
             roundtrip::<$ty>(raw.clone());
             let schema_name = match $name {
-                "deck-pack-community" => "deck-pack", "card-rich" => "card", "server-info-oidc" => "server-info", "feed-query-community" | "feed-query-legacy" => "feed-query",
+                "deck-pack-community" => "deck-pack", "card-rich" | "card-recorded" => "card", "public-deck-snapshot-recorded" => "public-deck-snapshot", "server-info-oidc" => "server-info", "feed-query-community" | "feed-query-legacy" => "feed-query",
                 "retention-command-absent" | "retention-command-reset" => "retention-command", n => n,
             };
             validator(&schemas[schema_name]).unwrap().validate(&raw).unwrap();
@@ -106,6 +128,8 @@ fn compatibility_all_current_fixtures_have_typed_roundtrip_and_recursive_schema(
     cases! {
         DeckPack => "deck-pack-community",
         PublicDeckSnapshot => "public-deck-snapshot",
+        PublicDeckSnapshot => "public-deck-snapshot-recorded",
+        Card => "card-recorded",
         PublicDeckDetail => "public-deck-detail",
         PublicCatalogQuery => "public-catalog-query",
         PublicCatalogPage => "public-catalog-page",
@@ -118,6 +142,9 @@ fn compatibility_all_current_fixtures_have_typed_roundtrip_and_recursive_schema(
         CommunityForkReceipt => "community-fork-receipt",
         CommunityForkUpdate => "community-fork-update",
         CommunityForkUpdateReceipt => "community-fork-update-receipt",
+        CommunityForkOverlap => "community-fork-overlap",
+        CommunityForkDiff => "community-fork-diff",
+        CommunityForkDiffQuery => "community-fork-diff-query",
         CommunityListQuery => "community-list-query",
         CommunitySubscriptionsPage => "community-subscriptions-page",
         CommunityAuthorProfile => "community-author-profile",
@@ -126,6 +153,8 @@ fn compatibility_all_current_fixtures_have_typed_roundtrip_and_recursive_schema(
         CommunityBlockedAuthorsPage => "community-blocked-authors-page",
         CommunitySubscription => "community-subscription",
         CommunityReport => "community-report",
+        CommunityReport => "community-card-report",
+        CommunityCardReportsPage => "community-card-reports-page",
         CommunityHide => "community-hide",
         CommunityBlock => "community-block",
         AccountFeedPreferences => "account-feed-preferences",
@@ -586,4 +615,57 @@ fn media_extensions_preserve_omission_and_unknown_quality() {
     let card = examples::sample_media_card();
     roundtrip::<Card>(serde_json::to_value(&card).unwrap());
     assert_eq!(card.tts.unwrap().alignment_quality, Some(AlignmentQuality::Estimated));
+}
+
+#[test]
+fn compatibility_catalog_search_fields_are_additive_and_bounded() {
+    let fixtures: BTreeMap<_, _> = examples::all_fixtures().into_iter().collect();
+    let mut legacy_query = fixtures["public-catalog-query"].clone();
+    legacy_query.as_object_mut().unwrap().remove("q");
+    roundtrip::<PublicCatalogQuery>(legacy_query);
+
+    let mut legacy_page = fixtures["public-catalog-page"].clone();
+    legacy_page["items"][0].as_object_mut().unwrap().remove("search_match");
+    roundtrip::<PublicCatalogPage>(legacy_page);
+
+    let mut legacy_proposal = fixtures["community-proposal-request"].clone();
+    legacy_proposal["cards"][0].as_object_mut().unwrap().remove("public_tags");
+    roundtrip::<CommunityProposalRequest>(legacy_proposal.clone());
+    legacy_proposal["cards"][0]["public_tags"] = json!(["cmd:find"]);
+    roundtrip::<CommunityProposalRequest>(legacy_proposal);
+
+    let schema = serde_json::to_value(schemars::schema_for!(PublicCatalogQuery)).unwrap();
+    let check = validator(&schema).unwrap();
+    assert!(check.is_valid(&json!({"q":"查找"})));
+    assert!(!check.is_valid(&json!({"q":"中".repeat(121)})));
+    assert!(!check.is_valid(&json!({"q":""})));
+    let schema = serde_json::to_value(schemars::schema_for!(PublicCatalogPage)).unwrap();
+    let check = validator(&schema).unwrap();
+    let mut invalid = fixtures["public-catalog-page"].clone();
+    invalid["items"][0]["search_match"]["snippets"] = json!(["1", "2", "3", "4"]);
+    assert!(!check.is_valid(&invalid));
+}
+
+#[test]
+fn compatibility_pronunciation_fields_are_optional_and_bounded() {
+    let mut card = serde_json::to_value(examples::sample_card()).unwrap();
+    assert_eq!(card["front"]["title_lang"], "en-US");
+    assert_eq!(card["back"]["blocks"][0]["lang"], "en-US");
+    card["front"]["blocks"][0]["lang"] = json!("en-GB");
+    roundtrip::<Card>(card.clone());
+    let schema = serde_json::to_value(schemars::schema_for!(Card)).unwrap();
+    let check = validator(&schema).unwrap();
+    assert!(check.is_valid(&card));
+    card["front"]["title_lang"] = json!("x".repeat(65));
+    assert!(!check.is_valid(&card));
+    card["front"].as_object_mut().unwrap().remove("title_lang");
+    card["front"]["blocks"][0].as_object_mut().unwrap().remove("lang");
+    card["back"]["blocks"][0].as_object_mut().unwrap().remove("lang");
+    assert!(check.is_valid(&card));
+    roundtrip::<Card>(card);
+
+    let public = json!({"type":"text", "text":"example", "lang":"en-GB"});
+    roundtrip::<PublicBlock>(public);
+    let older = json!({"type":"text", "text":"example"});
+    roundtrip::<PublicBlock>(older);
 }

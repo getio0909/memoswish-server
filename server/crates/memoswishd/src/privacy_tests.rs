@@ -23,35 +23,30 @@ async fn send(st: &AppState, method: &str, path: &str, token: Option<&str>, body
 #[tokio::test]
 async fn privacy_routes_and_delegated_enforcement() {
     let dir = std::env::temp_dir().join(format!("memoswish-privacy-{}", memoswish_core::ids::new_id()));
-    let st = AppState::build(Config {
+    let mut st = AppState::build(Config {
         data_dir: dir.clone(),
+        database_url: Some("sqlite::memory:".into()),
         mode: memoswish_protocol::DeploymentMode::MultiTenant,
         registration_open: true,
-        privacy: memoswish_protocol::examples::sample_privacy_policy(),
         ..Default::default()
     })
     .await
     .unwrap();
-    // 已有账户由测试运营方预置；公开托管开户仍被关闭。
-    let provisioner = memoswish_auth::AuthService::new(
-        st.repo.clone(),
-        memoswish_auth::AuthConfig {
-            mode: memoswish_protocol::DeploymentMode::MultiTenant,
-            jwt_secret: "privacy-fixture-signing-key-32-bytes".into(),
-            jwt_ttl_secs: 3600,
-            registration_open: true,
-        },
-    )
-    .unwrap();
-    provisioner
+    st.services
+        .auth
         .register(&memoswish_protocol::RegisterRequest {
             email: "privacy@example.invalid".into(),
             password: "privacy-password123".into(),
             display_name: "Privacy".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
         .unwrap();
+    // 既有账户切换到托管策略后仍能登录，确认之前业务入口保持关闭。
+    let policy = memoswish_protocol::examples::sample_privacy_policy();
+    st.repo.privacy_install_policy(&policy).await.unwrap();
+    st.services.auth = st.services.auth.with_privacy_policy(policy).unwrap();
     let jwt = st
         .services
         .auth
@@ -88,7 +83,7 @@ async fn privacy_routes_and_delegated_enforcement() {
     }
     assert_eq!(send(&st, "GET", "/v1/feed", Some(&jwt), Value::Null).await.0, StatusCode::OK);
     assert_eq!(send(&st,"POST","/v1/privacy/state",Some(&jwt),json!({"expected_revision":state["revision"],"kind":"notice","version":"notice-v1","decision":true,"user_id":"someone-else"})).await.0,StatusCode::BAD_REQUEST);
-    assert!(!st.services.auth.registration_open());
+    assert!(st.services.auth.registration_open());
     let p = st.services.auth.authenticate(Some(&jwt)).await.unwrap();
     let token = st.services.auth.create_api_token(&p, "privacy test", vec!["*".into()], None).await.unwrap();
     assert_eq!(send(&st,"POST","/v1/privacy/state",Some(&token.plaintext),json!({"expected_revision":state["revision"],"kind":"external_ai","version":"provider-policy-v1","decision":true})).await.0,StatusCode::FORBIDDEN);
@@ -108,20 +103,10 @@ async fn privacy_routes_and_delegated_enforcement() {
 }
 
 #[tokio::test]
-async fn hosted_signup_cannot_persist_identity_before_eligibility() {
+async fn hosted_signup_privacy_requires_multi_tenant_mode() {
     let dir = std::env::temp_dir().join(format!("memoswish-privacy-signup-{}", memoswish_core::ids::new_id()));
-    let st = AppState::build(Config {
-        data_dir: dir.clone(),
-        mode: memoswish_protocol::DeploymentMode::MultiTenant,
-        registration_open: true,
-        seed_demo: false,
-        privacy: memoswish_protocol::examples::sample_privacy_policy(),
-        ..Default::default()
-    })
-    .await
-    .unwrap();
     let invalid = AppState::build(Config {
-        data_dir: dir.join("invalid-hosted"),
+        data_dir: dir.clone(),
         privacy: memoswish_protocol::examples::sample_privacy_policy(),
         ..Default::default()
     })
@@ -129,14 +114,7 @@ async fn hosted_signup_cannot_persist_identity_before_eligibility() {
     .err()
     .unwrap();
     assert!(invalid.to_string().contains("hosted privacy enforcement requires authenticated multi-tenant mode"));
-    let body = json!({"email":"unknown-age@example.invalid","password":"password123","display_name":"Unknown"});
-    for uri in ["/v1/auth/register", "/v1/auth/sessions/register"] {
-        assert_eq!(send(&st, "POST", uri, None, body.clone()).await.0, StatusCode::FORBIDDEN);
-    }
-    // OIDC 账户自动创建也调用同一个 registration_open 判定。
-    assert!(!st.services.auth.registration_open());
-    assert!(st.repo.account_by_email("unknown-age@example.invalid").await.unwrap().is_none());
-    crate::runtime::cleanup_test_app(dir, &[&st]).await;
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 pub(crate) async fn get_raw(st: &AppState, path: &str) -> (StatusCode, axum::http::HeaderMap, String) {
@@ -225,6 +203,7 @@ async fn external_ai_disclosure_follows_paid_request_admission() {
             email: "learner@example.com".into(),
             password: "synthetic-test-password".into(),
             display_name: "Learner".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -450,10 +429,10 @@ async fn diagnostic_disclosure_uses_recipient_version_and_execution_role() {
 async fn registration_disclosure_follows_the_register_route() {
     use memoswish_auth::{AuthConfig, AuthService};
 
-    let cfg = disclosure_config();
+    let cfg = Config { database_url: Some("sqlite::memory:".into()), ..disclosure_config() };
     let dir = cfg.data_dir.clone();
     let st = AppState::assemble(cfg).await.unwrap();
-    for (hosted, configured, enabled) in [(false, false, false), (true, true, false), (false, true, true)] {
+    for (hosted, configured, enabled) in [(false, false, false), (true, true, true), (false, true, true)] {
         let mut state = st.clone();
         let mut policy = st.config.effective_privacy_policy();
         policy.hosted = hosted;
@@ -483,7 +462,12 @@ async fn registration_disclosure_follows_the_register_route() {
             }),
         )
         .await;
-        assert_eq!(status, if enabled { StatusCode::OK } else { StatusCode::FORBIDDEN });
+        let expected = match (hosted, enabled) {
+            (true, true) => StatusCode::CONFLICT,
+            (false, true) => StatusCode::OK,
+            _ => StatusCode::FORBIDDEN,
+        };
+        assert_eq!(status, expected);
     }
     crate::runtime::cleanup_test_app(dir, &[&st]).await;
 }
@@ -547,37 +531,27 @@ async fn hosted_legacy_export_filters_members_and_full_export_preserves_standalo
 
     let dir = std::env::temp_dir().join(format!("memoswish-legal-export-{}", new_id()));
     let privacy = sample_community_privacy();
-    let st = AppState::build(Config {
+    let config = Config {
         data_dir: dir.clone(),
         mode: DeploymentMode::MultiTenant,
-        privacy: privacy.clone(),
-        legal: sample_community_legal_config("https://community.example.com"),
+        registration_open: true,
         seed_demo: false,
         ..Default::default()
-    })
-    .await
-    .unwrap();
-    // 直接预置已存在的工作区，沿用托管部署的实际登录、准入、学习和导出入口。
-    let provisioner = memoswish_auth::AuthService::new(
-        st.repo.clone(),
-        memoswish_auth::AuthConfig {
-            mode: DeploymentMode::MultiTenant,
-            jwt_secret: "privacy-fixture-signing-key-32-bytes".into(),
-            jwt_ttl_secs: 3600,
-            registration_open: true,
-        },
-    )
-    .unwrap();
-    provisioner
+    };
+    let legacy = AppState::build(config.clone()).await.unwrap();
+    legacy
+        .services
+        .auth
         .register(&RegisterRequest {
             email: "owner@example.com".into(),
             password: "fixture-password123".into(),
             display_name: "Owner".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
         .unwrap();
-    let owner = st.repo.find_user_by_email("owner@example.com").await.unwrap().unwrap();
+    let owner = legacy.repo.find_user_by_email("owner@example.com").await.unwrap().unwrap();
     let member = UserRecord {
         id: new_id(),
         email: "learner@example.com".into(),
@@ -585,7 +559,18 @@ async fn hosted_legacy_export_filters_members_and_full_export_preserves_standalo
         role: Role::Learner,
         ..owner.clone()
     };
-    st.repo.insert_user(&member).await.unwrap();
+    legacy.repo.insert_user(&member).await.unwrap();
+    drop(legacy);
+
+    // 在启用托管策略前创建账户，随后使用同一数据库验证旧账户的登录、学习和导出。
+    let st = AppState::build(Config {
+        privacy: privacy.clone(),
+        legal: sample_community_legal_config("https://community.example.com"),
+        registration_open: false,
+        ..config
+    })
+    .await
+    .unwrap();
     let mut card = examples::sample_card();
     card.tts = None;
     card.bgm = None;
@@ -761,7 +746,7 @@ async fn legal_pages_and_privacy_metadata_serve_anonymously_with_subpath() {
     assert_eq!(meta["retention"]["erasure_target_days"], 30);
     assert_eq!(meta["retention"]["feed_page_receipt_hours"], 24);
     assert_eq!(meta["shutdown_notice_days"], 14);
-    assert_eq!(meta["registration_open"], false);
+    assert_eq!(meta["registration_open"], true);
     assert_eq!(meta["eligibility"]["age_verification_method"], "self_assertion");
     assert_eq!(
         meta["retention"]["operator_target_fields"],
@@ -846,7 +831,7 @@ async fn legal_pages_and_privacy_metadata_serve_anonymously_with_subpath() {
             && terms_html.contains("不发送邮箱验证或密码重置邮件")
     );
     assert!(terms_html.contains("No external provider is configured"));
-    assert!(terms_html.contains("Self-service registration is closed.") && terms_html.contains("自助注册未开放"));
+    assert!(terms_html.contains("Self-service registration is open.") && terms_html.contains("自助注册已开放"));
     assert!(
         terms_html.contains("adult in a supported region (eu-adult, us-adult)") && terms_html.contains("地区名单核对")
     );

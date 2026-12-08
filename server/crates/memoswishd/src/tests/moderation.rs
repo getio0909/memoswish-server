@@ -74,6 +74,7 @@ async fn suite(database_url: String) {
         database_url: Some(database_url),
         mode: DeploymentMode::MultiTenant,
         registration_open: true,
+        mcp: crate::config::McpConfig { rate_limit_burst: 8, rate_limit_per_sec: 0.01, ..Default::default() },
         community: crate::community::CommunityConfig { enabled: true, ..Default::default() },
         ..Default::default()
     })
@@ -87,6 +88,7 @@ async fn suite(database_url: String) {
             email: "reader@example.com".into(),
             display_name: "Reader".into(),
             password: "reader phrase 123".into(),
+            consent: None,
             tenant_name: None,
         })
         .await
@@ -158,6 +160,33 @@ async fn suite(database_url: String) {
         .await
         .unwrap();
     reader.visible(true, true).await;
+    let path = "/v1/community/reports";
+    let card = json!({"public_deck_id":DECK,"public_version":1,"card_id":"card-1",
+        "reason":"incorrect_content","note":"字".repeat(500)});
+    assert_eq!(call(&app, "POST", path, None, card.clone()).await.0, StatusCode::UNAUTHORIZED);
+    for (change, status) in [
+        (json!({"card_id":"card-0"}), StatusCode::BAD_REQUEST),
+        (json!({"card_id":"card-999"}), StatusCode::NOT_FOUND),
+        (json!({"reason":"spam: disguised"}), StatusCode::BAD_REQUEST),
+        (json!({"note":"字".repeat(501)}), StatusCode::BAD_REQUEST),
+        (json!({}), StatusCode::NO_CONTENT),
+        (json!({"reason":"unclear","note":"different retry"}), StatusCode::NO_CONTENT),
+    ] {
+        let mut cmd = card.clone();
+        cmd.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        assert_eq!(call(&app, "POST", path, Some(reader.token), cmd).await.0, status);
+    }
+    assert_eq!(call(&app, "POST", path, Some(reader.token), card).await.0, StatusCode::TOO_MANY_REQUESTS);
+    let owner_path = "/v1/community/owner/card-reports";
+    assert_eq!(call(&app, "GET", owner_path, None, Value::Null).await.0, StatusCode::UNAUTHORIZED);
+    let (status, bytes) = call(&app, "GET", owner_path, Some(reader.token), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"groups":[]}));
+    let reports = state.repo.reports(&operator, None, 20).await.unwrap();
+    assert_eq!(reports.len(), 2);
+    assert!(reports.iter().any(|report| report.report.card_id.as_deref() == Some("card-1")
+        && report.category == "incorrect_content"
+        && report.report.note.as_ref().unwrap().chars().count() == 500));
     drop(app);
     crate::runtime::cleanup_test_app(dir, &[&state]).await;
 }
@@ -165,6 +194,29 @@ async fn suite(database_url: String) {
 #[tokio::test]
 async fn sqlite_community_moderation_surfaces() {
     suite("sqlite::memory:".into()).await;
+}
+
+#[tokio::test]
+async fn server_info_advertises_card_reports_only_with_the_community_route() {
+    for (enabled, expected_status) in [(false, StatusCode::NOT_FOUND), (true, StatusCode::UNAUTHORIZED)] {
+        let dir = std::env::temp_dir().join(memoswish_core::ids::new_id());
+        let state = AppState::assemble(Config {
+            data_dir: dir.clone(),
+            database_url: Some("sqlite::memory:".into()),
+            community: crate::community::CommunityConfig { enabled, ..Default::default() },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let app = crate::auth_defenses::test_router(state.clone());
+        let (status, info) = call(&app, "GET", "/v1/server-info", None, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<Value>(&info).unwrap()["community_card_reports"], enabled);
+        let report = json!({"public_deck_id": DECK, "public_version": 1, "card_id": "card-1", "reason": "unclear"});
+        assert_eq!(call(&app, "POST", "/v1/community/reports", None, report).await.0, expected_status);
+        drop(app);
+        crate::runtime::cleanup_test_app(dir, &[&state]).await;
+    }
 }
 
 #[cfg(feature = "postgres")]
