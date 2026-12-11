@@ -21293,8 +21293,8 @@ DEALINGS IN THE SOFTWARE.
 
 
 ==============================================================================
-cargo: ecdsa 0.17.0
-Source: https://static.crates.io/crates/ecdsa/ecdsa-0.17.0.crate
+cargo: ecdsa 0.17.1
+Source: https://static.crates.io/crates/ecdsa/ecdsa-0.17.1.crate
 Upstream: https://github.com/RustCrypto/signatures
 License expression: Apache-2.0 OR MIT
 --- LICENSE-APACHE ---
@@ -22025,8 +22025,8 @@ DEALINGS IN THE SOFTWARE.
 
 
 ==============================================================================
-cargo: email-encoding 0.4.3
-Source: https://static.crates.io/crates/email-encoding/email-encoding-0.4.3.crate
+cargo: email-encoding 0.4.4
+Source: https://static.crates.io/crates/email-encoding/email-encoding-0.4.4.crate
 Upstream: https://github.com/lettre/email-encoding
 License expression: MIT OR Apache-2.0
 --- LICENSE-APACHE ---
@@ -40440,13 +40440,13 @@ DEALINGS IN THE SOFTWARE.
 
 
 ==============================================================================
-cargo: lettre 0.11.24
-Source: https://static.crates.io/crates/lettre/lettre-0.11.24.crate
+cargo: lettre 0.11.26
+Source: https://static.crates.io/crates/lettre/lettre-0.11.26.crate
 Upstream: https://github.com/lettre/lettre
 License expression: MIT
 Selected license: MIT
 License scope: Crate code; bounded SMTP/TLS delivery and MIME construction, without spool transport.
-License evidence: Reviewed the exact 0.11.24 Cargo package LICENSE: MIT grant with upstream copyright notices. Compatible with Apache-2.0 distribution; retain the complete license and notices. Version or license-byte changes require re-review. Source: https://static.crates.io/crates/lettre/lettre-0.11.24.crate
+License evidence: Reviewed the exact 0.11.26 Cargo package LICENSE: MIT grant with upstream copyright notices. Compatible with Apache-2.0 distribution; retain the complete license and notices. Version or license-byte changes require re-review. Source: https://static.crates.io/crates/lettre/lettre-0.11.26.crate
 --- LICENSE ---
 Copyright (c) 2014-2024 Alexis Mousset <contact@amousset.me>
 Copyright (c) 2019-2025 Paolo Barbolini <paolo@paolo565.org>
@@ -64620,8 +64620,8 @@ DEALINGS IN THE SOFTWARE.
 
 
 ==============================================================================
-cargo: serde 1.0.229
-Source: https://static.crates.io/crates/serde/serde-1.0.229.crate
+cargo: serde 1.0.230
+Source: https://static.crates.io/crates/serde/serde-1.0.230.crate
 Upstream: https://github.com/serde-rs/serde
 License expression: MIT OR Apache-2.0
 --- LICENSE-APACHE ---
@@ -64830,8 +64830,8 @@ DEALINGS IN THE SOFTWARE.
 
 
 ==============================================================================
-cargo: serde_core 1.0.229
-Source: https://static.crates.io/crates/serde_core/serde_core-1.0.229.crate
+cargo: serde_core 1.0.230
+Source: https://static.crates.io/crates/serde_core/serde_core-1.0.230.crate
 Upstream: https://github.com/serde-rs/serde
 License expression: MIT OR Apache-2.0
 --- LICENSE-APACHE ---
@@ -65040,8 +65040,8 @@ DEALINGS IN THE SOFTWARE.
 
 
 ==============================================================================
-cargo: serde_derive 1.0.229
-Source: https://static.crates.io/crates/serde_derive/serde_derive-1.0.229.crate
+cargo: serde_derive 1.0.230
+Source: https://static.crates.io/crates/serde_derive/serde_derive-1.0.230.crate
 Upstream: https://github.com/serde-rs/serde
 License expression: MIT OR Apache-2.0
 --- LICENSE-APACHE ---
