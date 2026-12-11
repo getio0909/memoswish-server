@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml/badge.svg)](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Read-only mirror:** This repository is a read-only mirror of `server/`. For the full public source, see [**getio0909/memoswish**](https://github.com/getio0909/memoswish). Use the Issues and Discussions links below for feedback and [SECURITY.md](SECURITY.md) for private vulnerability reports. Until the single public-upstream cutover, code changes land through the single writable upstream rather than direct pull requests on the public repositories. [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) in this repository currently publish `v1.0.0-rc.1`; final `1.0.0` Linux server tarballs and GHCR container image release documentation will be published here after qualification and promotion.
+> **Read-only mirror:** This repository is a read-only mirror of `server/`. For the full public source, see [**getio0909/memoswish**](https://github.com/getio0909/memoswish). Use the Issues and Discussions links below for feedback and [SECURITY.md](SECURITY.md) for private vulnerability reports. Until the single public-upstream cutover, code changes land through the single writable upstream rather than direct pull requests on the public repositories. [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) in this repository currently publish `v1.0.0-rc.1`; final `1.0.1` Linux server tarballs and GHCR container image release documentation will be published here after qualification and promotion.
 
 Website and docs: <https://getio0909.github.io/memoswish-website/>
 
@@ -12,14 +12,14 @@ The Rust server for Memoswish (忆刷), a single Apache-2.0 open-source swipe-ba
 
 ## Downloads
 
-The current public server download is `v1.0.0-rc.1` under [GitHub Releases](https://github.com/getio0909/memoswish-server/releases). Final `1.0.0` prebuilt Linux tarballs (`x86_64` and `aarch64`), CycloneDX SBOMs, `SHA256SUMS` manifests, Sigstore bundles, and GHCR container image digests will be published only through [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) and GHCR after qualification and promotion (no app stores). See the [website download guide](https://getio0909.github.io/memoswish-website/download/) for current `v1.0.0-rc.1` verification commands and inventory.
+The current public server download is `v1.0.0-rc.1` under [GitHub Releases](https://github.com/getio0909/memoswish-server/releases). Final `1.0.1` prebuilt Linux tarballs (`x86_64` and `aarch64`), CycloneDX SBOMs, `SHA256SUMS` manifests, Sigstore bundles, and GHCR container image digests will be published only through [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) and GHCR after qualification and promotion (no app stores). See the [website download guide](https://getio0909.github.io/memoswish-website/download/) for current `v1.0.0-rc.1` verification commands and inventory.
 
-For `1.0.0`, `x86_64` is Tier 1 (qualification pending) for a single instance with SQLite or PostgreSQL and local disk. The `aarch64` tarball and both OCI architectures are Tier 2 (best effort), with CI smoke tests and best-effort support. Maintenance is best-effort by a single maintainer for the latest `1.x` release. Check each release's notes for qualification results.
+For `1.0.1`, `x86_64` is Tier 1 (qualification pending) for a single instance with SQLite or PostgreSQL and local disk. The `aarch64` tarball and both OCI architectures are Tier 2 (best effort), with CI smoke tests and best-effort support. Maintenance is best-effort by a single maintainer for the latest `1.x` release. Check each release's notes for qualification results.
 
-After `1.0.0` promotion, set `tag` to the version you downloaded, download all seven assets into an empty directory, and run the following commands before extracting your architecture's tarball and `memoswish-deployment-helpers.tar.gz` (for `v1.0.0-rc.1`, follow the [website download guide](https://getio0909.github.io/memoswish-website/download/)):
+After `1.0.1` promotion, set `tag` to the version you downloaded, download all seven assets into an empty directory, and run the following commands before extracting your architecture's tarball and `memoswish-deployment-helpers.tar.gz` (for `v1.0.0-rc.1`, follow the [website download guide](https://getio0909.github.io/memoswish-website/download/)):
 
 ```sh
-tag=v1.0.0
+tag=v1.0.1
 gh attestation verify SHA256SUMS --bundle provenance.sigstore.json --repo getio0909/memoswish-server \
   --cert-identity "https://github.com/getio0909/memoswish-server/.github/workflows/release.yml@refs/tags/$tag" --source-ref "refs/tags/$tag"
 sha256sum --strict -c SHA256SUMS

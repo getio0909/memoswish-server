@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml/badge.svg)](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **只读镜像仓库：** 本仓库是服务端的只读镜像。完整公开源码见 [**getio0909/memoswish**](https://github.com/getio0909/memoswish)。请通过下方的 Issues 和 Discussions 链接提交反馈，漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。在完成单一公开上游切换前，代码变更经由唯一可写上游合入，公开仓库暂不接收直接的 Pull Request。本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 当前提供 `v1.0.0-rc.1`；最终 `1.0.0` Linux 服务端发行包和 GHCR 容器镜像文档将在资格验证并推广后在此发布。
+> **只读镜像仓库：** 本仓库是服务端的只读镜像。完整公开源码见 [**getio0909/memoswish**](https://github.com/getio0909/memoswish)。请通过下方的 Issues 和 Discussions 链接提交反馈，漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。在完成单一公开上游切换前，代码变更经由唯一可写上游合入，公开仓库暂不接收直接的 Pull Request。本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 当前提供 `v1.0.0-rc.1`；最终 `1.0.1` Linux 服务端发行包和 GHCR 容器镜像文档将在资格验证并推广后在此发布。
 
 官网与文档：<https://getio0909.github.io/memoswish-website/zh-cn/>
 
@@ -12,14 +12,14 @@
 
 ## 下载发行版
 
-当前公开的服务端下载为本仓库 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 中的 `v1.0.0-rc.1`。最终 `1.0.0` 预构建 Linux 压缩包（`x86_64` 与 `aarch64`）、CycloneDX SBOM、`SHA256SUMS` 校验清单、Sigstore 签名包以及 GHCR 容器镜像摘要将在资格验证并推广后仅通过 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 和 GHCR 发布（不上架应用商店）。当前 `v1.0.0-rc.1` 的校验命令与文件清单见[官网下载页](https://getio0909.github.io/memoswish-website/zh-cn/download/)。
+当前公开的服务端下载为本仓库 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 中的 `v1.0.0-rc.1`。最终 `1.0.1` 预构建 Linux 压缩包（`x86_64` 与 `aarch64`）、CycloneDX SBOM、`SHA256SUMS` 校验清单、Sigstore 签名包以及 GHCR 容器镜像摘要将在资格验证并推广后仅通过 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 和 GHCR 发布（不上架应用商店）。当前 `v1.0.0-rc.1` 的校验命令与文件清单见[官网下载页](https://getio0909.github.io/memoswish-website/zh-cn/download/)。
 
-对于 `1.0.0`，`x86_64` 为 Tier 1（资格待验），覆盖单实例 SQLite 或 PostgreSQL 和本地磁盘。`aarch64` 压缩包和两种 OCI 架构均为 Tier 2（尽力支持），提供 CI 冒烟与尽力支持。由单维护者对最新 `1.x` 版本提供尽力维护。实际认定以对应版本说明为准。
+对于 `1.0.1`，`x86_64` 为 Tier 1（资格待验），覆盖单实例 SQLite 或 PostgreSQL 和本地磁盘。`aarch64` 压缩包和两种 OCI 架构均为 Tier 2（尽力支持），提供 CI 冒烟与尽力支持。由单维护者对最新 `1.x` 版本提供尽力维护。实际认定以对应版本说明为准。
 
-`1.0.0` 推广后，将 `tag` 设为下载的版本标签，把七个附件下载到空目录，验证后再解开对应架构的压缩包和 `memoswish-deployment-helpers.tar.gz`（当前 `v1.0.0-rc.1` 请按[官网下载页](https://getio0909.github.io/memoswish-website/zh-cn/download/)的步骤验证）：
+`1.0.1` 推广后，将 `tag` 设为下载的版本标签，把七个附件下载到空目录，验证后再解开对应架构的压缩包和 `memoswish-deployment-helpers.tar.gz`（当前 `v1.0.0-rc.1` 请按[官网下载页](https://getio0909.github.io/memoswish-website/zh-cn/download/)的步骤验证）：
 
 ```sh
-tag=v1.0.0
+tag=v1.0.1
 gh attestation verify SHA256SUMS --bundle provenance.sigstore.json --repo getio0909/memoswish-server \
   --cert-identity "https://github.com/getio0909/memoswish-server/.github/workflows/release.yml@refs/tags/$tag" --source-ref "refs/tags/$tag"
 sha256sum --strict -c SHA256SUMS
