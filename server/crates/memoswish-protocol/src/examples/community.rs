@@ -110,6 +110,15 @@ pub(super) fn fixtures() -> Vec<(&'static str, serde_json::Value)> {
             serde_json::to_value(CommunityListQuery { cursor: Some("list-next".into()), limit: Some(10) }).unwrap(),
         ),
         (
+            "anonymous-community-feed-query",
+            serde_json::to_value(AnonymousCommunityFeedQuery {
+                cursor: Some("feed-next".into()),
+                limit: Some(20),
+                preferred_community_language: Some("en".into()),
+            })
+            .unwrap(),
+        ),
+        (
             "community-subscriptions-page",
             serde_json::to_value(CommunitySubscriptionsPage {
                 items: vec![CommunitySubscriptionEntry { deck: summary.clone(), has_new_version: true }],

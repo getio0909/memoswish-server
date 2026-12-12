@@ -68,6 +68,7 @@
     "CommunityHide": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityLicense": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityListQuery": "server/crates/memoswish-protocol/src/community.rs",
+    "AnonymousCommunityFeedQuery": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityOverlapDeck": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityPreview": "server/crates/memoswish-protocol/src/feed.rs",
     "CommunityProposalPreview": "server/crates/memoswish-protocol/src/community.rs",

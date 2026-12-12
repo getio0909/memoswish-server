@@ -831,6 +831,116 @@ fn postgres_community_search() {
     });
 }
 
+// 访客刷流按主要语言分组：偏好语言在前，其余随后；分页不重复、不遗漏，游标绑定语言。
+macro_rules! run_preview_language_suite {
+    ($pool:expr, $migrations:literal, $connect:expr) => {{
+        let pool = $pool;
+        sqlx::migrate!($migrations).run(&pool).await.unwrap();
+        let base: PublicDeckSnapshot = serde_json::from_value(
+            examples::all_fixtures().into_iter().find(|(name, _)| *name == "public-deck-snapshot").unwrap().1,
+        )
+        .unwrap();
+        let card = |text: &str| PublicCardSnapshot {
+            front: vec![PublicBlock::Text { text: text.into(), lang: None, title_lang: None, pronunciation_audio: None }],
+            back: vec![],
+        };
+        let decks = [("a-zh", "zh-Hans", 2), ("b-en", "en-US", 2), ("c-ja", "ja", 1), ("d-en", "EN", 1)];
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO community_authors(public_author_id) VALUES('author')").execute(&mut *tx).await.unwrap();
+        for (id, language, cards) in decks {
+            let mut snapshot = base.clone();
+            snapshot.language = language.into();
+            snapshot.cards = (0..cards).map(|i| card(&format!("{id}-{i}"))).collect();
+            sqlx::query(
+                "INSERT INTO community_catalog(public_deck_id,public_author_id,current_version,visibility)
+                 VALUES($1,'author',1,'published')",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO community_versions(public_deck_id,public_version,snapshot_json,published_at_ms)
+                 VALUES($1,1,$2,0)",
+            )
+            .bind(id)
+            .bind(serde_json::to_string(&snapshot).unwrap())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+        let repo = $connect;
+        let anon = CatalogViewer::Anonymous;
+        let walk = async |preferred: Option<&str>| {
+            let mut seen = Vec::new();
+            let mut cursor: Option<String> = None;
+            loop {
+                let page = repo.previews(anon, cursor.as_deref(), 2, preferred).await.unwrap();
+                assert!(page.items.len() <= 2);
+                seen.extend(page.items.iter().map(|p| format!("{}#{}", p.public_deck_id, p.card_index)));
+                match page.next_cursor {
+                    Some(next) => cursor = Some(next),
+                    None => break,
+                }
+            }
+            seen
+        };
+        let by_id = ["a-zh#0", "a-zh#1", "b-en#0", "b-en#1", "c-ja#0", "d-en#0"];
+        assert_eq!(walk(None).await, by_id);
+        assert_eq!(walk(Some("en")).await, ["b-en#0", "b-en#1", "d-en#0", "a-zh#0", "a-zh#1", "c-ja#0"]);
+        assert_eq!(walk(Some("en-GB")).await, ["b-en#0", "b-en#1", "d-en#0", "a-zh#0", "a-zh#1", "c-ja#0"]);
+        assert_eq!(walk(Some("zh_CN")).await, ["a-zh#0", "a-zh#1", "b-en#0", "b-en#1", "c-ja#0", "d-en#0"]);
+        // 无匹配语言时退回到按卡组排序的完整列表；非法标签视为未指定。
+        assert_eq!(walk(Some("fr")).await, by_id);
+        assert_eq!(walk(Some("e1!")).await, by_id);
+        // 2.35 客户端保存的游标没有 group 字段，未指定语言时须从原位置继续。
+        let first = repo.previews(anon, None, 2, None).await.unwrap();
+        let current = first.next_cursor.unwrap();
+        let (scope, mut position): (String, serde_json::Value) =
+            serde_json::from_slice(&hex::decode(&current).unwrap()).unwrap();
+        position.as_object_mut().unwrap().remove("group");
+        let legacy = hex::encode(serde_json::to_vec(&(scope, position)).unwrap());
+        let resumed = repo.previews(anon, Some(&legacy), 2, None).await.unwrap();
+        let expected = repo.previews(anon, Some(&current), 2, None).await.unwrap();
+        let ids = |page: &AnonymousCommunityFeed| {
+            page.items.iter().map(|p| format!("{}#{}", p.public_deck_id, p.card_index)).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&resumed), ["b-en#0", "b-en#1"]);
+        assert_eq!(ids(&resumed), ids(&expected));
+        let english = repo.previews(anon, None, 2, Some("en")).await.unwrap().next_cursor.unwrap();
+        assert!(matches!(repo.previews(anon, Some(&english), 2, Some("zh")).await, Err(CoreError::Invalid(_))));
+        assert!(matches!(repo.previews(anon, Some(&english), 2, None).await, Err(CoreError::Invalid(_))));
+        pool.close().await;
+    }};
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_community_preview_language() {
+    let url = format!("sqlite:file:previews-{}?mode=memory&cache=shared", memoswish_core::ids::new_id());
+    let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+    run_preview_language_suite!(
+        pool,
+        "./migrations/sqlite",
+        crate::sqlite::SqliteRepository::open_runtime(&url).await.unwrap()
+    );
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+#[ignore = "integration: requires PostgreSQL"]
+fn postgres_community_preview_language() {
+    crate::pg_test_support::run_pg_test(|owner| async move {
+        let url = crate::test_environment::var("MEMOSWISH_TEST_POSTGRES_URL").expect("PostgreSQL URL required");
+        let fixture = owner.fixture(&url).await;
+        let pool =
+            sqlx::postgres::PgPoolOptions::new().max_connections(2).connect_with(fixture.options()).await.unwrap();
+        run_preview_language_suite!(pool, "./migrations/postgres", fixture.repository(2).await.unwrap());
+        fixture.cleanup().await;
+    });
+}
+
 async fn card_report_suite(repo: &impl Repository, replace_receipt: impl AsyncFn(&Principal, &str, String)) {
     let (author, account) = session(repo).await;
     let (learner, reader) = session(repo).await;

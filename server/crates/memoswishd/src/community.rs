@@ -248,7 +248,7 @@ async fn feed(
     State(s): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     h: HeaderMap,
-    q: Params<CommunityListQuery>,
+    q: Params<AnonymousCommunityFeedQuery>,
 ) -> ApiResult<Json<AnonymousCommunityFeed>> {
     let source = s.config.proxy_trust.source(Some(peer), &h)?;
     s.community_limiter.check(&source, 1.0).await?;
@@ -256,7 +256,11 @@ async fn feed(
         return Err(CoreError::invalid("use the authenticated feed with credentials").into());
     }
     let q = query(q)?;
-    Ok(Json(s.services.anonymous_community(q.cursor.as_deref(), q.limit.unwrap_or(20)).await?))
+    Ok(Json(
+        s.services
+            .anonymous_community(q.cursor.as_deref(), q.limit.unwrap_or(20), q.preferred_community_language.as_deref())
+            .await?,
+    ))
 }
 async fn decks(
     State(s): State<AppState>,

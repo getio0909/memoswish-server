@@ -525,6 +525,20 @@ pub struct CommunityListQuery {
     pub limit: Option<u32>,
 }
 
+/// 访客刷流 `GET v1/community/feed` 的查询参数。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnonymousCommunityFeedQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// 2.36 起可选：按主要语言（如 `en` 匹配 `en-US`）把该语言的卡组排在前面，其余卡组随后出现。
+    /// 游标绑定所选语言，换语言须从头加载。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_community_language: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommunitySubscriptionEntry {
     pub deck: PublicDeckSummary,

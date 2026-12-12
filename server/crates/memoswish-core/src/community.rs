@@ -277,11 +277,13 @@ pub trait PublicCatalogRepo: Send + Sync {
         public_deck_id: &str,
         version: Option<u32>,
     ) -> CoreResult<Option<PublicDeckDetail>>;
+    /// `preferred_language` 为主要语言标签时，先返回该语言的卡组，再返回其余卡组。
     async fn previews(
         &self,
         viewer: CatalogViewer<'_>,
         cursor: Option<&str>,
         limit: u32,
+        preferred_language: Option<&str>,
     ) -> CoreResult<AnonymousCommunityFeed>;
 }
 
