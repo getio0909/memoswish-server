@@ -841,12 +841,20 @@ macro_rules! run_preview_language_suite {
         )
         .unwrap();
         let card = |text: &str| PublicCardSnapshot {
-            front: vec![PublicBlock::Text { text: text.into(), lang: None, title_lang: None, pronunciation_audio: None }],
+            front: vec![PublicBlock::Text {
+                text: text.into(),
+                lang: None,
+                title_lang: None,
+                pronunciation_audio: None,
+            }],
             back: vec![],
         };
         let decks = [("a-zh", "zh-Hans", 2), ("b-en", "en-US", 2), ("c-ja", "ja", 1), ("d-en", "EN", 1)];
         let mut tx = pool.begin().await.unwrap();
-        sqlx::query("INSERT INTO community_authors(public_author_id) VALUES('author')").execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO community_authors(public_author_id) VALUES('author')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         for (id, language, cards) in decks {
             let mut snapshot = base.clone();
             snapshot.language = language.into();
