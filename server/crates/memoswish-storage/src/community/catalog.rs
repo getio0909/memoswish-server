@@ -92,6 +92,32 @@ impl CursorPosition for Position {
         &self.id
     }
 }
+/// 访客刷流游标：在卡组位置之外记录语言分组。
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct PreviewPosition {
+    id: String,
+    version: u32,
+    index: usize,
+    #[serde(default)]
+    group: u8,
+}
+impl PreviewPosition {
+    fn decode(raw: Option<&str>, scope: &str) -> CoreResult<Self> {
+        let p: Self = decode_cursor(raw, scope)?.unwrap_or_default();
+        if p.group > 1 {
+            return Err(CoreError::invalid("invalid community cursor"));
+        }
+        Ok(p)
+    }
+    fn encode(&self, scope: &str) -> CoreResult<String> {
+        encode_cursor(self, scope)
+    }
+}
+impl CursorPosition for PreviewPosition {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
 pub(super) fn scope(kind: &str, data: impl Serialize) -> CoreResult<String> {
     Ok(sha256_hex(json(&(kind, data))?.as_bytes()))
 }
@@ -190,36 +216,71 @@ impl PublicCatalogRepo for Repo {
         viewer: CatalogViewer<'_>,
         cursor: Option<&str>,
         count: u32,
+        preferred_language: Option<&str>,
     ) -> CoreResult<AnonymousCommunityFeed> {
         let n = limit(Some(count))?;
-        let scope = scope("previews", user(viewer))?;
-        let pos = Position::decode(cursor, &scope)?;
-        let sql = format!(
-            "{FIELDS} {PROJECTION} WHERE {VISIBILITY} AND v.public_version=c.current_version AND c.public_deck_id>=$2 ORDER BY c.public_deck_id LIMIT $3"
-        );
-        let rows = sqlx::query_as::<_, Record>(&sql)
-            .bind(user(viewer))
-            .bind(&pos.id)
-            .bind((n + 2) as i64)
-            .fetch_all(self.pool())
-            .await
-            .map_err(db)?;
+        // 只比较主要语言；数据库参数只接受有限长的 ASCII 字母，其余输入视为未指定。
+        let preferred = preferred_language
+            .and_then(|tag| tag.split(['-', '_']).next())
+            .filter(|tag| (1..=8).contains(&tag.len()) && tag.bytes().all(|b| b.is_ascii_alphabetic()))
+            .map(str::to_ascii_lowercase);
+        // 游标绑定偏好语言，换语言后旧游标无效，客户端从头加载；未指定语言时沿用旧作用域，
+        // 已保存的 2.35 游标仍可继续。
+        let scope = match preferred.as_deref() {
+            Some(language) => scope("previews", (user(viewer), language))?,
+            None => scope("previews", user(viewer))?,
+        };
+        let pos = PreviewPosition::decode(cursor, &scope)?;
+        let lang = if <Db as sqlx::Database>::NAME == "PostgreSQL" {
+            "LOWER(CAST(v.snapshot_json AS JSONB)->>'language')"
+        } else {
+            "lower(json_extract(v.snapshot_json,'$.language'))"
+        };
+        let matches = format!("({lang}=$4 OR {lang} LIKE $4 || '-%')");
+        // 分组 0 为偏好语言，分组 1 为其余卡组；未指定语言时只有分组 1。
+        // 2.35 游标没有分组字段，解码为 0；未指定语言时一律视为分组 1，才能从原位置继续。
+        let first_group = if preferred.is_some() { pos.group } else { 1 };
         let mut items = Vec::new();
-        for row in rows {
-            let d = detail(row)?;
-            let start = if d.public_deck_id == pos.id && d.public_version == pos.version { pos.index } else { 0 };
-            for index in start..d.snapshot.cards.len() {
-                if items.len() == n {
-                    let next = Position { id: d.public_deck_id, version: d.public_version, index }.encode(&scope)?;
-                    return Ok(AnonymousCommunityFeed { items, next_cursor: Some(next) });
+        for group in first_group..=1u8 {
+            let resume = group == first_group;
+            let start_id = if resume { pos.id.clone() } else { String::new() };
+            let condition = match (group, preferred.is_some()) {
+                (0, _) => matches.clone(),
+                (_, true) => format!("NOT COALESCE({matches}, FALSE)"),
+                (_, false) => "($4 IS NULL OR TRUE)".to_owned(),
+            };
+            let sql = format!(
+                "{FIELDS} {PROJECTION} WHERE {VISIBILITY} AND v.public_version=c.current_version AND c.public_deck_id>=$2 AND {condition} ORDER BY c.public_deck_id LIMIT $3"
+            );
+            let rows = sqlx::query_as::<_, Record>(&sql)
+                .bind(user(viewer))
+                .bind(&start_id)
+                .bind((n + 2) as i64)
+                .bind(preferred.as_deref())
+                .fetch_all(self.pool())
+                .await
+                .map_err(db)?;
+            for row in rows {
+                let d = detail(row)?;
+                let start = if resume && d.public_deck_id == pos.id && d.public_version == pos.version {
+                    pos.index
+                } else {
+                    0
+                };
+                for index in start..d.snapshot.cards.len() {
+                    if items.len() == n {
+                        let next = PreviewPosition { id: d.public_deck_id, version: d.public_version, index, group }
+                            .encode(&scope)?;
+                        return Ok(AnonymousCommunityFeed { items, next_cursor: Some(next) });
+                    }
+                    items.push(CommunityPreview {
+                        public_deck_id: d.public_deck_id.clone(),
+                        public_version: d.public_version,
+                        card_index: index as u32,
+                        snapshot: d.snapshot.clone(),
+                        delivery_id: (),
+                    });
                 }
-                items.push(CommunityPreview {
-                    public_deck_id: d.public_deck_id.clone(),
-                    public_version: d.public_version,
-                    card_index: index as u32,
-                    snapshot: d.snapshot.clone(),
-                    delivery_id: (),
-                });
             }
         }
         Ok(AnonymousCommunityFeed { items, next_cursor: None })

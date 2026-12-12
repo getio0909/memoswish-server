@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AnonymousCommunityFeedQuery",
+  "description": "访客刷流 `GET v1/community/feed` 的查询参数。",
+  "type": "object",
+  "properties": {
+    "cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "preferred_community_language": {
+      "description": "2.36 起可选：按主要语言（如 `en` 匹配 `en-US`）把该语言的卡组排在前面，其余卡组随后出现。\n游标绑定所选语言，换语言须从头加载。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

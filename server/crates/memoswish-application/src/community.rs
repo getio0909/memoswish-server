@@ -20,8 +20,13 @@ impl Services {
         self.limiter.check(&format!("community-report:{}", account.user_id), 1.0).await?;
         self.community().report(account, command).await
     }
-    pub async fn anonymous_community(&self, cursor: Option<&str>, limit: u32) -> CoreResult<AnonymousCommunityFeed> {
-        self.community().previews(CatalogViewer::Anonymous, cursor, limit).await
+    pub async fn anonymous_community(
+        &self,
+        cursor: Option<&str>,
+        limit: u32,
+        preferred_language: Option<&str>,
+    ) -> CoreResult<AnonymousCommunityFeed> {
+        self.community().previews(CatalogViewer::Anonymous, cursor, limit, preferred_language).await
     }
 }
 

@@ -2889,9 +2889,9 @@ async fn community_catalog_needs_only_public_projection_tables() {
     };
     assert_eq!(repo.list(&account, &query).await.unwrap().items.len(), 1);
     assert!(repo.detail(CatalogViewer::Anonymous, "public", Some(1)).await.unwrap().is_some());
-    let page = repo.previews(CatalogViewer::Anonymous, None, 1).await.unwrap();
+    let page = repo.previews(CatalogViewer::Anonymous, None, 1, None).await.unwrap();
     let cursor = page.next_cursor.unwrap();
     sqlx::query("UPDATE community_catalog SET taken_down=1").execute(repo.pool()).await.unwrap();
-    assert!(repo.previews(CatalogViewer::Anonymous, Some(&cursor), 1).await.unwrap().items.is_empty());
+    assert!(repo.previews(CatalogViewer::Anonymous, Some(&cursor), 1, None).await.unwrap().items.is_empty());
     assert!(repo.detail(CatalogViewer::Anonymous, "public", None).await.unwrap().is_none());
 }

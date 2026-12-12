@@ -146,6 +146,7 @@ fn compatibility_all_current_fixtures_have_typed_roundtrip_and_recursive_schema(
         CommunityForkDiff => "community-fork-diff",
         CommunityForkDiffQuery => "community-fork-diff-query",
         CommunityListQuery => "community-list-query",
+        AnonymousCommunityFeedQuery => "anonymous-community-feed-query",
         CommunitySubscriptionsPage => "community-subscriptions-page",
         CommunityAuthorProfile => "community-author-profile",
         CommunityAuthorProfileUpdate => "community-author-profile-update",

@@ -55,7 +55,7 @@ impl Reader<'_> {
         }
         for cursor in [None, Some(self.cursor.as_str())] {
             let mixed =
-                self.state.repo.previews(CatalogViewer::Account { user_id: self.user }, cursor, 10).await.unwrap();
+                self.state.repo.previews(CatalogViewer::Account { user_id: self.user }, cursor, 10, None).await.unwrap();
             assert_eq!(mixed.items.iter().any(|p| p.public_deck_id == DECK), personal);
         }
         let cmd = json!({"public_deck_id":DECK,"public_version":1});
@@ -109,8 +109,8 @@ async fn suite(database_url: String) {
         state: &state,
         token: &ws.access_token,
         user: &root.account.user_id,
-        cursor: state.repo.previews(viewer, None, 1).await.unwrap().next_cursor.unwrap(),
-        anonymous_cursor: state.repo.previews(CatalogViewer::Anonymous, None, 1).await.unwrap().next_cursor.unwrap(),
+        cursor: state.repo.previews(viewer, None, 1, None).await.unwrap().next_cursor.unwrap(),
+        anonymous_cursor: state.repo.previews(CatalogViewer::Anonymous, None, 1, None).await.unwrap().next_cursor.unwrap(),
     };
     reader.command("PUT", "/v1/community/subscription", json!({"public_deck_id":DECK,"subscribed":true})).await;
     reader.visible(true, true).await;
