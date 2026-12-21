@@ -222,6 +222,8 @@ impl AuthService {
 
     /// 自助注册：创建新租户与所有者。
     pub async fn register(&self, req: &RegisterRequest) -> CoreResult<AuthResponse> {
+        // 旧会话停签后先拒绝，避免账户已提交却返回 401，客户端重试只能得到 409。
+        self.legacy_allowed()?;
         let user = self.create_password_account(req).await?;
         self.interactive_response(&user).await
     }
@@ -251,18 +253,18 @@ impl AuthService {
         if req.display_name.trim().is_empty() {
             return Err(CoreError::invalid("display_name is required"));
         }
+        let display_name = req.display_name.trim();
+        // 空白工作区名称按协议约定回退到显示名称，两者都去掉首尾空白。
+        let tenant_name =
+            req.tenant_name.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(display_name);
         let password_hash = self.passwords.hash(&req.password).await?;
-        let tenant = TenantRecord {
-            id: new_id(),
-            name: req.tenant_name.clone().unwrap_or_else(|| req.display_name.clone()),
-            plan: "self_hosted".into(),
-            created_at: Utc::now(),
-        };
+        let tenant =
+            TenantRecord { id: new_id(), name: tenant_name.into(), plan: "self_hosted".into(), created_at: Utc::now() };
         let user = UserRecord {
             id: new_id(),
             tenant_id: tenant.id.clone(),
             email,
-            display_name: req.display_name.trim().into(),
+            display_name: display_name.into(),
             password_hash,
             role: Role::Owner,
             created_at: Utc::now(),
