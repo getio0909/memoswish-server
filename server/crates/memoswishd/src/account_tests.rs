@@ -1736,6 +1736,41 @@ async fn s21b_http_registration_discovery_and_account_logout() {
         crate::auth_defenses::test_router(cutoff.clone()).oneshot(registration("invalid")).await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
+    // 旧 JWT 注册在停签后必须先拒绝，不能留下账户让重试变成 409。
+    let legacy = Request::post("/v1/auth/register")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"email":"legacy@example.com","password":"password123","display_name":"Legacy"}).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        crate::auth_defenses::test_router(cutoff.clone()).oneshot(legacy).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(cutoff.repo.find_user_by_email("legacy@example.com").await.unwrap().is_none());
+    assert_eq!(
+        crate::auth_defenses::test_router(cutoff.clone())
+            .oneshot(registration("legacy@example.com"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    // 空白工作区名称回退到去除首尾空白的显示名称。
+    let spaced = Request::post("/v1/auth/sessions/register")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"email":"spaced@example.com","password":"password123","display_name":"  Spaced  ","tenant_name":"   "})
+                .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        crate::auth_defenses::test_router(cutoff.clone()).oneshot(spaced).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let user = cutoff.repo.find_user_by_email("spaced@example.com").await.unwrap().unwrap();
+    assert_eq!(user.display_name, "Spaced");
+    assert_eq!(cutoff.repo.get_tenant(&user.tenant_id).await.unwrap().unwrap().name, "Spaced");
     assert!(st.server_info().opaque_sessions);
     crate::runtime::cleanup_test_app(dir, &[&st, &cutoff]).await;
 }
