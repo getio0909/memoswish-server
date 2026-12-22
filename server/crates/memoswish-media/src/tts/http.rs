@@ -31,6 +31,9 @@ pub struct HttpTtsConfig {
     pub model: String,
     /// 默认音色名称，例如 `alloy`。
     pub default_voice: String,
+    /// 可选的音色白名单，例如 `["alloy", "verse"]`。非空时只接受 `default`、默认音色和这些音色，
+    /// 未知音色在 provider 记账前拒绝；为空时保持旧行为，原样转发请求音色。
+    pub voices: Vec<String>,
     /// 每字符计费倍率（商业云端引擎默认为 1）。
     pub cost_per_char: u32,
     /// 请求超时时间（秒），默认 30。
@@ -52,6 +55,7 @@ impl Default for HttpTtsConfig {
             api_key: None,
             model: "tts-1".into(),
             default_voice: "alloy".into(),
+            voices: Vec::new(),
             cost_per_char: 1,
             timeout_secs: 30,
         }
@@ -116,6 +120,15 @@ impl HttpTts {
     pub fn config(&self) -> &HttpTtsConfig {
         &self.cfg
     }
+
+    /// 白名单为空时接受任意音色；否则只接受缺省、默认音色或白名单内的音色。
+    fn accepts_voice(&self, voice: &str) -> bool {
+        self.cfg.voices.is_empty()
+            || voice.is_empty()
+            || voice == "default"
+            || voice == self.cfg.default_voice
+            || self.cfg.voices.iter().any(|allowed| allowed == voice)
+    }
 }
 
 #[async_trait]
@@ -146,11 +159,29 @@ impl TtsEngine for HttpTts {
     }
 
     fn voices(&self) -> Vec<VoiceInfo> {
-        vec![VoiceInfo {
+        let mut voices = vec![VoiceInfo {
             id: "default".into(),
             language: "*".into(),
-            description: "Configured voice; availability unchecked".into(),
-        }]
+            description: if self.cfg.voices.is_empty() {
+                "Configured voice; availability unchecked".into()
+            } else {
+                "Configured default voice".into()
+            },
+        }];
+        for voice in &self.cfg.voices {
+            if voice != "default" && !voices.iter().any(|known| &known.id == voice) {
+                voices.push(VoiceInfo {
+                    id: voice.clone(),
+                    language: "*".into(),
+                    description: "Configured voice".into(),
+                });
+            }
+        }
+        voices
+    }
+
+    async fn validate_request(&self, req: &TtsRequest) -> CoreResult<()> {
+        if self.accepts_voice(&req.voice) { Ok(()) } else { Err(CoreError::SpeechVoiceUnavailable) }
     }
 
     async fn synthesize(&self, req: &TtsRequest) -> CoreResult<TtsOutput> {
@@ -422,6 +453,7 @@ mod tests {
             api_key: Some("sk-test-token".into()),
             model: "tts-1".into(),
             default_voice: "alloy".into(),
+            voices: Vec::new(),
             cost_per_char: 2,
             timeout_secs: 10,
         });
@@ -458,6 +490,30 @@ mod tests {
         assert_eq!(json_out.words.len(), 2);
         assert_eq!((json_out.words[0].start_ms, json_out.words[0].end_ms), (50, 380));
         assert_eq!((json_out.words[1].start_ms, json_out.words[1].end_ms), (400, 760));
+    }
+
+    #[tokio::test]
+    async fn configured_voice_allowlist_rejects_unknown_voices_before_provider_accounting() {
+        let request = |voice: &str| TtsRequest {
+            text: "Hello".into(),
+            language: "en-US".into(),
+            voice: voice.into(),
+            speed: 1.0,
+        };
+        let open = HttpTts::new(HttpTtsConfig::default());
+        assert!(open.validate_request(&request("anything")).await.is_ok(), "empty allowlist keeps legacy behaviour");
+        assert_eq!(open.voices().len(), 1);
+
+        let limited = HttpTts::new(HttpTtsConfig {
+            voices: vec!["verse".into(), "default".into(), "verse".into()],
+            ..Default::default()
+        });
+        for voice in ["", "default", "alloy", "verse"] {
+            assert!(limited.validate_request(&request(voice)).await.is_ok(), "{voice} should be accepted");
+        }
+        assert!(matches!(limited.validate_request(&request("unknown")).await, Err(CoreError::SpeechVoiceUnavailable)));
+        let ids: Vec<_> = limited.voices().into_iter().map(|voice| voice.id).collect();
+        assert_eq!(ids, ["default", "verse"]);
     }
 }
 

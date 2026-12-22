@@ -604,12 +604,13 @@ async fn content_service_preserves_tenant_lookup_before_external_execution() {
         Err(CoreError::Forbidden(_))
     ));
     assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    // 非执行角色的旧入口退回内置解析，仍不触达外部提供者。
     let blocked = service.clone().with_external_ai_execution(false);
     let owner = memoswish_core::Principal::local_owner("test");
-    assert!(matches!(
-        blocked.explain_card(&owner, &card.id, &ExplainRequest::default()).await,
-        Err(CoreError::Unavailable(_))
-    ));
+    assert_eq!(
+        blocked.explain_card(&owner, &card.id, &ExplainRequest::default()).await.unwrap().provider,
+        BUILTIN_PROVIDER
+    );
     assert!(matches!(
         blocked.explain_card(&outsider, &card.id, &ExplainRequest::default()).await,
         Err(CoreError::NotFound(_))

@@ -108,6 +108,54 @@ fn admission(card: &Card, key: &str, policy: &ExplanationPolicy, cache: Option<&
         policy: Some(policy.clone()),
     }
 }
+/// API 角色交接只发布给执行角色一次：保留原授权与参数，交接期内维护不取消，尝试后从队列消失。
+async fn handoff(repo: &impl Repository, other: &impl Repository) {
+    let (p, card, _) = seed(repo).await;
+    let policy = policy();
+    let mine = |handoffs: Vec<ExplanationHandoff>| -> Vec<ExplanationHandoff> {
+        handoffs.into_iter().filter(|handoff| handoff.tenant_id == p.tenant_id).collect()
+    };
+    for key in ["handoff", "queued-only"] {
+        repo.admit_explanation(&p, &admission(&card, key, &policy, None)).await.unwrap();
+    }
+    assert!(mine(other.handed_off_explanations(100).await.unwrap()).is_empty());
+    assert!(!repo.hand_off_explanation(&p, "missing", None, None).await.unwrap());
+    assert!(repo.hand_off_explanation(&p, "handoff", Some("why?"), Some("en")).await.unwrap());
+    let handoffs = mine(other.handed_off_explanations(100).await.unwrap());
+    assert_eq!(handoffs.len(), 1);
+    let handoff = &handoffs[0];
+    assert_eq!(handoff.request_id, "handoff");
+    assert_eq!(handoff.card_id, card.id);
+    assert_eq!(handoff.question.as_deref(), Some("why?"));
+    assert_eq!(handoff.locale.as_deref(), Some("en"));
+    assert_eq!(handoff.authority.principal().tenant_id, p.tenant_id);
+    let mut after = None;
+    loop {
+        let page = repo
+            .maintain_explanations(after.as_ref().map(|(t, i): &(String, String)| (t.as_str(), i.as_str())))
+            .await
+            .unwrap();
+        let Some(last) = page.last().cloned() else { break };
+        after = Some(last);
+    }
+    assert_eq!(
+        repo.lookup_explanation(&p, "handoff", None).await.unwrap().unwrap().operation.disposition,
+        ExplainDisposition::Pending,
+        "maintenance must not cancel a live hand-off"
+    );
+    let (first, second) =
+        tokio::join!(repo.begin_explanation_attempt(&p, "handoff"), other.begin_explanation_attempt(&p, "handoff"));
+    assert_eq!(u8::from(first.unwrap()) + u8::from(second.unwrap()), 1);
+    assert!(mine(other.handed_off_explanations(100).await.unwrap()).is_empty());
+    assert!(!repo.hand_off_explanation(&p, "handoff", None, None).await.unwrap());
+    // 确定无法执行的交接被撤下后不再出现在领取页。
+    repo.admit_explanation(&p, &admission(&card, "withdrawn", &policy, None)).await.unwrap();
+    assert!(repo.hand_off_explanation(&p, "withdrawn", None, None).await.unwrap());
+    let queued = mine(other.handed_off_explanations(100).await.unwrap());
+    assert_eq!(queued.len(), 1);
+    other.withdraw_explanation_handoff(&p.tenant_id, &queued[0].operation_id).await.unwrap();
+    assert!(mine(repo.handed_off_explanations(100).await.unwrap()).is_empty());
+}
 async fn shared(repo: &impl Repository, other: &impl Repository) {
     let (p, card, token) = seed(repo).await;
     let policy = policy();
@@ -560,6 +608,7 @@ mod sqlite {
         let repo = SqliteRepository::connect_test(&url).await.unwrap();
         let other = SqliteRepository::connect_test(&url).await.unwrap();
         shared(&repo, &other).await;
+        handoff(&repo, &other).await;
         lifecycle_visibility(&repo).await;
         accounting(&repo, &other).await;
         lifecycle_and_cache_capacity(&repo, &other).await;
@@ -599,6 +648,7 @@ mod postgres {
             let repo = f.repository(2).await.unwrap();
             let other = f.repository(2).await.unwrap();
             shared(&repo, &other).await;
+            handoff(&repo, &other).await;
             lifecycle_visibility(&repo).await;
             accounting(&repo, &other).await;
             lifecycle_and_cache_capacity(&repo, &other).await;

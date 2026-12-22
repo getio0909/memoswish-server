@@ -53,13 +53,6 @@ impl McpServer {
         params: Value,
         token_hash: Option<memoswish_core::imports::ImportCredential>,
     ) -> Result<Value, (i64, String)> {
-        if matches!(method, "resources/list" | "resources/read") {
-            self.services
-                .auth
-                .require_privacy_collection(principal)
-                .await
-                .map_err(|e| (codes::INVALID_PARAMS, e.public_message().into_owned()))?;
-        }
         match method {
             "tools/list" => Ok(tools::list_tools_json()),
             "tools/call" => {
@@ -122,6 +115,7 @@ impl McpServer {
 
     /// 列出当前租户可读的 MCP 资源（全局统计 + 每个卡组的内容包 URI）。
     async fn list_resources(&self, principal: &Principal) -> Result<Value, (i64, String)> {
+        self.admit_resource(principal).await?;
         let mut resources = vec![json!({
             "uri": "memoswish://stats",
             "name": "Learning Statistics",
@@ -150,25 +144,23 @@ impl McpServer {
             .get("uri")
             .and_then(Value::as_str)
             .ok_or((codes::INVALID_PARAMS, "missing resource uri".to_string()))?;
-        let text = if uri == "memoswish://stats" {
-            let stats = self
-                .services
-                .stats(principal)
-                .await
-                .map_err(|e| (codes::INVALID_PARAMS, format!("[{}] {}", e.code(), e.public_message())))?;
-            serde_json::to_string_pretty(&stats).unwrap_or_default()
+        // 与工具一致：先确认目标形状，再准入计量，最后执行读取。
+        let deck_id = if uri == "memoswish://stats" {
+            None
         } else if let Some(deck_id) = uri.strip_prefix("memoswish://decks/") {
             if deck_id.is_empty() {
                 return Err((codes::INVALID_PARAMS, "missing deck_id in resource uri".to_string()));
             }
-            let pack = self
-                .services
-                .export_deck(principal, deck_id)
-                .await
-                .map_err(|e| (codes::INVALID_PARAMS, format!("[{}] {}", e.code(), e.public_message())))?;
-            serde_json::to_string_pretty(&pack).unwrap_or_default()
+            Some(deck_id)
         } else {
             return Err((codes::INVALID_PARAMS, "unknown resource uri".into()));
+        };
+        self.admit_resource(principal).await?;
+        let domain =
+            |e: memoswish_core::CoreError| (codes::INVALID_PARAMS, format!("[{}] {}", e.code(), e.public_message()));
+        let text = match deck_id {
+            None => resource_text(&self.services.stats(principal).await.map_err(domain)?)?,
+            Some(deck_id) => resource_text(&self.services.export_deck(principal, deck_id).await.map_err(domain)?)?,
         };
         Ok(json!({
             "contents": [{
@@ -177,6 +169,17 @@ impl McpServer {
                 "text": text
             }]
         }))
+    }
+
+    /// 资源读取与工具调用共用准入：隐私授权、租户令牌桶和 `mcp_calls` 月度计量。
+    async fn admit_resource(&self, principal: &Principal) -> Result<(), (i64, String)> {
+        self.services
+            .admit_mcp_call(principal)
+            .await
+            .map_err(|e| (codes::INVALID_PARAMS, e.public_message().into_owned()))?;
+        memoswish_application::OperationControl::current()
+            .checkpoint()
+            .map_err(|e| (codes::INVALID_PARAMS, e.public_message().into_owned()))
     }
 
     /// 返回内置 MCP 提示词模板列表。
@@ -553,6 +556,11 @@ impl rmcp::ServerHandler for Handler {
     ) -> Result<rmcp::model::CustomResult, rmcp::ErrorData> {
         Err(rmcp::ErrorData::new(rmcp::model::ErrorCode::METHOD_NOT_FOUND, "method not found", None))
     }
+}
+
+/// 资源正文序列化失败按内部错误返回，不以空文本冒充成功。
+fn resource_text(value: &impl serde::Serialize) -> Result<String, (i64, String)> {
+    serde_json::to_string_pretty(value).map_err(|_| (codes::INTERNAL_ERROR, "resource serialization failed".into()))
 }
 
 // 单元测试通过 SDK 的单消息传输运行，与生产 handler 共用同一分发路径。

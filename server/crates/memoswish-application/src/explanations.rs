@@ -4,6 +4,10 @@ use memoswish_content::explain::*;
 use memoswish_core::{CoreError, CoreResult, Principal, explanations::*};
 use memoswish_protocol::{CardExplanation, ExplainDisposition, ExplainOperation, ExplainRequest};
 
+/// API 角色等待执行角色结果的上限；超出后返回当前回执和本地解释。
+const HANDOFF_WAIT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 25 });
+const HANDOFF_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+
 impl Services {
     fn external_explanation_budget(&self) -> CoreResult<Option<&ExplanationPolicy>> {
         let cfg = self.content.explanation_config();
@@ -18,9 +22,7 @@ impl Services {
                     )
                     .is_ok()
         });
-        if budget.is_some() && !self.media.executes_work() {
-            return Err(CoreError::Unavailable("external explanation execution is not available in this role".into()));
-        }
+        // 非执行角色仍可受理并持久预留，外部请求由执行角色通过交接完成。
         Ok(budget)
     }
 
@@ -160,11 +162,15 @@ impl Services {
             }
         };
         control.accepted();
-        if admission.policy.is_some()
+        let attemptable = admission.policy.is_some()
             && record.configuration_id == admission.profile_id
-            && record.operation.disposition == ExplainDisposition::Pending
-            && repo.begin_explanation_attempt(p, key).await?
-        {
+            && record.operation.disposition == ExplainDisposition::Pending;
+        if attemptable && !self.media.executes_work() {
+            // API 角色不发起外部请求：交给执行角色，再在有界时间内等待原身份的结果。
+            if repo.hand_off_explanation(p, key, request.question.as_deref(), request.locale.as_deref()).await? {
+                self.await_explanation_handoff(p, key, &admission.command_hash).await?;
+            }
+        } else if attemptable && repo.begin_explanation_attempt(p, key).await? {
             let outcome = execute_admitted_explanation_observed(
                 &card,
                 &effective,
@@ -198,6 +204,67 @@ impl Services {
         validate_result(&result)?;
         Ok(result)
     }
+    /// 轮询原调用身份直到出现正文或进入终态；超时后返回当前回执，调用方用同一 ID 重试取回结果。
+    async fn await_explanation_handoff(&self, p: &Principal, key: &str, command: &str) -> CoreResult<()> {
+        let repo = self.content.explanation_repository();
+        let deadline = tokio::time::Instant::now() + HANDOFF_WAIT;
+        loop {
+            let record = repo.lookup_explanation(p, key, Some(command)).await?;
+            let waiting = record.as_ref().is_some_and(|record| {
+                record.result.is_none()
+                    && matches!(
+                        record.operation.disposition,
+                        ExplainDisposition::Pending | ExplainDisposition::Unresolved
+                    )
+            });
+            if !waiting || tokio::time::Instant::now() >= deadline {
+                return Ok(());
+            }
+            crate::OperationControl::current().checkpoint()?;
+            tokio::time::sleep(HANDOFF_POLL).await;
+        }
+    }
+
+    /// 执行角色领取 API 角色交接的解释：按原授权重建调用主体，经同一受理路径做唯一一次尝试。
+    pub async fn execute_explanation_handoffs(&self, limit: i64) -> CoreResult<usize> {
+        if !self.media.executes_work() {
+            return Err(CoreError::Unavailable("explanation execution is not available in this role".into()));
+        }
+        let repo = self.content.explanation_repository();
+        let handoffs = repo.handed_off_explanations(limit).await?;
+        // 先全部受理再等待，慢供应商不会拖住同批其他交接。
+        let mut tasks = Vec::with_capacity(handoffs.len());
+        for handoff in handoffs {
+            let services = self.clone();
+            let p = handoff.authority.principal();
+            if p.tenant_id != handoff.tenant_id {
+                repo.withdraw_explanation_handoff(&handoff.tenant_id, &handoff.operation_id).await?;
+                continue;
+            }
+            let request = ExplainRequest {
+                request_id: Some(handoff.request_id.clone()),
+                question: handoff.question.clone(),
+                locale: handoff.locale.clone(),
+            };
+            let card_id = handoff.card_id.clone();
+            let task = self.operations.spawn(async move { services.explain_owned(&p, &card_id, &request).await })?;
+            tasks.push((handoff, task));
+        }
+        let mut attempted = 0;
+        for (handoff, task) in tasks {
+            match task.await {
+                Ok(Ok(_)) => attempted += 1,
+                // 凭据撤销、卡片删除或修订等确定失败不会自行恢复：撤下交接，避免占住领取页阻塞其他请求。
+                Ok(Err(error)) if handoff_is_final(&error) => {
+                    repo.withdraw_explanation_handoff(&handoff.tenant_id, &handoff.operation_id).await?;
+                }
+                // 暂时失败保留交接，下一轮重试；过期后由维护取消。
+                _ => {}
+            }
+        }
+        Ok(attempted)
+    }
+
     pub async fn explanation_operation(&self, p: &Principal, key: &str) -> CoreResult<ExplainOperation> {
         self.content
             .explanation_repository()
@@ -213,4 +280,17 @@ impl Services {
         }
         self.recover_scheduled(memoswish_core::maintenance::TaskKind::ExplanationRecovery)
     }
+}
+
+/// 交接后不会因重试而成功的错误：授权、内容或输入已不再满足受理条件。
+fn handoff_is_final(error: &CoreError) -> bool {
+    matches!(
+        error,
+        CoreError::NotFound(_)
+            | CoreError::Unauthorized(_)
+            | CoreError::Forbidden(_)
+            | CoreError::Invalid(_)
+            | CoreError::Conflict(_)
+            | CoreError::Unsupported(_)
+    )
 }

@@ -257,7 +257,8 @@ async fn external_ai_disclosure_follows_paid_request_admission() {
         ("missing-budget", true, false),
         ("unsupported", true, false),
         ("expired", true, false),
-        ("api-role", true, false),
+        // API 角色经交接由执行角色发送，因此同样如实披露可外发。
+        ("api-role", true, true),
         ("missing-purpose", true, false),
         ("enabled", true, true),
     ] {
@@ -293,7 +294,7 @@ async fn external_ai_disclosure_follows_paid_request_admission() {
                 assert_eq!(page.contains("发送选定的卡片文本"), enabled);
             }
         }
-        if enabled {
+        if case == "enabled" {
             use std::sync::{
                 Arc,
                 atomic::{AtomicUsize, Ordering},

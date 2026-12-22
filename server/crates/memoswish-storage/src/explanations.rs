@@ -175,13 +175,30 @@ macro_rules! explanations_impl {
                         .bind(tenant).bind(id).bind(Json(serde_json::json!({}))).execute(&mut **tx).await.map_err(db_error)?;
                     Ok(())
                 }
+                // 交接只写入任务 payload 的 handoff 字段；未尝试且未过期时执行角色仍可领取。
+                async fn explanation_handoff_active(tx:&mut sqlx::Transaction<'_, $db>,tenant:&str,id:&str,now:i64)->CoreResult<bool> {
+                    let payload:Option<Json<serde_json::Value>>=sqlx::query_scalar("SELECT payload FROM background_jobs WHERE tenant_id=$1 AND id=$2 AND kind='explanation' AND state='queued'")
+                        .bind(tenant).bind(id).fetch_optional(&mut **tx).await.map_err(db_error)?;
+                    Ok(payload.and_then(|p|p.0.get("handoff").and_then(|h|h.get("until_ms")).and_then(serde_json::Value::as_i64)).is_some_and(|until|until>now))
+                }
+                async fn explanation_clear_handoff(tx:&mut sqlx::Transaction<'_, $db>,tenant:&str,id:&str)->CoreResult<()> {
+                    let payload:Option<Json<serde_json::Value>>=sqlx::query_scalar("SELECT payload FROM background_jobs WHERE tenant_id=$1 AND id=$2 AND kind='explanation'")
+                        .bind(tenant).bind(id).fetch_optional(&mut **tx).await.map_err(db_error)?;
+                    if let Some(Json(mut payload))=payload {
+                        if payload.as_object_mut().and_then(|o|o.remove("handoff")).is_some() {
+                            sqlx::query("UPDATE background_jobs SET payload=$3 WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(id).bind(Json(payload)).execute(&mut **tx).await.map_err(db_error)?;
+                        }
+                    }
+                    Ok(())
+                }
                 pub(crate) async fn maintain_explanations_tx(tx:&mut sqlx::Transaction<'_, $db>,after:Option<(&str,&str)>)->CoreResult<Vec<(String,String)>> {
                     let (tenant,id)=after.unwrap_or(("",""));
                     let rows=sqlx::query(&format!("SELECT * FROM ({}) candidates WHERE tenant_id>$1 OR (tenant_id=$1 AND id>$2) ORDER BY tenant_id,id LIMIT 100",crate::recovery::EXPLANATIONS.sql)).bind(tenant).bind(id).fetch_all(&mut **tx).await.map_err(db_error)?;
                     let now=Self::asset_now(tx).await?;let mut page=Vec::new();
                     for row in rows {
                         let tenant:String=row.get("tenant_id");let id:String=row.get("id");
-                        if row.get::<String,_>("state")=="pending" && row.get::<i64,_>("attempted")==0 {
+                        let handed_off=Self::explanation_handoff_active(tx,&tenant,&id,now).await?;
+                        if row.get::<String,_>("state")=="pending" && row.get::<i64,_>("attempted")==0 && !handed_off {
                             Self::explanation_release(tx,&tenant,&id,0).await?;
                             sqlx::query("UPDATE explanation_operations SET state='cancelled',authority='{}',privacy=NULL,cache_key=NULL WHERE tenant_id=$1 AND id=$2").bind(&tenant).bind(&id).execute(&mut **tx).await.map_err(db_error)?;
                             sqlx::query("UPDATE background_jobs SET state='dead',payload=$3 WHERE tenant_id=$1 AND id=$2").bind(&tenant).bind(&id).bind(Json(serde_json::json!({}))).execute(&mut **tx).await.map_err(db_error)?;
@@ -296,6 +313,8 @@ macro_rules! explanations_impl {
                     if plan != "self_hosted" || suspended!=0 {return Err(CoreError::Forbidden("external explanation eligibility is absent".into()));}
                     let id:String=row.get("id");
                     let changed=sqlx::query("UPDATE explanation_operations SET attempted=1,state='unresolved' WHERE tenant_id=$1 AND id=$2 AND state='pending' AND attempted=0").bind(&p.tenant_id).bind(&id).execute(&mut *tx).await.map_err(db_error)?.rows_affected();
+                    // 尝试开始后不再保留原始问题，执行与结算只依赖已绑定的身份。
+                    Self::explanation_clear_handoff(&mut tx,&p.tenant_id,&id).await?;
                     sqlx::query("UPDATE background_jobs SET attempts=1,state='dead' WHERE tenant_id=$1 AND id=$2").bind(&p.tenant_id).bind(id).execute(&mut *tx).await.map_err(db_error)?;
                     tx.commit().await.map_err(db_error)?;Ok(changed==1)
                 }
@@ -347,6 +366,50 @@ macro_rules! explanations_impl {
                     let mut tx=self.asset_tx().await?;
                     let page=Self::maintain_explanations_tx(&mut tx,after).await?;
                     tx.commit().await.map_err(db_error)?;Ok(page)
+                }
+                async fn hand_off_explanation(&self,p:&Principal,key:&str,question:Option<&str>,locale:Option<&str>)->CoreResult<bool> {
+                    let mut tx=self.asset_tx().await?;
+                    let Some(record)=Self::explanation_lookup_tx(&mut tx,p,key,None).await? else {return Ok(false)};
+                    if record.operation.disposition!=ExplainDisposition::Pending {tx.commit().await.map_err(db_error)?;return Ok(false)}
+                    let row=sqlx::query("SELECT o.policy,o.attempted,j.payload FROM explanation_operations o JOIN background_jobs j ON j.tenant_id=o.tenant_id AND j.id=o.id WHERE o.tenant_id=$1 AND o.id=$2 AND j.kind='explanation' AND j.state='queued'")
+                        .bind(&p.tenant_id).bind(&record.id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+                    let Some(row)=row else {tx.commit().await.map_err(db_error)?;return Ok(false)};
+                    if row.get::<Option<String>,_>("policy").is_none() || row.get::<i64,_>("attempted")!=0 {tx.commit().await.map_err(db_error)?;return Ok(false)}
+                    let now=Self::asset_now(&mut tx).await?;
+                    let until=now.checked_add(EXPLANATION_HANDOFF_MS).ok_or_else(||CoreError::internal("explanation handoff overflows"))?;
+                    let Json(mut payload)=row.get::<Json<serde_json::Value>,_>("payload");
+                    let object=payload.as_object_mut().ok_or_else(||CoreError::internal("invalid explanation job payload"))?;
+                    object.insert("handoff".into(),serde_json::json!({"request_id":key,"question":question,"locale":locale,"until_ms":until}));
+                    sqlx::query("UPDATE background_jobs SET payload=$3 WHERE tenant_id=$1 AND id=$2").bind(&p.tenant_id).bind(&record.id).bind(Json(payload)).execute(&mut *tx).await.map_err(db_error)?;
+                    tx.commit().await.map_err(db_error)?;Ok(true)
+                }
+                async fn withdraw_explanation_handoff(&self,tenant_id:&str,operation_id:&str)->CoreResult<()> {
+                    let mut tx=self.asset_tx().await?;
+                    Self::explanation_clear_handoff(&mut tx,tenant_id,operation_id).await?;
+                    tx.commit().await.map_err(db_error)
+                }
+                async fn handed_off_explanations(&self,limit:i64)->CoreResult<Vec<ExplanationHandoff>> {
+                    let mut tx=self.asset_tx().await?;
+                    let now=Self::asset_now(&mut tx).await?;
+                    let rows=sqlx::query("SELECT o.tenant_id,o.id,o.card_id,o.authority,j.payload FROM explanation_operations o JOIN background_jobs j ON j.tenant_id=o.tenant_id AND j.id=o.id WHERE o.state='pending' AND o.attempted=0 AND j.kind='explanation' AND j.state='queued' AND CAST(j.payload AS TEXT) LIKE '%\"handoff\"%' ORDER BY j.available_at_ms,o.tenant_id,o.id LIMIT $1")
+                        .bind(limit.clamp(1,100)).fetch_all(&mut *tx).await.map_err(db_error)?;
+                    tx.commit().await.map_err(db_error)?;
+                    let mut handoffs=Vec::new();
+                    for row in rows {
+                        let Json(payload)=row.get::<Json<serde_json::Value>,_>("payload");
+                        let Some(handoff)=payload.get("handoff") else {continue};
+                        if handoff.get("until_ms").and_then(serde_json::Value::as_i64).is_none_or(|until|until<=now) {continue}
+                        let Some(request_id)=handoff.get("request_id").and_then(serde_json::Value::as_str) else {continue};
+                        // 无法解析的原授权留给过期取消，不以当前身份替代。
+                        let Ok(authority)=serde_json::from_str::<ImportAuthority>(&row.get::<String,_>("authority")) else {continue};
+                        handoffs.push(ExplanationHandoff{
+                            tenant_id:row.get("tenant_id"),operation_id:row.get("id"),request_id:request_id.into(),card_id:row.get("card_id"),
+                            question:handoff.get("question").and_then(serde_json::Value::as_str).map(str::to_string),
+                            locale:handoff.get("locale").and_then(serde_json::Value::as_str).map(str::to_string),
+                            authority,
+                        });
+                    }
+                    Ok(handoffs)
                 }
             }
         };

@@ -81,7 +81,7 @@ impl ContentService {
         self
     }
 
-    /// 无执行权限的角色拒绝已配置的外部解释；未配置时仍可使用内置解析。
+    /// 无执行权限的角色不发起外部解释：旧入口退回本地解析，带请求身份的入口交给执行角色。
     pub fn with_external_ai_execution(mut self, enabled: bool) -> Self {
         self.execute_external_ai = enabled;
         self
@@ -125,8 +125,10 @@ impl ContentService {
         p.require(Permission::ContentRead)?;
         let mut decks = self.repo.list_decks(&p.tenant_id).await?;
         if !p.can(Permission::ContentWrite) {
+            // 只读成员只看到已发布卡；一次分组聚合代替逐卡组统计。
+            let counts = self.repo.published_card_counts(&p.tenant_id).await?;
             for deck in &mut decks {
-                deck.card_count = self.repo.feed_summary(&p.tenant_id, &p.user_id, Some(&deck.id)).await?.total_cards;
+                deck.card_count = counts.get(&deck.id).copied().unwrap_or(0);
             }
         }
         Ok(decks)
@@ -282,7 +284,7 @@ impl ContentService {
         serde_json::from_value(result).map_err(CoreError::internal)
     }
 
-    /// 生成指定卡片的 AI 深度解析（长按抽屉）。
+    /// 生成指定卡片的 AI 深度解析（长按抽屉）。无持久请求身份，非执行角色只给本地解析。
     pub async fn explain_card(
         &self,
         p: &Principal,
@@ -291,11 +293,11 @@ impl ContentService {
     ) -> CoreResult<CardExplanation> {
         p.require(Permission::ContentRead)?;
         let card = self.get_card(p, card_id).await?;
-        // 先保留权限与租户查找语义，再在任何外部调用前检查角色权限。
-        if !self.execute_external_ai && self.ai.external_provider_configured() {
-            return Err(CoreError::Unavailable("external explanation execution is not available in this role".into()));
-        }
         crate::explain::validate_input(&card, req)?;
+        // 先保留权限与租户查找语义；API 角色不持有外部调用责任，退回内置解析而不是拒绝。
+        if !self.execute_external_ai {
+            return explain_card(&card, req, &AiExplainConfig::default()).await;
+        }
         let revision = if self.ai.base_url.is_some() {
             let state = self.repo.privacy_state(&p.tenant_id, p).await?;
             if memoswish_core::privacy::require_purpose(&state, &self.privacy, "external_ai").is_err() {

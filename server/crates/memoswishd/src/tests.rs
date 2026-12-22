@@ -802,6 +802,49 @@ async fn rest_and_mcp_deckpack_import_share_accounting_and_preserve_tts_defaults
     crate::runtime::cleanup_test_app(dir, &[&state]).await;
 }
 
+async fn mcp_calls_used(state: &AppState, p: &memoswish_core::Principal) -> u64 {
+    state.services.usage(p).await.unwrap().metrics.iter().find(|m| m.metric == "mcp_calls").unwrap().used
+}
+
+#[tokio::test]
+async fn mcp_resource_reads_share_tool_admission_and_metering() {
+    let dir = std::env::temp_dir().join(format!("memoswish-mcp-resources-{}", memoswish_core::ids::new_id()));
+    let state = AppState::build(Config { data_dir: dir.clone(), seed_demo: false, ..Config::default() }).await.unwrap();
+    let app = crate::auth_defenses::test_router(state.clone());
+    let p = memoswish_core::Principal::local_owner("test");
+    let create = json!({
+        "jsonrpc":"2.0", "id":1, "method":"tools/call",
+        "params":{"name":"deck_create", "arguments":{"title":"Resources", "language":"en-US"}}
+    });
+    let (status, _, body) = send(&app, post_json("/mcp", &create, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let created: Value = serde_json::from_slice(&body).unwrap();
+    let deck_id = created["result"]["structuredContent"]["id"].as_str().unwrap().to_string();
+    assert_eq!(mcp_calls_used(&state, &p).await, 1);
+    for (id, method, params) in [
+        (2, "resources/list", json!({})),
+        (3, "resources/read", json!({"uri": "memoswish://stats"})),
+        (4, "resources/read", json!({"uri": format!("memoswish://decks/{deck_id}")})),
+    ] {
+        let request = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
+        let (status, _, body) = send(&app, post_json("/mcp", &request, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let response: Value = serde_json::from_slice(&body).unwrap();
+        assert!(response.get("result").is_some(), "{method}: {response}");
+    }
+    assert_eq!(mcp_calls_used(&state, &p).await, 4, "every resource read is metered like a tool call");
+    // 未知资源在准入前拒绝，不消耗调用额度。
+    let request = json!({"jsonrpc":"2.0", "id":5, "method":"resources/read", "params":{"uri":"memoswish://unknown"}});
+    let (_, _, body) = send(&app, post_json("/mcp", &request, None)).await;
+    assert!(serde_json::from_slice::<Value>(&body).unwrap().get("error").is_some());
+    assert_eq!(mcp_calls_used(&state, &p).await, 4);
+    state.services.operations.close();
+    state.services.operations.wait().await;
+    assert!(state.put_tasks.shutdown().await);
+    drop(app);
+    crate::runtime::cleanup_test_app(dir, &[&state]).await;
+}
+
 #[tokio::test]
 async fn rest_public_errors_never_include_synthetic_provider_sql_or_validation_details() {
     use axum::response::IntoResponse;
