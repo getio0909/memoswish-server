@@ -247,16 +247,22 @@ impl AuthService {
         }
         memoswish_core::privacy::registration_state(&self.privacy_policy, req.consent.as_ref(), 0)?;
         let email = normalized_email(&req.email)?;
-        if !email.contains('@') || email.len() > 254 {
+        if !registration_email_shape(&email) {
             return Err(CoreError::invalid("invalid email"));
         }
         if req.display_name.trim().is_empty() {
             return Err(CoreError::invalid("display_name is required"));
         }
         let display_name = req.display_name.trim();
+        if !acceptable_name(display_name) {
+            return Err(CoreError::invalid("display_name is too long or contains control characters"));
+        }
         // 空白工作区名称按协议约定回退到显示名称，两者都去掉首尾空白。
         let tenant_name =
             req.tenant_name.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(display_name);
+        if !acceptable_name(tenant_name) {
+            return Err(CoreError::invalid("tenant_name is too long or contains control characters"));
+        }
         let password_hash = self.passwords.hash(&req.password).await?;
         let tenant =
             TenantRecord { id: new_id(), name: tenant_name.into(), plan: "self_hosted".into(), created_at: Utc::now() };
@@ -793,6 +799,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn registration_rejects_malformed_ids_and_oversized_names() {
+        let s = svc(DeploymentMode::MultiTenant).await;
+        for email in ["@", "a@", "@b.c", "a@b@c", "a b@c.d", "a@b\u{7}c"] {
+            let err = s.register(&reg(email)).await.unwrap_err();
+            assert!(matches!(err, CoreError::Invalid(_)), "{email:?} should be rejected");
+        }
+        let long = "n".repeat(MAX_NAME_CHARS + 1);
+        let mut req = reg("long@example.com");
+        req.display_name = long.clone();
+        assert!(matches!(s.register(&req).await.unwrap_err(), CoreError::Invalid(_)));
+        req.display_name = "Line\nBreak".into();
+        assert!(matches!(s.register(&req).await.unwrap_err(), CoreError::Invalid(_)));
+        req.display_name = "Ada".into();
+        req.tenant_name = Some(long);
+        assert!(matches!(s.register(&req).await.unwrap_err(), CoreError::Invalid(_)));
+        // 上限本身、非 ASCII 名称和普通登录 ID 仍可注册。
+        req.display_name = "名".repeat(MAX_NAME_CHARS);
+        req.tenant_name = Some(" 学习空间 ".into());
+        s.register(&req).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn multi_tenant_register_login_and_tokens() {
         let s = svc(DeploymentMode::MultiTenant).await;
         assert!(s.authenticate(None).await.is_err());
@@ -1063,6 +1091,23 @@ mod import_evidence_tests {
 }
 
 /// 邮箱长度先限界，再按注册规则规范化，未知账户使用相同键。
+/// 自助注册的显示名称和工作区名称上限（按字符计）。
+pub const MAX_NAME_CHARS: usize = 100;
+
+/// 名称会出现在应用界面、管理页和导出中，限制长度并拒绝控制字符。
+fn acceptable_name(name: &str) -> bool {
+    name.chars().count() <= MAX_NAME_CHARS && !name.chars().any(char::is_control)
+}
+
+/// 新登录 ID 只需与 App 本地校验一致：恰好一个 @，两侧非空，不含空白或控制字符。
+fn registration_email_shape(email: &str) -> bool {
+    email.len() <= 254
+        && email
+            .split_once('@')
+            .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty() && !domain.contains('@'))
+        && !email.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 pub fn normalized_email(email: &str) -> CoreResult<String> {
     if email.len() > 1024 {
         return Err(CoreError::invalid("email input too large"));
