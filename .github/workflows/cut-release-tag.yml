@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       target_sha:
-        description: Full public commit SHA from this repository's release/1.0 branch
+        description: Full public commit SHA from this repository's release/MAJOR.MINOR branch
         required: true
         type: string
 
