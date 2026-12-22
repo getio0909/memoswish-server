@@ -7,6 +7,8 @@ use memoswish_protocol::{CardExplanation, ExplainDisposition, ExplainOperation, 
 /// API 角色等待执行角色结果的上限；超出后返回当前回执和本地解释。
 const HANDOFF_WAIT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 25 });
 const HANDOFF_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+/// 结算与发布正文是两个事务；看到已结算后再等这么久，正文未发布（如内容不合法）时才返回。
+const HANDOFF_PUBLISH_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Services {
     fn external_explanation_budget(&self) -> CoreResult<Option<&ExplanationPolicy>> {
@@ -207,16 +209,24 @@ impl Services {
     /// 轮询原调用身份直到出现正文或进入终态；超时后返回当前回执，调用方用同一 ID 重试取回结果。
     async fn await_explanation_handoff(&self, p: &Principal, key: &str, command: &str) -> CoreResult<()> {
         let repo = self.content.explanation_repository();
-        let deadline = tokio::time::Instant::now() + HANDOFF_WAIT;
+        let mut deadline = tokio::time::Instant::now() + HANDOFF_WAIT;
+        let mut settled = false;
         loop {
             let record = repo.lookup_explanation(p, key, Some(command)).await?;
-            let waiting = record.as_ref().is_some_and(|record| {
-                record.result.is_none()
-                    && matches!(
-                        record.operation.disposition,
-                        ExplainDisposition::Pending | ExplainDisposition::Unresolved
-                    )
-            });
+            let waiting = match record {
+                Some(record) if record.result.is_none() => match record.operation.disposition {
+                    ExplainDisposition::Pending | ExplainDisposition::Unresolved => true,
+                    ExplainDisposition::Settled => {
+                        if !settled {
+                            settled = true;
+                            deadline = deadline.min(tokio::time::Instant::now() + HANDOFF_PUBLISH_GRACE);
+                        }
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
             if !waiting || tokio::time::Instant::now() >= deadline {
                 return Ok(());
             }
