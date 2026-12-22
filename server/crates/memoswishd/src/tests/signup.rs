@@ -518,7 +518,7 @@ async fn signup_page_validation(database_url: Option<String>) {
     );
     assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     let set_cookie = headers[header::SET_COOKIE].to_str().unwrap();
-    for flag in ["__Host-lt-signup=", "Path=/", "Secure", "HttpOnly", "SameSite=Strict"] {
+    for flag in ["__Host-lt-signup=", "Path=/", "Secure", "HttpOnly", "SameSite=Strict", "Max-Age=3600"] {
         assert!(set_cookie.contains(flag));
     }
     let html = std::str::from_utf8(&html).unwrap();
@@ -558,9 +558,13 @@ async fn signup_page_validation(database_url: Option<String>) {
     ];
     for (index, change) in changes.into_iter().enumerate() {
         let email = format!("invalid-{index}@example.com");
-        let (status, _, html) = send(&app, web_signup(path, Some(cookie), csrf, &[change, ("email", &email)])).await;
+        let (status, renewed, html) =
+            send(&app, web_signup(path, Some(cookie), csrf, &[change, ("email", &email)])).await;
         assert!(st.repo.account_by_email(&email).await.unwrap().is_none());
         assert_eq!(status, StatusCode::BAD_REQUEST, "{change:?}");
+        // 重填表单续期同一令牌，不会因为首次打开页面时的期限而失效。
+        assert_eq!(cookie_pair(&renewed), cookie);
+        assert!(renewed[header::SET_COOKIE].to_str().unwrap().contains("Max-Age=3600"));
         let html = std::str::from_utf8(&html).unwrap();
         assert!(html.contains("role=\"alert\""));
         assert!(!html.contains("bot-input"));
@@ -690,4 +694,27 @@ fn postgres_signup_page_validates_and_enforces_gate_and_limits() {
         signup_page_gate(Some(url)).await;
         fixture.cleanup().await;
     });
+}
+
+#[tokio::test]
+async fn session_refresh_budget_is_charged_per_client_source() {
+    let st = state(Config { mode: DeploymentMode::MultiTenant, registration_open: true, ..Default::default() }).await;
+    let router = crate::api::router(st.clone());
+    let with_peer = |peer: &str| router.clone().layer(Extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap())));
+    let noisy = with_peer("192.0.2.30:1000");
+    let other = with_peer("192.0.2.31:1000");
+    let refresh =
+        || post_json("/v1/auth/sessions/refresh", &json!({"refresh_token":"synthetic-invalid-refresh"}), None);
+    // 默认桶允许 60 次；同一来源超额后被拒，其他来源仍按凭据结果处理。
+    let mut limited = false;
+    for _ in 0..80 {
+        if send(&noisy, refresh()).await.0 == StatusCode::TOO_MANY_REQUESTS {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited, "one source must still be rate limited");
+    let (status, _, _) = send(&other, refresh()).await;
+    assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "another client keeps its own refresh budget");
+    crate::runtime::cleanup_test_app(&st.config.data_dir, &[&st]).await;
 }
