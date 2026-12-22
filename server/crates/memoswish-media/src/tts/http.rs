@@ -33,6 +33,8 @@ pub struct HttpTtsConfig {
     pub default_voice: String,
     /// 可选的音色白名单，例如 `["alloy", "verse"]`。非空时只接受 `default`、默认音色和这些音色，
     /// 未知音色在 provider 记账前拒绝；为空时保持旧行为，原样转发请求音色。
+    // 横向部署的共享身份摘要包含 TTS 配置；未配置白名单时保留旧安装的原始输入。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub voices: Vec<String>,
     /// 每字符计费倍率（商业云端引擎默认为 1）。
     pub cost_per_char: u32,

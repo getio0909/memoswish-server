@@ -321,6 +321,20 @@ mod fingerprint_tests {
         }
     }
     #[test]
+    fn http_speech_without_voice_allowlist_keeps_released_identity_input() {
+        let mut cfg = Config::default();
+        cfg.tts.http.push(memoswish_media::tts::http::HttpTtsConfig::default());
+        // 1.0.x 横向安装的 v1 摘要输入；新增可选字段缺省时不得改写它。
+        assert_eq!(
+            serde_json::to_string(&cfg.tts.http).unwrap(),
+            r#"[{"id":"http","endpoint":"https://api.openai.com/v1/audio/speech","api_key":null,"model":"tts-1","default_voice":"alloy","cost_per_char":1,"timeout_secs":30}]"#
+        );
+        let v1 = identity(&cfg).unwrap();
+        cfg.tts.http[0].voices.push("verse".into());
+        assert_ne!(identity(&cfg).unwrap(), v1);
+    }
+
+    #[test]
     fn rate_limits_change_v2_identity_without_rewriting_v1() {
         let cfg = Config::default();
         let v1 = identity(&cfg).unwrap();
