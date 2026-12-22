@@ -222,6 +222,7 @@ fn form_page(st: &AppState, lang: Language, oauth: &str, csrf: &str, status: Sta
     } else {
         format!("<p role=\"alert\" tabindex=\"-1\" autofocus>{}</p>", escape(error))
     };
+    let max_name = memoswish_auth::service::MAX_NAME_CHARS;
     let body = format!(
         r#"{error}<form method="post" action="{action}">
 <input type="hidden" name="csrf" value="{csrf}">
@@ -237,7 +238,7 @@ fn form_page(st: &AppState, lang: Language, oauth: &str, csrf: &str, status: Sta
 <p><label for="signup-email">{email}</label> <input id="signup-email" name="email" type="text" inputmode="email" maxlength="254" autocomplete="username" aria-describedby="signup-email-note" required><br><small id="signup-email-note">{email_note}</small></p>
 <p><label for="signup-password">{password}</label> <input id="signup-password" name="password" type="password" maxlength="1024" autocomplete="new-password" required></p>
 <p><label for="signup-confirm">{confirmation}</label> <input id="signup-confirm" name="confirm_password" type="password" maxlength="1024" autocomplete="new-password" required></p>
-<p><label for="signup-display">{display}</label> <input id="signup-display" name="display_name" autocomplete="nickname" required></p>
+<p><label for="signup-display">{display}</label> <input id="signup-display" name="display_name" maxlength="{max_name}" autocomplete="nickname" required></p>
 <div hidden><label>Website <input name="website" tabindex="-1" autocomplete="off"></label></div>
 <button>{submit}</button></form>"#
     );
@@ -254,17 +255,22 @@ async fn show(State(st): State<AppState>, RawQuery(query): RawQuery, headers: He
         .unwrap_or_default();
     let oauth = oauth_id(&oauth);
     if let Some(csrf) = csrf_cookie(&headers) {
-        return form_page(&st, lang, oauth, csrf, StatusCode::OK, "");
+        return with_csrf_cookie(form_page(&st, lang, oauth, csrf, StatusCode::OK, ""), csrf);
     }
     match memoswish_auth::random_secret("") {
-        Ok(csrf) => {
-            let mut response = form_page(&st, lang, oauth, &csrf, StatusCode::OK, "");
-            let cookie = format!("{COOKIE}={csrf}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600");
-            response.headers_mut().insert(header::SET_COOKIE, cookie.parse().expect("generated cookie"));
-            response
-        }
+        Ok(csrf) => with_csrf_cookie(form_page(&st, lang, oauth, &csrf, StatusCode::OK, ""), &csrf),
         Err(error) => admission_error(lang, &error),
     }
+}
+
+/// 表单令牌有效期。读完隐私告知和条款再提交需要足够时间。
+const CSRF_MAX_AGE_SECS: u32 = 3600;
+
+/// 每次渲染表单都续期同一令牌，校验失败后重填的表单不会因最初的期限而失效。
+fn with_csrf_cookie(mut response: Response, csrf: &str) -> Response {
+    let cookie = format!("{COOKIE}={csrf}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={CSRF_MAX_AGE_SECS}");
+    response.headers_mut().insert(header::SET_COOKIE, cookie.parse().expect("generated cookie"));
+    response
 }
 
 #[derive(Default, Deserialize)]
@@ -308,7 +314,7 @@ async fn submit(
             lang.text("请重新打开注册页再提交。", "Open the sign-up page again before submitting."),
         );
     };
-    let invalid = |detail| form_page(&st, lang, oauth, csrf, StatusCode::BAD_REQUEST, detail);
+    let invalid = |detail| with_csrf_cookie(form_page(&st, lang, oauth, csrf, StatusCode::BAD_REQUEST, detail), csrf);
     if !form.website.is_empty() {
         return invalid(lang.text("无法提交注册。", "Could not submit registration."));
     }
@@ -351,7 +357,7 @@ async fn submit(
                 ),
                 _ => return admission_error(lang, &error),
             };
-            form_page(&st, lang, oauth, csrf, status, detail)
+            with_csrf_cookie(form_page(&st, lang, oauth, csrf, status, detail), csrf)
         }
     }
 }
