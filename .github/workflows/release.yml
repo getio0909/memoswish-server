@@ -48,7 +48,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           FULL_SHA: ${{ inputs.full_sha }}
         run: |
-          [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" || $GITHUB_REF == refs/heads/release/1.0 ]]
+          [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" || $GITHUB_REF =~ ^refs/heads/release/[0-9]+\.[0-9]+$ ]]
           [[ $DRY_RUN == true && $FULL_SHA =~ ^[0-9a-f]{40}$ ]]
       - name: Check server tag ancestry
         if: github.event_name == 'push'
