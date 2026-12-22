@@ -391,14 +391,14 @@ macro_rules! explanations_impl {
                 async fn handed_off_explanations(&self,limit:i64)->CoreResult<Vec<ExplanationHandoff>> {
                     let mut tx=self.asset_tx().await?;
                     let now=Self::asset_now(&mut tx).await?;
-                    let rows=sqlx::query("SELECT o.tenant_id,o.id,o.card_id,o.authority,j.payload FROM explanation_operations o JOIN background_jobs j ON j.tenant_id=o.tenant_id AND j.id=o.id WHERE o.state='pending' AND o.attempted=0 AND j.kind='explanation' AND j.state='queued' AND CAST(j.payload AS TEXT) LIKE '%\"handoff\"%' ORDER BY j.available_at_ms,o.tenant_id,o.id LIMIT $1")
-                        .bind(limit.clamp(1,100)).fetch_all(&mut *tx).await.map_err(db_error)?;
+                    // 过期交接在分页前排除，避免占满领取页；它们由维护取消。
+                    let rows=sqlx::query("SELECT o.tenant_id,o.id,o.card_id,o.authority,j.payload FROM explanation_operations o JOIN background_jobs j ON j.tenant_id=o.tenant_id AND j.id=o.id WHERE o.state='pending' AND o.attempted=0 AND j.kind='explanation' AND j.state='queued' AND CAST(j.payload->'handoff'->>'until_ms' AS BIGINT)>$2 ORDER BY j.available_at_ms,o.tenant_id,o.id LIMIT $1")
+                        .bind(limit.clamp(1,100)).bind(now).fetch_all(&mut *tx).await.map_err(db_error)?;
                     tx.commit().await.map_err(db_error)?;
                     let mut handoffs=Vec::new();
                     for row in rows {
                         let Json(payload)=row.get::<Json<serde_json::Value>,_>("payload");
                         let Some(handoff)=payload.get("handoff") else {continue};
-                        if handoff.get("until_ms").and_then(serde_json::Value::as_i64).is_none_or(|until|until<=now) {continue}
                         let Some(request_id)=handoff.get("request_id").and_then(serde_json::Value::as_str) else {continue};
                         // 无法解析的原授权留给过期取消，不以当前身份替代。
                         let Ok(authority)=serde_json::from_str::<ImportAuthority>(&row.get::<String,_>("authority")) else {continue};

@@ -2066,6 +2066,43 @@ async fn explanation_handoff_expires_into_cancellation() {
 }
 
 #[tokio::test]
+async fn expired_explanation_handoffs_do_not_fill_the_worker_page() {
+    use memoswish_core::explanations::ExplanationRepo;
+    use memoswish_protocol::ExplainRequest;
+    let mut f = fixture(None, None).await;
+    let card = explanation_card(&mut f).await;
+    let p = Principal::local_owner("single_user");
+    f.services.content = ContentService::new(f.repo.clone()).with_ai_config(memoswish_content::AiExplainConfig {
+        base_url: Some("http://127.0.0.1:9".into()),
+        api_key: Some("synthetic".into()),
+        budget: Some(explanation_policy()),
+        ..Default::default()
+    });
+    let mut api = f.services.clone();
+    api.media = api.media.clone().with_execution(false);
+    let hand_off = async |id: &str| {
+        let request =
+            ExplainRequest { request_id: Some(id.into()), question: Some(format!("{id}?")), ..Default::default() };
+        api.explain_card(&p, &card.id, &request).await.unwrap();
+    };
+    hand_off("older").await;
+    let payload: String = sqlx::query_scalar("SELECT payload FROM background_jobs WHERE kind='explanation'")
+        .fetch_one(f.repo.pool())
+        .await
+        .unwrap();
+    let mut payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    payload["handoff"]["until_ms"] = serde_json::json!(0);
+    sqlx::query("UPDATE background_jobs SET payload=$1 WHERE kind='explanation'")
+        .bind(payload.to_string())
+        .execute(f.repo.pool())
+        .await
+        .unwrap();
+    hand_off("newer").await;
+    let page = f.repo.handed_off_explanations(1).await.unwrap();
+    assert_eq!(page.iter().map(|handoff| handoff.request_id.as_str()).collect::<Vec<_>>(), ["newer"]);
+}
+
+#[tokio::test]
 async fn explanation_handoff_that_cannot_run_is_withdrawn_so_it_cannot_block_others() {
     use memoswish_core::explanations::ExplanationRepo;
     use memoswish_protocol::ExplainRequest;
