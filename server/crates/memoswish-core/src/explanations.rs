@@ -133,6 +133,30 @@ pub struct ExplanationRecord {
     pub result: Option<CardExplanation>,
 }
 
+/// API 角色交给执行角色的待尝试解释；原始问题和语言只为匹配原调用身份而暂存。
+#[derive(Clone)]
+pub struct ExplanationHandoff {
+    pub tenant_id: String,
+    pub operation_id: String,
+    pub request_id: String,
+    pub card_id: String,
+    pub question: Option<String>,
+    pub locale: Option<String>,
+    pub authority: crate::imports::ImportAuthority,
+}
+impl std::fmt::Debug for ExplanationHandoff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 问题正文和凭据摘要不进入日志。
+        f.debug_struct("ExplanationHandoff")
+            .field("tenant_id", &self.tenant_id)
+            .field("operation_id", &self.operation_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 交接在此时长内保持有效；过期后维护扫描按未尝试责任取消并释放预留。
+pub const EXPLANATION_HANDOFF_MS: i64 = 10 * 60 * 1000;
+
 /// 用户操作带显式租户主体；维护扫描与财务结算是窄内部入口。
 #[async_trait]
 pub trait ExplanationRepo: Send + Sync {
@@ -155,6 +179,18 @@ pub trait ExplanationRepo: Send + Sync {
         evidence: &ExplanationEvidence,
     ) -> CoreResult<ExplainOperation>;
     async fn maintain_explanations(&self, after: Option<(&str, &str)>) -> CoreResult<Vec<(String, String)>>;
+    /// 非执行角色把仍待尝试的付费解释交给执行角色；只记录原调用的问题和语言，不发起外部请求。
+    async fn hand_off_explanation(
+        &self,
+        p: &Principal,
+        request_id: &str,
+        question: Option<&str>,
+        locale: Option<&str>,
+    ) -> CoreResult<bool>;
+    /// 执行角色读取仍有效的交接；领取由 `begin_explanation_attempt` 的单次 CAS 保证。
+    async fn handed_off_explanations(&self, limit: i64) -> CoreResult<Vec<ExplanationHandoff>>;
+    /// 交接确定无法执行时撤下：不再占用领取页，由维护按未尝试责任取消并释放预留。
+    async fn withdraw_explanation_handoff(&self, tenant_id: &str, operation_id: &str) -> CoreResult<()>;
 }
 
 #[cfg(test)]

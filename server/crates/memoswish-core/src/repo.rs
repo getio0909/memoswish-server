@@ -435,12 +435,17 @@ pub trait FeedCandidateRepo: Send + Sync {
         card_ids: &[String],
     ) -> CoreResult<Vec<Card>>;
     /// 完整活卡域的独立 SQL 聚合，不得与另一次读取拼接成一致快照统计。
+    ///
+    /// 只计算总数、已学、收藏和曝光；`due_cards` 与 `average_retrievability` 依赖 FSRS 当前时刻，
+    /// 不在 SQL 聚合内计算，固定为 0。需要这两项时使用排程引擎的统计入口。
     async fn feed_summary(
         &self,
         tenant_id: &str,
         user_id: &str,
         deck_id: Option<&str>,
     ) -> CoreResult<memoswish_protocol::LearningStats>;
+    /// 一次分组聚合返回各卡组的已发布卡数，口径与 `feed_summary().total_cards` 相同；无已发布卡的卡组不出现。
+    async fn published_card_counts(&self, tenant_id: &str) -> CoreResult<std::collections::HashMap<String, u32>>;
     /// 既有响应为未分页数组，完整返回并按最近复习时间倒序排列。
     async fn starred_feed_cards(&self, tenant_id: &str, user_id: &str, deck_id: Option<&str>) -> CoreResult<Vec<Card>>;
 }

@@ -569,10 +569,10 @@ fn horizontal_bootstrap_and_role_isolation() {
         card.tts = None;
         card.bgm = None;
         repository.insert_card(&p.tenant_id, &card).await.unwrap();
-        // 通过真实认证的 REST 与 MCP 路径触达共享服务，配置的解释提供者必须保持零调用。
+        // 通过真实认证的 REST 与 MCP 路径触达共享服务：API 角色退回内置解析，配置的解释提供者保持零调用。
         let app = crate::auth_defenses::test_router(api.state.as_ref().unwrap().clone());
         let requests = [
-            (format!("/v1/cards/{}/explain", card.id), serde_json::json!({}), StatusCode::SERVICE_UNAVAILABLE),
+            (format!("/v1/cards/{}/explain", card.id), serde_json::json!({}), StatusCode::OK),
             (
                 "/mcp".into(),
                 serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
@@ -597,13 +597,11 @@ fn horizontal_bootstrap_and_role_isolation() {
             let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
             if uri == "/mcp" {
-                assert_eq!(body["result"]["isError"], true, "{body}");
-                assert_eq!(body["result"]["content"][0]["text"], "[temporarily_unavailable] temporarily unavailable");
+                assert_eq!(body["result"]["isError"], false, "{body}");
+                let provider = &body["result"]["structuredContent"]["provider"];
+                assert_eq!(provider, memoswish_content::explain::BUILTIN_PROVIDER, "{body}");
             } else {
-                assert_eq!(
-                    body,
-                    serde_json::json!({"code":"temporarily_unavailable","message":"temporarily unavailable"})
-                );
+                assert_eq!(body["provider"], memoswish_content::explain::BUILTIN_PROVIDER, "{body}");
             }
             assert_eq!(objects.explanation_providers.load(Ordering::SeqCst), 0, "{uri}");
         }

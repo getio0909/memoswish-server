@@ -3,9 +3,16 @@ set -euo pipefail
 
 repo=${1:-.}
 target=${2:-HEAD}
-line=refs/remotes/origin/release/1.0
-git -C "$repo" fetch --no-tags --no-recurse-submodules origin "+refs/heads/release/1.0:$line"
+# 每个次版本从自己的维护线切标签，v1.1.x 只能来自 release/1.1。
+tag=${TAG:-${GITHUB_REF_NAME:?}}
+if [[ ! $tag =~ ^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*))\.[0-9] ]]; then
+  echo "::error::Expected a vMAJOR.MINOR.PATCH tag, got $tag." >&2
+  exit 1
+fi
+branch=release/${BASH_REMATCH[1]}
+line=refs/remotes/origin/$branch
+git -C "$repo" fetch --no-tags --no-recurse-submodules origin "+refs/heads/$branch:$line"
 if ! git -C "$repo" merge-base --is-ancestor "$target" "$line"; then
-  echo "::error::$repo: the selected tag commit is not reachable from origin/release/1.0."
+  echo "::error::$repo: the selected tag commit is not reachable from origin/$branch."
   exit 1
 fi

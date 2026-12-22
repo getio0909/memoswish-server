@@ -181,6 +181,38 @@ pub(crate) async fn run_loop(st: AppState) {
     if matches!(st.config.role, Role::Api | Role::Migrator) {
         return;
     }
+    // 独立 worker 领取 API 角色交接的解释；all_in_one 在请求内执行，从不交接。
+    if st.config.role == Role::Worker {
+        tokio::join!(maintenance_passes(st.clone()), explanation_handoffs(st));
+    } else {
+        maintenance_passes(st).await;
+    }
+}
+
+/// API 等待交接的时间有限，因此用短周期领取；每页有界，空闲时只是一次索引查询。
+pub(crate) const EXPLANATION_HANDOFF_POLL_MS: u64 = 1_000;
+const EXPLANATION_HANDOFF_PAGE: i64 = 8;
+
+async fn explanation_handoffs(st: AppState) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_millis(EXPLANATION_HANDOFF_POLL_MS));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! { biased; _=st.health.lifecycle.draining()=>return,_=interval.tick()=>{} }
+        let work = st.clone();
+        let Ok(task) = st
+            .services
+            .operations
+            .spawn(async move { work.services.execute_explanation_handoffs(EXPLANATION_HANDOFF_PAGE).await })
+        else {
+            return;
+        };
+        tokio::select! { _=st.health.lifecycle.draining()=>return, result=task=>{
+            if !matches!(result,Ok(Ok(_))) {tracing::error!(target: "memoswish::maintenance_scheduler", "Explanation hand-off pass failed");}
+        }}
+    }
+}
+
+async fn maintenance_passes(st: AppState) {
     let mut interval = tokio::time::interval(std::time::Duration::from_millis(CADENCE_MS as u64));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {

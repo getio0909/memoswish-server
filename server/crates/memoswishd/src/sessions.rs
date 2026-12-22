@@ -4,8 +4,8 @@ use crate::{
     app::AppState,
 };
 use axum::{
-    Json, Router,
-    extract::{Path, State},
+    Extension, Json, Router,
+    extract::{ConnectInfo, Path, State},
     http::{HeaderMap, header},
     response::IntoResponse,
     routing::{delete, get, post},
@@ -41,10 +41,14 @@ async fn login(
 }
 async fn refresh(
     State(s): State<AppState>,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    h: HeaderMap,
     body: Result<Json<SessionRefreshRequest>, axum::extract::rejection::JsonRejection>,
 ) -> ApiResult<impl IntoResponse> {
     let r = decode(body)?;
-    s.auth_limiter.check("session-refresh", 1.0).await?;
+    // 按来源分桶：单一共享桶会让任意匿名客户端耗尽全体用户的刷新额度。
+    let source = s.config.proxy_trust.source(peer.map(|Extension(ConnectInfo(p))| p), &h)?;
+    s.auth_limiter.check(&format!("session-refresh:{source}"), 1.0).await?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(s.services.auth.refresh_session(&r.refresh_token).await?)))
 }
 async fn workspace(

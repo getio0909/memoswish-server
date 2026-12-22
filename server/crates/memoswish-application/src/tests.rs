@@ -1935,34 +1935,247 @@ async fn explanation_withdrawal_during_provider_attempt_settles_without_publishi
 }
 
 #[tokio::test]
-async fn explanation_nonexecuting_role_rejects_admission_settlement_and_recovery() {
-    use memoswish_protocol::{ExplainReconcileRequest, ExplainRequest};
+async fn explanation_api_role_hands_off_to_executing_role_without_sending() {
+    use memoswish_protocol::{ExplainDisposition, ExplainReconcileRequest, ExplainRequest};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut f = fixture(None, None).await;
     let card = explanation_card(&mut f).await;
     let p = Principal::local_owner("single_user");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    f.services.content = ContentService::new(f.repo.clone())
-        .with_ai_config(memoswish_content::AiExplainConfig {
-            base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
-            api_key: Some("synthetic".into()),
-            budget: Some(explanation_policy()),
-            ..Default::default()
-        })
-        .with_external_ai_execution(false);
-    f.services.media = f.services.media.clone().with_execution(false);
-    let request = ExplainRequest { request_id: Some("api-role".into()), ..Default::default() };
-    assert!(matches!(f.services.explain_card(&p, &card.id, &request).await, Err(CoreError::Unavailable(_))));
-    assert!(f.services.recover_explanations().is_err());
+    f.services.content = ContentService::new(f.repo.clone()).with_ai_config(memoswish_content::AiExplainConfig {
+        base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        api_key: Some("synthetic".into()),
+        budget: Some(explanation_policy()),
+        ..Default::default()
+    });
+    let worker = f.services.clone();
+    let mut api = f.services.clone();
+    api.media = api.media.clone().with_execution(false);
+
+    // API 角色受理并预留，但不发起外部请求；等待超时后返回本地解释和 pending 回执。
+    let request =
+        ExplainRequest { request_id: Some("api-role".into()), question: Some("Why?".into()), ..Default::default() };
+    let pending = api.explain_card(&p, &card.id, &request).await.unwrap();
+    assert_eq!(pending.provider, "builtin-heuristic");
+    assert_eq!(pending.operation.as_ref().unwrap().disposition, ExplainDisposition::Pending);
+    tokio::select! {biased; _=listener.accept()=>panic!("api role sent a request"),_=tokio::task::yield_now()=>{}}
+    assert!(api.recover_explanations().is_err());
     let evidence =
         ExplainReconcileRequest { input_tokens: Some(1), output_tokens: Some(1), not_charged_reference_sha256: None };
     assert!(matches!(
-        f.services.reconcile_explanation_request(&p, "api-role", &evidence).await,
+        api.reconcile_explanation_request(&p, "api-role", &evidence).await,
         Err(CoreError::Unavailable(_))
     ));
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM explanation_operations").fetch_one(f.repo.pool()).await.unwrap();
-    assert_eq!(count, 0);
-    tokio::select! {biased; _=listener.accept()=>panic!("nonexecuting role sent a request"),_=tokio::task::yield_now()=>{}}
+    assert!(matches!(api.execute_explanation_handoffs(8).await, Err(CoreError::Unavailable(_))));
+    // 维护扫描不取消仍在交接期内的未尝试责任。
+    memoswish_core::explanations::ExplanationRepo::maintain_explanations(f.repo.as_ref(), None).await.unwrap();
+    assert_eq!(api.explanation_operation(&p, "api-role").await.unwrap().disposition, ExplainDisposition::Pending);
+
+    let provider = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut raw = Vec::new();
+        let body = loop {
+            let mut chunk = [0; 4096];
+            let n = stream.read(&mut chunk).await.unwrap();
+            assert!(n > 0);
+            raw.extend_from_slice(&chunk[..n]);
+            if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                let header = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+                let length: usize =
+                    header.lines().find_map(|line| line.strip_prefix("content-length: ")).unwrap().parse().unwrap();
+                if raw.len() >= end + 4 + length {
+                    break serde_json::from_slice::<serde_json::Value>(&raw[end + 4..]).unwrap();
+                }
+            }
+        };
+        assert!(body.to_string().contains("Why?"), "the worker sends the original question");
+        let response = serde_json::json!({
+            "id":"chatcmpl-handoff", "model":"gpt-4o-mini", "service_tier":"default",
+            "usage":{"prompt_tokens":20,"completion_tokens":10,"total_tokens":30},
+            "choices":[{"finish_reason":"stop","message":{"content":serde_json::json!({
+                "summary":"Worker explanation", "key_points":["First","Second"],
+                "analogy":"Synthetic analogy", "follow_up_questions":[]
+            }).to_string()}}]
+        })
+        .to_string();
+        stream
+            .write_all(
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len())
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        listener
+    });
+    assert_eq!(worker.execute_explanation_handoffs(8).await.unwrap(), 1);
+    let listener = provider.await.unwrap();
+    // 交接已领取，第二次执行不会再发请求。
+    assert_eq!(worker.execute_explanation_handoffs(8).await.unwrap(), 0);
+    tokio::select! {biased; _=listener.accept()=>panic!("handoff attempted twice"),_=tokio::task::yield_now()=>{}}
+
+    // API 用同一请求 ID 重放，取回执行角色发布的结果且不再计费。
+    let replay = api.explain_card(&p, &card.id, &request).await.unwrap();
+    assert_eq!(replay.summary, "Worker explanation");
+    let operation = replay.operation.unwrap();
+    assert_eq!(operation.disposition, ExplainDisposition::Settled);
+    assert_eq!(operation.accounting.unwrap().attempts, 1);
+    let payload: String = sqlx::query_scalar("SELECT payload FROM background_jobs WHERE kind='explanation'")
+        .fetch_one(f.repo.pool())
+        .await
+        .unwrap();
+    assert!(!payload.contains("Why?"), "the original question is cleared once the attempt begins");
+}
+
+#[tokio::test]
+async fn explanation_handoff_expires_into_cancellation() {
+    use memoswish_protocol::{ExplainDisposition, ExplainRequest};
+    let mut f = fixture(None, None).await;
+    let card = explanation_card(&mut f).await;
+    let p = Principal::local_owner("single_user");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    f.services.content = ContentService::new(f.repo.clone()).with_ai_config(memoswish_content::AiExplainConfig {
+        base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        api_key: Some("synthetic".into()),
+        budget: Some(explanation_policy()),
+        ..Default::default()
+    });
+    let mut api = f.services.clone();
+    api.media = api.media.clone().with_execution(false);
+    let request = ExplainRequest { request_id: Some("api-expired".into()), ..Default::default() };
+    api.explain_card(&p, &card.id, &request).await.unwrap();
+    let payload: String = sqlx::query_scalar("SELECT payload FROM background_jobs WHERE kind='explanation'")
+        .fetch_one(f.repo.pool())
+        .await
+        .unwrap();
+    let mut payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    payload["handoff"]["until_ms"] = serde_json::json!(0);
+    sqlx::query("UPDATE background_jobs SET payload=$1 WHERE kind='explanation'")
+        .bind(payload.to_string())
+        .execute(f.repo.pool())
+        .await
+        .unwrap();
+    assert!(f.services.execute_explanation_handoffs(8).await.unwrap() == 0);
+    memoswish_core::explanations::ExplanationRepo::maintain_explanations(f.repo.as_ref(), None).await.unwrap();
+    assert_eq!(api.explanation_operation(&p, "api-expired").await.unwrap().disposition, ExplainDisposition::Cancelled);
+    let held: i64 = sqlx::query_scalar("SELECT CAST(COALESCE(SUM(held),0) AS BIGINT) FROM explanation_accounts")
+        .fetch_one(f.repo.pool())
+        .await
+        .unwrap();
+    assert_eq!(held, 0, "an expired handoff releases its reservation");
+    tokio::select! {biased; _=listener.accept()=>panic!("expired handoff sent a request"),_=tokio::task::yield_now()=>{}}
+}
+
+#[tokio::test]
+async fn explanation_handoff_waits_for_the_result_published_after_settlement() {
+    use memoswish_core::explanations::{ExplanationEvidence, ExplanationRepo, ExplanationUsage};
+    use memoswish_protocol::ExplainRequest;
+    let mut f = fixture(None, None).await;
+    let card = explanation_card(&mut f).await;
+    f.services.content = ContentService::new(f.repo.clone()).with_ai_config(memoswish_content::AiExplainConfig {
+        base_url: Some("http://127.0.0.1:9".into()),
+        api_key: Some("synthetic".into()),
+        budget: Some(explanation_policy()),
+        ..Default::default()
+    });
+    let mut api = f.services.clone();
+    api.media = api.media.clone().with_execution(false);
+    let card_id = card.id.clone();
+    let caller = tokio::spawn(async move {
+        let request = ExplainRequest { request_id: Some("gap".into()), ..Default::default() };
+        api.explain_card(&Principal::local_owner("single_user"), &card_id, &request).await.unwrap()
+    });
+    let handoff = loop {
+        if let Some(handoff) = f.repo.handed_off_explanations(1).await.unwrap().pop() {
+            break handoff;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    };
+    let worker = handoff.authority.principal();
+    assert!(f.repo.begin_explanation_attempt(&worker, "gap").await.unwrap());
+    let usage = ExplanationEvidence::Usage(ExplanationUsage { input_tokens: 20, output_tokens: 10 });
+    f.repo.settle_explanation(&handoff.tenant_id, &handoff.operation_id, &usage).await.unwrap();
+    // 覆盖一次轮询间隔：API 此时只能看到已结算、尚无正文的状态。
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let mut text = memoswish_protocol::examples::sample_card_explanation();
+    text.card_id = card.id.clone();
+    assert!(f.repo.publish_explanation(&worker, "gap", &text).await.unwrap());
+    assert_eq!(caller.await.unwrap().summary, text.summary);
+}
+
+#[tokio::test]
+async fn expired_explanation_handoffs_do_not_fill_the_worker_page() {
+    use memoswish_core::explanations::ExplanationRepo;
+    use memoswish_protocol::ExplainRequest;
+    let mut f = fixture(None, None).await;
+    let card = explanation_card(&mut f).await;
+    let p = Principal::local_owner("single_user");
+    f.services.content = ContentService::new(f.repo.clone()).with_ai_config(memoswish_content::AiExplainConfig {
+        base_url: Some("http://127.0.0.1:9".into()),
+        api_key: Some("synthetic".into()),
+        budget: Some(explanation_policy()),
+        ..Default::default()
+    });
+    let mut api = f.services.clone();
+    api.media = api.media.clone().with_execution(false);
+    let hand_off = async |id: &str| {
+        let request =
+            ExplainRequest { request_id: Some(id.into()), question: Some(format!("{id}?")), ..Default::default() };
+        api.explain_card(&p, &card.id, &request).await.unwrap();
+    };
+    hand_off("older").await;
+    let payload: String = sqlx::query_scalar("SELECT payload FROM background_jobs WHERE kind='explanation'")
+        .fetch_one(f.repo.pool())
+        .await
+        .unwrap();
+    let mut payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    payload["handoff"]["until_ms"] = serde_json::json!(0);
+    sqlx::query("UPDATE background_jobs SET payload=$1 WHERE kind='explanation'")
+        .bind(payload.to_string())
+        .execute(f.repo.pool())
+        .await
+        .unwrap();
+    hand_off("newer").await;
+    let page = f.repo.handed_off_explanations(1).await.unwrap();
+    assert_eq!(page.iter().map(|handoff| handoff.request_id.as_str()).collect::<Vec<_>>(), ["newer"]);
+}
+
+#[tokio::test]
+async fn explanation_handoff_that_cannot_run_is_withdrawn_so_it_cannot_block_others() {
+    use memoswish_core::explanations::ExplanationRepo;
+    use memoswish_protocol::ExplainRequest;
+    let mut f = fixture(None, None).await;
+    let card = explanation_card(&mut f).await;
+    let p = Principal::local_owner("single_user");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    f.services.content = ContentService::new(f.repo.clone()).with_ai_config(memoswish_content::AiExplainConfig {
+        base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        api_key: Some("synthetic".into()),
+        budget: Some(explanation_policy()),
+        ..Default::default()
+    });
+    let mut api = f.services.clone();
+    api.media = api.media.clone().with_execution(false);
+    let request = ExplainRequest { request_id: Some("api-deleted".into()), ..Default::default() };
+    api.explain_card(&p, &card.id, &request).await.unwrap();
+    assert_eq!(f.repo.handed_off_explanations(8).await.unwrap().len(), 1);
+    // 卡片删除后执行确定失败：交接被撤下，不再占用领取页，也不发请求。
+    f.repo.delete_card(&p.tenant_id, &card.id).await.unwrap();
+    assert_eq!(f.services.execute_explanation_handoffs(8).await.unwrap(), 0);
+    assert!(f.repo.handed_off_explanations(8).await.unwrap().is_empty());
+    tokio::select! {biased; _=listener.accept()=>panic!("withdrawn handoff sent a request"),_=tokio::task::yield_now()=>{}}
+    // 撤下后维护收尾未尝试责任（删除已将其标为不可发布），并释放预留。
+    ExplanationRepo::maintain_explanations(f.repo.as_ref(), None).await.unwrap();
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM explanation_operations").fetch_one(f.repo.pool()).await.unwrap();
+    assert_eq!(state, "suppressed");
+    let attempted: i64 =
+        sqlx::query_scalar("SELECT attempted FROM explanation_operations").fetch_one(f.repo.pool()).await.unwrap();
+    assert_eq!(attempted, 0);
+    let held: i64 = sqlx::query_scalar("SELECT CAST(COALESCE(SUM(held),0) AS BIGINT) FROM explanation_accounts")
+        .fetch_one(f.repo.pool())
+        .await
+        .unwrap();
+    assert_eq!(held, 0, "a withdrawn handoff releases its reservation");
 }
 
 #[tokio::test]

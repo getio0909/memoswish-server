@@ -112,6 +112,25 @@ macro_rules! feed_candidate_repo {
                 })
             }
 
+            async fn published_card_counts(
+                &self,
+                tenant_id: &str,
+            ) -> CoreResult<std::collections::HashMap<String, u32>> {
+                let mut sql = sqlx::QueryBuilder::<$db>::new(
+                    "SELECT deck_id, COUNT(*) AS total FROM cards WHERE publication='published' AND tenant_id=",
+                );
+                sql.push_bind(tenant_id).push(" GROUP BY deck_id");
+                let rows = sql.build().fetch_all(&self.pool).await.map_err(crate::feed_candidates::query_error)?;
+                rows.iter()
+                    .map(|row| {
+                        let deck = row.try_get::<String, _>("deck_id").map_err(crate::feed_candidates::query_error)?;
+                        let total = u32::try_from(row.try_get::<i64, _>("total").map_err(crate::feed_candidates::query_error)?)
+                            .map_err(|_| CoreError::internal("learning count exceeds protocol range"))?;
+                        Ok((deck, total))
+                    })
+                    .collect()
+            }
+
             async fn starred_feed_cards(
                 &self,
                 tenant_id: &str,

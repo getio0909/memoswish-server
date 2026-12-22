@@ -55,6 +55,7 @@ async fn suite(repo: &impl Repository, other: &impl Repository) {
     let tenant = &p.tenant_id;
     assert!(!memoswish_core::content_lifecycle::published(&card));
     assert_eq!(repo.feed_summary(tenant, &p.user_id, None).await.unwrap().total_cards, 0);
+    assert_eq!(repo.published_card_counts(tenant).await.unwrap().get(&deck.id), None, "drafts are not counted");
     assert!(repo.hydrate_feed_cards(tenant, None, std::slice::from_ref(&card.id)).await.unwrap().is_empty());
     assert!(repo.visible_cards(tenant, None, false, 50, 0).await.unwrap().is_empty());
     assert_eq!(repo.content_revisions(tenant, &p, &card.id, u64::from(u32::MAX) + 1, 50).await.unwrap().len(), 1);
@@ -93,6 +94,7 @@ async fn suite(repo: &impl Repository, other: &impl Repository) {
     let forged_owner = Principal { role: Role::Owner, ..member.clone() };
     assert!(repo.author_card(tenant, &forged_owner, &save(&current, true), None).await.is_err());
     assert_eq!(repo.feed_summary(tenant, &p.user_id, None).await.unwrap().total_cards, 1);
+    assert_eq!(repo.published_card_counts(tenant).await.unwrap().get(&deck.id).copied(), Some(1));
     let input = ReportCreate {
         observed_revision: current.revision,
         text: "Original answer may be wrong".into(),

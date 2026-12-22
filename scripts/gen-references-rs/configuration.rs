@@ -96,7 +96,12 @@ fn inner_type(ty: &Type) -> (String, bool) {
 fn array_default(name: &str) -> Value {
     match name {
         "OidcProvider" => serde_json::to_value(memoswish_auth::oidc_config::OidcProvider::default()).unwrap(),
-        "HttpTtsConfig" => serde_json::to_value(memoswish_media::tts::http::HttpTtsConfig::default()).unwrap(),
+        "HttpTtsConfig" => {
+            let mut value = serde_json::to_value(memoswish_media::tts::http::HttpTtsConfig::default()).unwrap();
+            // 空白名单不参与序列化，参考文档仍列出真实默认值。
+            value["voices"] = json!([]);
+            value
+        }
         "CommandTtsConfig" => serde_json::to_value(
             serde_json::from_value::<memoswish_media::tts::command::CommandTtsConfig>(json!({"program": ""})).unwrap(),
         )
