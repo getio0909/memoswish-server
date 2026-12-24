@@ -46,6 +46,9 @@ pub struct LibraryPage {
 pub struct ReviewHistoryEntry {
     pub event_id: String,
     pub card_id: String,
+    /// 卡片当前的正面标题；卡片已删除时省略（2.37）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_title: Option<String>,
     pub received_at: DateTime<Utc>,
     // 未知旧记录保持未知，不从评分推断已调度。
     pub disposition: String,

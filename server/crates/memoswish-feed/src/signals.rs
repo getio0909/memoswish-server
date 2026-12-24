@@ -50,13 +50,15 @@ impl SignalPolicy {
     pub fn interpret(&self, e: &ImplicitFeedback) -> Outcome {
         let loops = if e.muted { 0 } else { e.loop_count };
         let star = e.double_tapped || loops >= self.reinforce_loops;
-        let needed_effort = loops >= self.reinforce_loops || (e.flipped && e.dwell_time_ms >= self.slow_flip_ms);
-        let rating = if e.dwell_time_ms > self.idle_ms {
-            None
-        } else if e.long_pressed {
+        let needed_effort =
+            e.long_pressed || loops >= self.reinforce_loops || (e.flipped && e.dwell_time_ms >= self.slow_flip_ms);
+        let rating = if e.recall_failed {
+            // 学习者明确表示没记住，优先于停留时长等推断。
             Some(Rating::Again)
+        } else if e.dwell_time_ms > self.idle_ms {
+            None
         } else if needed_effort {
-            // 多次循环收听，或翻面后长时间停留：记得费力。
+            // 查看要点、多次循环收听，或翻面后长时间停留：记得费力。
             Some(Rating::Hard)
         } else if e.dwell_time_ms < self.fast_swipe_ms && e.swipe_direction == SwipeDirection::Next && !e.flipped {
             Some(Rating::Easy)
@@ -64,6 +66,15 @@ impl SignalPolicy {
             Some(Rating::Good)
         };
         Outcome { rating, star }
+    }
+
+    /// 按 signals1 解释升级前签发的投递：长按仍判为 Again。
+    pub fn interpret_v1(&self, e: &ImplicitFeedback) -> Outcome {
+        let mut outcome = self.interpret(e);
+        if e.long_pressed && outcome.rating.is_some() {
+            outcome.rating = Some(Rating::Again);
+        }
+        outcome
     }
 }
 
@@ -79,6 +90,7 @@ mod tests {
         e.flipped = false;
         e.double_tapped = false;
         e.long_pressed = false;
+        e.recall_failed = false;
         e.muted = false;
         e.swipe_direction = SwipeDirection::Next;
         e
@@ -103,7 +115,19 @@ mod tests {
 
         let mut help = ev();
         help.long_pressed = true;
-        assert_eq!(p.interpret(&help).rating, Some(Rating::Again));
+        assert_eq!(p.interpret(&help).rating, Some(Rating::Hard));
+        assert_eq!(p.interpret_v1(&help).rating, Some(Rating::Again));
+        help.dwell_time_ms = 200_000;
+        assert_eq!(p.interpret_v1(&help).rating, None);
+        assert_eq!(p.interpret_v1(&ev()), p.interpret(&ev()));
+
+        // 明确表示没记住时，无论停留多短、多久或怎样划走都记为 Again。
+        for dwell in [300, 4_000, 200_000] {
+            let mut failed = ev();
+            failed.recall_failed = true;
+            failed.dwell_time_ms = dwell;
+            assert_eq!(p.interpret(&failed), Outcome { rating: Some(Rating::Again), star: false });
+        }
 
         let mut liked = ev();
         liked.double_tapped = true;

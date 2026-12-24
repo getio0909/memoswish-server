@@ -367,7 +367,7 @@ macro_rules! explanations_impl {
                     let page=Self::maintain_explanations_tx(&mut tx,after).await?;
                     tx.commit().await.map_err(db_error)?;Ok(page)
                 }
-                async fn hand_off_explanation(&self,p:&Principal,key:&str,question:Option<&str>,locale:Option<&str>)->CoreResult<bool> {
+                async fn hand_off_explanation(&self,p:&Principal,key:&str,request:&memoswish_protocol::ExplainRequest)->CoreResult<bool> {
                     let mut tx=self.asset_tx().await?;
                     let Some(record)=Self::explanation_lookup_tx(&mut tx,p,key,None).await? else {return Ok(false)};
                     if record.operation.disposition!=ExplainDisposition::Pending {tx.commit().await.map_err(db_error)?;return Ok(false)}
@@ -379,7 +379,7 @@ macro_rules! explanations_impl {
                     let until=now.checked_add(EXPLANATION_HANDOFF_MS).ok_or_else(||CoreError::internal("explanation handoff overflows"))?;
                     let Json(mut payload)=row.get::<Json<serde_json::Value>,_>("payload");
                     let object=payload.as_object_mut().ok_or_else(||CoreError::internal("invalid explanation job payload"))?;
-                    object.insert("handoff".into(),serde_json::json!({"request_id":key,"question":question,"locale":locale,"until_ms":until}));
+                    object.insert("handoff".into(),serde_json::json!({"request_id":key,"question":request.question,"locale":request.locale,"task":request.task,"until_ms":until}));
                     sqlx::query("UPDATE background_jobs SET payload=$3 WHERE tenant_id=$1 AND id=$2").bind(&p.tenant_id).bind(&record.id).bind(Json(payload)).execute(&mut *tx).await.map_err(db_error)?;
                     tx.commit().await.map_err(db_error)?;Ok(true)
                 }
@@ -406,6 +406,7 @@ macro_rules! explanations_impl {
                             tenant_id:row.get("tenant_id"),operation_id:row.get("id"),request_id:request_id.into(),card_id:row.get("card_id"),
                             question:handoff.get("question").and_then(serde_json::Value::as_str).map(str::to_string),
                             locale:handoff.get("locale").and_then(serde_json::Value::as_str).map(str::to_string),
+                            task:handoff.get("task").and_then(|task|serde_json::from_value(task.clone()).ok()),
                             authority,
                         });
                     }

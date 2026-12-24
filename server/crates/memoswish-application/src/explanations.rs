@@ -98,10 +98,13 @@ impl Services {
         control.checkpoint()?;
         let key = request.request_id.as_deref().unwrap();
         // 原始命令在解析可变默认值前绑定，不把当前配置写入调用身份。
-        let command = memoswish_core::ids::sha256_hex(
-            &serde_json::to_vec(&(card_id, &request.question, &request.locale))
-                .map_err(|_| CoreError::invalid("invalid explanation command"))?,
-        );
+        // 未指定任务时沿用原有编码，升级前的调用身份仍可重放。
+        let command = match request.task {
+            None => serde_json::to_vec(&(card_id, &request.question, &request.locale)),
+            Some(task) => serde_json::to_vec(&(card_id, &request.question, &request.locale, task)),
+        };
+        let command =
+            memoswish_core::ids::sha256_hex(&command.map_err(|_| CoreError::invalid("invalid explanation command"))?);
         let repo = self.content.explanation_repository();
         let existing = repo.lookup_explanation(p, key, Some(&command)).await?;
         let card = self.content.get_card(p, card_id).await?;
@@ -127,7 +130,7 @@ impl Services {
             } else {
                 BUILTIN_PROVIDER.into()
             },
-            prompt_version: "explain-prompt-v1".into(),
+            prompt_version: prompt_version(request.task).into(),
             policy_version: "purpose-admission-v1".into(),
         };
         let cache_key = if request.question.is_none() {
@@ -169,7 +172,7 @@ impl Services {
             && record.operation.disposition == ExplainDisposition::Pending;
         if attemptable && !self.media.executes_work() {
             // API 角色不发起外部请求：交给执行角色，再在有界时间内等待原身份的结果。
-            if repo.hand_off_explanation(p, key, request.question.as_deref(), request.locale.as_deref()).await? {
+            if repo.hand_off_explanation(p, key, request).await? {
                 self.await_explanation_handoff(p, key, &admission.command_hash).await?;
             }
         } else if attemptable && repo.begin_explanation_attempt(p, key).await? {
@@ -255,6 +258,7 @@ impl Services {
                 request_id: Some(handoff.request_id.clone()),
                 question: handoff.question.clone(),
                 locale: handoff.locale.clone(),
+                task: handoff.task,
             };
             let card_id = handoff.card_id.clone();
             let task = self.operations.spawn(async move { services.explain_owned(&p, &card_id, &request).await })?;

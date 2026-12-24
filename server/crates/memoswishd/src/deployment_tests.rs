@@ -38,6 +38,9 @@ const RESTORE_PLAN_FIXTURE_SCHEMA: &str = "
         PRIMARY KEY (user_id, public_deck_id, public_version),
         FOREIGN KEY (public_deck_id, public_version) REFERENCES community_versions(public_deck_id, public_version)
     );
+    ALTER TABLE learner_preferences
+        DROP COLUMN new_cards_per_day, DROP COLUMN utc_offset_minutes,
+        DROP COLUMN new_cards_day, DROP COLUMN new_cards_issued;
     DELETE FROM _sqlx_migrations WHERE version >= 43;
 ";
 

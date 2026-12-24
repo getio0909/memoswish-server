@@ -64,9 +64,15 @@ impl RankedPool {
     }
 }
 
+fn is_unseen(metadata: &FeedCardMetadata) -> bool {
+    metadata.last_issued_seq == 0 && metadata.memory.as_ref().is_none_or(|memory| memory.reps == 0)
+}
+
 pub(crate) struct CandidateRequest<'a> {
     pub deck: Option<&'a str>,
     pub due_first: bool,
+    /// 当天是否还能引入从未投递过的新卡；为 `false` 时这些卡片不进入候选。
+    pub introduce_new: bool,
     pub now: DateTime<Utc>,
     pub page: usize,
 }
@@ -79,6 +85,8 @@ pub(crate) struct CandidateSet {
     pub reinforce: Vec<String>,
     pub surprise: Vec<String>,
     pub fallback: Vec<String>,
+    /// 从未投递也未复习过的候选；投递时占用当天的新卡名额。
+    pub unseen: std::collections::HashSet<String>,
     pub distinct: usize,
     pub fairness: Option<String>,
 }
@@ -92,7 +100,7 @@ impl CandidateSet {
         session: &memoswish_core::repo::FeedSession,
         request: CandidateRequest<'_>,
     ) -> CoreResult<Self> {
-        let CandidateRequest { deck, due_first, now, page } = request;
+        let CandidateRequest { deck, due_first, introduce_new, now, page } = request;
         // 每页最多新增 page 个阻挡目标，另保留连续性所需的最大前瞻。
         let cap = cfg.recent_window.saturating_add(page).saturating_add(16);
         let mut due = RankedPool::default();
@@ -107,6 +115,9 @@ impl CandidateSet {
         let epoch = DateTime::<Utc>::UNIX_EPOCH;
         repo.visit_feed_metadata(&p.tenant_id, &p.user_id, deck, &mut |metadata| {
             if metadata.suspended || metadata.buried_until_ms.is_some_and(|until| now.timestamp_millis() < until) {
+                return Ok(());
+            }
+            if !introduce_new && is_unseen(&metadata) {
                 return Ok(());
             }
             distinct += 1;
@@ -166,12 +177,16 @@ impl CandidateSet {
             fairness.into_iter().collect(),
         ];
         let mut memory = HashMap::new();
+        let mut unseen = std::collections::HashSet::new();
         let mut ids = std::collections::BTreeSet::new();
         let mut queues = Vec::new();
         for pool in pools {
             let mut queue = Vec::with_capacity(pool.len());
             for metadata in pool {
                 ids.insert(metadata.card_id.clone());
+                if is_unseen(&metadata) {
+                    unseen.insert(metadata.card_id.clone());
+                }
                 queue.push(metadata.card_id);
                 if let Some(state) = metadata.memory {
                     memory.insert(state.card_id.clone(), state);
@@ -192,6 +207,7 @@ impl CandidateSet {
         Ok(Self {
             cards,
             memory,
+            unseen,
             distinct,
             fairness: fair_id,
             due: queues.next().unwrap(),

@@ -13,8 +13,8 @@ use memoswish_core::repo::{
 };
 use memoswish_core::{CoreError, CoreResult, Permission, Principal};
 use memoswish_protocol::{
-    AssetRef, Card, FeedItem, FeedPage, FeedQuery, FeedReason, FeedbackAck, FeedbackBatch, MAX_FEEDBACK_BATCH,
-    PrefetchEntry, PrefetchManifest, RejectedEvent,
+    AssetRef, Card, DailyCount, FeedItem, FeedPage, FeedQuery, FeedReason, FeedbackAck, FeedbackBatch,
+    LearningActivity, LearningActivityQuery, MAX_FEEDBACK_BATCH, PrefetchEntry, PrefetchManifest, RejectedEvent,
 };
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +104,10 @@ impl FeedConfig {
 }
 
 pub use memoswish_protocol::LearningStats;
+
+/// 学习动态最多回看的天数，也是连续学习天数的上限。
+const MAX_ACTIVITY_DAYS: u32 = 366;
+const UPCOMING_DAYS: usize = 7;
 
 /// 策略快照包含实际页预算和候选范围，不含客户端凭据或动态资产地址。
 #[derive(Clone, Serialize, Deserialize)]
@@ -211,8 +215,11 @@ fn card_assets(card: &Card) -> Vec<AssetRef> {
 
 // 一次预算覆盖 CAS、数据库可重试冲突及重新计算，不引入第二层重试或计时器。
 const TRANSACTION_ATTEMPTS: usize = 8;
-const LEGACY_ISSUED_POLICY_VERSION: &str = "delivery-v1-fsrs6.6.2-adapter2-signals1-chronology1-days1-feed1";
-const ISSUED_POLICY_VERSION: &str = "delivery-v1-fsrs6.6.2-adapter2-signals1-chronology1-days1-feed2";
+const LEGACY_ISSUED_POLICY_VERSIONS: [&str; 2] = [
+    "delivery-v1-fsrs6.6.2-adapter2-signals1-chronology1-days1-feed1",
+    "delivery-v1-fsrs6.6.2-adapter2-signals1-chronology1-days1-feed2",
+];
+const ISSUED_POLICY_VERSION: &str = "delivery-v1-fsrs6.6.2-adapter2-signals2-chronology1-days1-feed3";
 
 async fn retry_learning<F, Fut>(mut attempt: F) -> CoreResult<LearningEventOutcome>
 where
@@ -353,8 +360,16 @@ impl FeedService {
                 },
             )?;
 
-            let (mut page, mut successor, due_count) =
-                effective.generate_page(p, q, state.session.clone(), now, q.include_community == Some(true)).await?;
+            let (mut page, mut successor, due_count) = effective
+                .generate_page(
+                    p,
+                    q,
+                    state.session.clone(),
+                    state.new_card_allowance,
+                    now,
+                    q.include_community == Some(true),
+                )
+                .await?;
             let limit = q.limit.unwrap_or(self.cfg.default_page).clamp(1, self.cfg.max_page) as usize;
             let (preview_credit, previews) =
                 crate::community_mix::plan(&mut page, &state, &mut successor, due_count, limit, self.cfg.recent_window);
@@ -392,7 +407,8 @@ impl FeedService {
             created_at: now,
             updated_at: now,
         };
-        let (mut page, _, _) = self.generate_page(p, q, session, now, false).await?;
+        // 预览不占用当天的新卡名额，也不受每日上限影响。
+        let (mut page, _, _) = self.generate_page(p, q, session, None, now, false).await?;
         // 返回前再次核验撤销，不能用旧主体读取新的凭据世代。
         self.repo.prepare_feed_preview(p, &mut page.items).await?;
         page.mode = Some("preview".into());
@@ -405,9 +421,11 @@ impl FeedService {
         p: &Principal,
         q: &FeedQuery,
         mut session: FeedSession,
+        new_card_allowance: Option<u32>,
         now: DateTime<Utc>,
         prioritize_due: bool,
     ) -> CoreResult<(FeedPage, FeedSession, usize)> {
+        let mut new_cards_left = new_card_allowance.map_or(usize::MAX, |left| left as usize);
         let limit = q.limit.unwrap_or(self.cfg.default_page).clamp(1, self.cfg.max_page) as usize;
         let candidates = crate::candidates::CandidateSet::load(
             self.repo.as_ref(),
@@ -418,6 +436,7 @@ impl FeedService {
             crate::candidates::CandidateRequest {
                 deck: q.deck_id.as_deref(),
                 due_first: prioritize_due,
+                introduce_new: new_cards_left > 0,
                 now,
                 page: limit,
             },
@@ -452,7 +471,11 @@ impl FeedService {
             let mut rng = SplitMix64::from_parts(&session.id, slot);
             let order = self.bucket_order(&mut rng);
             let is_new = |card: &Card| memory.get(&card.id).is_none_or(|m| m.reps == 0);
-            let allowed = |card: &Card| !delivered.contains(&card.id) && (!is_new(card) || new_count < 4);
+            let allowed = |card: &Card| {
+                !delivered.contains(&card.id)
+                    && (!is_new(card) || new_count < 4)
+                    && (new_cards_left > 0 || !candidates.unseen.contains(&card.id))
+            };
             // 首位从全域扫描所得的公平候选取卡，独立于截断池及最近窗口。
             let mut picked: Option<(Bucket, &Card)> = if index == 0 {
                 candidates
@@ -507,6 +530,9 @@ impl FeedService {
                 }
             };
             new_count += usize::from(is_new(card));
+            if candidates.unseen.contains(&card.id) {
+                new_cards_left = new_cards_left.saturating_sub(1);
+            }
             delivered.insert(card.id.clone());
             items.push(FeedItem {
                 delivery_id: None,
@@ -636,8 +662,9 @@ impl FeedService {
             let policy = delivery
                 .as_ref()
                 .map(|d| {
-                    if ![ISSUED_POLICY_VERSION, LEGACY_ISSUED_POLICY_VERSION]
+                    if !LEGACY_ISSUED_POLICY_VERSIONS
                         .iter()
+                        .chain(&[ISSUED_POLICY_VERSION])
                         .any(|version| d.policy.version.starts_with(&format!("{version}:")))
                     {
                         return Err(CoreError::Unavailable("unsupported issued delivery policy".into()));
@@ -656,7 +683,11 @@ impl FeedService {
             let issued_fsrs =
                 configuration.as_ref().map(|cfg| Fsrs::new(&cfg.fsrs_parameters, cfg.desired_retention)).transpose()?;
             let fsrs = issued_fsrs.as_ref().unwrap_or(&self.fsrs);
-            let outcome = signals.interpret(e);
+            // 规则随投递签发时固定，离线补传不受服务端升级影响。
+            let legacy_signals = delivery.as_ref().is_some_and(|d| {
+                LEGACY_ISSUED_POLICY_VERSIONS.iter().any(|version| d.policy.version.starts_with(&format!("{version}:")))
+            });
+            let outcome = if legacy_signals { signals.interpret_v1(e) } else { signals.interpret(e) };
             record.rating = outcome.rating.map(|r| r as u8);
             let applied = retry_learning(|| async {
                 let snapshot = self.repo.get_versioned_memory(&p.tenant_id, &p.user_id, &e.card_id).await?;
@@ -681,6 +712,9 @@ impl FeedService {
                 });
                 let mut application =
                     crate::learning_policy::application(e, now, state.last_review, outcome, signals, fsrs);
+                if legacy_signals {
+                    application.signal_version = "implicit-signals-v1".into();
+                }
                 if let Some(delivery) = &delivery {
                     application.attribution_source = "issued_delivery_policy".into();
                     application.issued_delivery = Some(delivery.attribution.clone());
@@ -816,6 +850,63 @@ impl FeedService {
         Ok(stats)
     }
 
+    /// 按学习者本地日期汇总复习次数、连续学习天数和未来一周的到期卡片。
+    pub async fn learning_activity(
+        &self,
+        p: &Principal,
+        query: &LearningActivityQuery,
+    ) -> CoreResult<LearningActivity> {
+        p.require(Permission::FeedRead)?;
+        let days = query.days.unwrap_or(30);
+        if !(1..=MAX_ACTIVITY_DAYS).contains(&days) {
+            return Err(CoreError::invalid(format!("days must be within [1, {MAX_ACTIVITY_DAYS}]")));
+        }
+        let offset = query.utc_offset_minutes.unwrap_or(0);
+        memoswish_core::learning_controls::validate_utc_offset(offset)?;
+        let offset_duration = Duration::minutes(i64::from(offset));
+        let deck_id = query.deck_id.as_deref();
+        let now = self.clock.now();
+        let today = (now + offset_duration).date_naive();
+        // 连续天数总是按最长窗口计算，不随返回天数变化。
+        let first = today - Duration::days(i64::from(MAX_ACTIVITY_DAYS) - 1);
+        let since = first.and_time(chrono::NaiveTime::MIN).and_utc() - offset_duration;
+        let counts = self.repo.review_days(&p.tenant_id, &p.user_id, deck_id, since, offset).await?;
+        let count_on = |date: chrono::NaiveDate| counts.get(&date.to_string()).copied().unwrap_or(0);
+
+        let mut upcoming = [0_u32; UPCOMING_DAYS];
+        self.repo
+            .visit_feed_metadata(&p.tenant_id, &p.user_id, deck_id, &mut |metadata| {
+                if metadata.suspended {
+                    return Ok(());
+                }
+                let Some(due) = metadata.memory.filter(|m| m.reps > 0).and_then(|m| m.due) else { return Ok(()) };
+                let ahead = ((due + offset_duration).date_naive() - today).num_days().max(0);
+                if let Some(count) = usize::try_from(ahead).ok().and_then(|day| upcoming.get_mut(day)) {
+                    *count += 1;
+                }
+                Ok(())
+            })
+            .await?;
+
+        let studied_today = count_on(today) > 0;
+        let streak_days = (i64::from(!studied_today)..i64::from(MAX_ACTIVITY_DAYS))
+            .take_while(|back| count_on(today - Duration::days(*back)) > 0)
+            .count() as u32;
+        Ok(LearningActivity {
+            today: today.to_string(),
+            streak_days,
+            reviews: (0..i64::from(days))
+                .rev()
+                .map(|back| today - Duration::days(back))
+                .map(|date| DailyCount { date: date.to_string(), count: count_on(date) })
+                .collect(),
+            upcoming: (0_i64..)
+                .zip(upcoming)
+                .map(|(ahead, count)| DailyCount { date: (today + Duration::days(ahead)).to_string(), count })
+                .collect(),
+        })
+    }
+
     /// 完整重点库由带活卡关联的存储查询提供，响应仍为未分页数组。
     pub async fn list_starred_cards(&self, p: &Principal, deck_id: Option<&str>) -> CoreResult<Vec<Card>> {
         p.require(Permission::FeedRead)?;
@@ -823,13 +914,13 @@ impl FeedService {
     }
 
     /// 根据学习者历史记忆状态（平均稳定性、难度与遗忘率）动态推荐最优 FSRS-6 期望保持率（`[0.80, 0.95]`）。
-    /// 已复习卡片不足 5 张时返回配置的默认保持率。
-    pub async fn recommended_retention(&self, p: &Principal) -> CoreResult<f32> {
+    /// 已复习卡片不足 5 张时没有足够依据，返回 `None`。
+    pub async fn recommended_retention(&self, p: &Principal) -> CoreResult<Option<f32>> {
         p.require(Permission::FeedRead)?;
         let all_mem = self.repo.list_memory(&p.tenant_id, &p.user_id).await?;
         let reviewed: Vec<_> = all_mem.into_iter().filter(|m| m.reps > 0).collect();
         if reviewed.len() < 5 {
-            return Ok((self.cfg.desired_retention as f32).clamp(0.80, 0.95));
+            return Ok(None);
         }
         let n = reviewed.len() as f64;
         let avg_stability = reviewed.iter().map(|m| m.stability).sum::<f64>() / n;
@@ -843,7 +934,7 @@ impl FeedService {
         let difficulty_adj = ((5.5 - avg_difficulty) * 0.008).clamp(-0.04, 0.03);
         let lapse_adj = (-lapse_rate * 0.10).clamp(-0.06, 0.0);
         let rec = (self.cfg.desired_retention + stability_adj + difficulty_adj + lapse_adj).clamp(0.80, 0.95);
-        Ok(rec as f32)
+        Ok(Some(rec as f32))
     }
 }
 
@@ -851,6 +942,7 @@ impl FeedService {
 mod tests {
     include!("quality_tests.rs");
     include!("hf12_tests.rs");
+    include!("study_plan_tests.rs");
     fn test_now() -> chrono::DateTime<chrono::Utc> {
         "2026-11-07T12:00:00Z".parse().unwrap()
     }
@@ -1112,6 +1204,7 @@ mod tests {
             flipped: false,
             double_tapped: false,
             long_pressed: false,
+            recall_failed: false,
             muted: false,
         }
     }
@@ -1151,7 +1244,7 @@ mod tests {
         assert_eq!((deck_stats.seen_cards, deck_stats.starred_cards, deck_stats.total_exposures), (0, 0, 0));
         assert!(feed.list_starred_cards(&p, None).await.unwrap().is_empty());
         assert!(feed.list_starred_cards(&p, Some(&card.deck_id)).await.unwrap().is_empty());
-        assert_eq!(feed.recommended_retention(&p).await.unwrap(), FeedConfig::default().desired_retention as f32);
+        assert_eq!(feed.recommended_retention(&p).await.unwrap(), None);
         assert!(repo.get_memory(&p.tenant_id, &p.user_id, "card-000").await.unwrap().is_some());
     }
 
@@ -1445,9 +1538,10 @@ mod tests {
     #[tokio::test]
     async fn recommended_retention_adapts_to_learner_memory() {
         let (feed, _repo, p) = seeded(8).await;
-        // 复习不足 5 张时返回默认保持率 0.90。
-        let initial = feed.recommended_retention(&p).await.unwrap();
-        assert!((initial - 0.90).abs() < 1e-4);
+        // 复习不足 5 张时不给出建议。
+        assert_eq!(feed.recommended_retention(&p).await.unwrap(), None);
+        assert_eq!(feed.learner_preferences(&p).await.unwrap().recommended_retention, None);
+        let initial = FeedConfig::default().desired_retention as f32;
 
         // 连续 6 张卡片快速划走（Easy 评分，稳定性高、难度低、无遗忘），推荐保持率应高于默认值。
         let easy_events: Vec<_> = (0..6).map(|i| event(&format!("card-{i:03}"), i, 800, 0)).collect();
@@ -1463,7 +1557,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let high_mastery = feed.recommended_retention(&p).await.unwrap();
+        let high_mastery = feed.recommended_retention(&p).await.unwrap().unwrap();
+        let suggested = feed.learner_preferences(&p).await.unwrap().recommended_retention.unwrap();
+        assert!((suggested - f64::from(high_mastery)).abs() <= 0.005, "suggestion is rounded to whole percent");
         assert!((0.80..=0.95).contains(&high_mastery));
         assert!(high_mastery > initial, "expected {high_mastery} > {initial}");
 
@@ -1487,7 +1583,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let struggling = feed.recommended_retention(&p).await.unwrap();
+        let struggling = feed.recommended_retention(&p).await.unwrap().unwrap();
         assert!((0.80..=0.95).contains(&struggling));
         assert!(struggling < high_mastery, "expected {struggling} < {high_mastery}");
     }
@@ -1612,7 +1708,7 @@ mod tests {
         b.events[0].event_id.push('b');
         b.events[0].dwell_time_ms = 9_000;
         b.events[0].loop_count = 4;
-        b.events[0].long_pressed = true;
+        b.events[0].recall_failed = true;
         b.events[0].shown_at += Duration::hours(if late { -12 } else { 12 });
         let now = a.events[0].shown_at + Duration::days(4);
 
@@ -1891,10 +1987,10 @@ mod tests {
         a.card_id = "card-002".into();
         a.event_id = "a".into();
         a.shown_at = old;
-        a.long_pressed = true;
+        a.recall_failed = true;
         let mut z = a.clone();
         z.event_id = "z".into();
-        z.long_pressed = false;
+        z.recall_failed = false;
         batch.events = vec![z.clone(), a.clone()];
         assert_eq!(feed.record_feedback_at(&p, &batch, now).await.unwrap().accepted, 2);
         let tied = exported_provenance(repo.as_ref(), &p, "card-002").await;

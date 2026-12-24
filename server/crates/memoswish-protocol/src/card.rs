@@ -445,6 +445,19 @@ pub struct ExplainRequest {
     /// 期望输出语言（BCP-47，如 `zh-CN` 或 `en-US`）；缺省跟随卡片或客户端。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
+    /// 学习任务；省略时为解释卡片（2.37）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<ExplainTask>,
+}
+
+/// 服务端可执行的学习任务，共用解释的同意、预算与请求身份。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExplainTask {
+    /// 用卡片中的词或句型给出更多例句，例句放在 `key_points`。
+    MoreExamples,
+    /// 检查 `question` 中学习者写的句子，修改建议放在 `key_points`。
+    CheckSentence,
 }
 
 /// 卡片 AI 深度解析响应（长按抽屉展示）。

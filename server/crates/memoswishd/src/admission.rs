@@ -105,7 +105,7 @@ pub fn build_observed(
     };
     let class_label = match class {
         "password-source" => Some(AdmissionClass::PasswordSource),
-        "password-account" => Some(AdmissionClass::PasswordAccount),
+        "password-account" | "password-familiar" => Some(AdmissionClass::PasswordAccount),
         "work" => Some(AdmissionClass::Work),
         "auth" => Some(AdmissionClass::Auth),
         "oauth" => Some(AdmissionClass::Oauth),

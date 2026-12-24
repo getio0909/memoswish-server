@@ -3,7 +3,7 @@ macro_rules! learning_controls_impl {
     ($repo:ty, $db:ty) => {
         const _: () = {
             use memoswish_core::{CoreError, CoreResult, Permission, Principal};
-            use memoswish_core::learning_controls::{LearningControlsRepo, validate_retention};
+            use memoswish_core::learning_controls::{LearningControlsRepo, local_day, validate_daily_limit, validate_retention};
             use memoswish_protocol::*;
             use sqlx::Row;
             use crate::feed_issuance::db_error;
@@ -22,10 +22,18 @@ macro_rules! learning_controls_impl {
                     Ok(tx)
                 }
                 async fn controls_preferences_tx(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, user: &str, default: f64) -> CoreResult<LearnerPreferences> {
-                    let row = sqlx::query("SELECT revision,desired_retention FROM learner_preferences WHERE tenant_id=$1 AND user_id=$2")
+                    let now = Self::asset_now(tx).await?;
+                    let row = sqlx::query("SELECT revision,desired_retention,new_cards_per_day,utc_offset_minutes,new_cards_day,new_cards_issued FROM learner_preferences WHERE tenant_id=$1 AND user_id=$2")
                         .bind(tenant).bind(user).fetch_optional(&mut **tx).await.map_err(db_error)?;
-                    let (revision, desired_retention) = row.map_or((0,None), |r| (r.get("revision"), r.get("desired_retention")));
-                    Ok(LearnerPreferences { revision, desired_retention, effective_retention: desired_retention.unwrap_or(default) })
+                    let Some(row) = row else {
+                        return Ok(LearnerPreferences { revision: 0, desired_retention: None, effective_retention: default, recommended_retention: None, new_cards_per_day: None, new_cards_today: Some(0) });
+                    };
+                    let desired_retention: Option<f64> = row.get("desired_retention");
+                    let count = |v: i64| u32::try_from(v).map_err(|_| CoreError::internal("invalid daily new-card count"));
+                    let new_cards_per_day = row.get::<Option<i64>,_>("new_cards_per_day").map(count).transpose()?;
+                    let same_day = row.get::<i64,_>("new_cards_day") == local_day(now, row.get("utc_offset_minutes"));
+                    let new_cards_today = Some(count(if same_day { row.get("new_cards_issued") } else { 0 })?);
+                    Ok(LearnerPreferences { revision: row.get("revision"), desired_retention, effective_retention: desired_retention.unwrap_or(default), recommended_retention: None, new_cards_per_day, new_cards_today })
                 }
                 pub(crate) async fn controls_card_tx(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, user: &str, card: &str) -> CoreResult<LearnerCardControl> {
                     if sqlx::query("SELECT id FROM cards WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(card).fetch_optional(&mut **tx).await.map_err(db_error)?.is_none() {
@@ -34,7 +42,7 @@ macro_rules! learning_controls_impl {
                     let row = sqlx::query("SELECT revision,suspended,buried_until_ms FROM learner_card_controls WHERE tenant_id=$1 AND user_id=$2 AND card_id=$3")
                         .bind(tenant).bind(user).bind(card).fetch_optional(&mut **tx).await.map_err(db_error)?;
                     let (revision,suspended,buried) = row.map_or((0,false,None), |r| (r.get("revision"),r.get::<i64,_>("suspended")!=0,r.get::<Option<i64>,_>("buried_until_ms")));
-                    Ok(LearnerCardControl {card_id:card.into(),revision,suspended,buried_until:buried.map(|v| chrono::DateTime::from_timestamp_millis(v).ok_or_else(|| CoreError::internal("invalid burial deadline"))).transpose()?})
+                    Ok(LearnerCardControl {card_id:card.into(),revision,suspended,buried_until:buried.map(|v| chrono::DateTime::from_timestamp_millis(v).ok_or_else(|| CoreError::internal("invalid burial deadline"))).transpose()?,card_title:None})
                 }
                 async fn controls_bump_tx(tx: &mut sqlx::Transaction<'_, $db>, tenant: &str, user: &str) -> CoreResult<()> {
                     sqlx::query("INSERT INTO learner_preferences(tenant_id,user_id,epoch) VALUES($1,$2,1) ON CONFLICT(tenant_id,user_id) DO UPDATE SET epoch=learner_preferences.epoch+1")
@@ -52,17 +60,22 @@ macro_rules! learning_controls_impl {
                 async fn set_retention(&self, tenant: &str, p: &Principal, command: &RetentionCommand, default: f64) -> CoreResult<LearnerPreferences> {
                     validate_retention(Some(default))?;
                     validate_retention(command.desired_retention.flatten())?;
+                    validate_daily_limit(command)?;
                     let mut tx=self.controls_tx(tenant,p,true).await?;
                     let old=Self::controls_preferences_tx(&mut tx,tenant,&p.user_id,default).await?;
                     if old.revision != command.expected_revision { return Err(CoreError::Conflict("learner preference revision changed; reload before editing".into())); }
-                    // 无字段命令仍执行授权与 CAS，但不修改修订或发卡世代。
-                    let Some(desired_retention) = command.desired_retention else { return Ok(old); };
+                    // 无字段命令仍执行授权与 CAS，但不修改修订或发卡世代；单独的时区只随上限一起保存。
+                    if command.desired_retention.is_none() && command.new_cards_per_day.is_none() { return Ok(old); }
+                    let desired_retention = command.desired_retention.unwrap_or(old.desired_retention);
+                    let new_cards_per_day = command.new_cards_per_day.unwrap_or(old.new_cards_per_day);
                     let next=old.revision.checked_add(1).ok_or_else(|| CoreError::Conflict("learner preference revision exhausted".into()))?;
                     Self::controls_bump_tx(&mut tx,tenant,&p.user_id).await?;
-                    sqlx::query("UPDATE learner_preferences SET desired_retention=$3,revision=$4 WHERE tenant_id=$1 AND user_id=$2")
-                        .bind(tenant).bind(&p.user_id).bind(desired_retention).bind(next).execute(&mut *tx).await.map_err(db_error)?;
+                    sqlx::query("UPDATE learner_preferences SET desired_retention=$3,revision=$4,new_cards_per_day=$5,utc_offset_minutes=COALESCE($6,utc_offset_minutes) WHERE tenant_id=$1 AND user_id=$2")
+                        .bind(tenant).bind(&p.user_id).bind(desired_retention).bind(next).bind(new_cards_per_day.map(i64::from)).bind(command.utc_offset_minutes.map(i64::from))
+                        .execute(&mut *tx).await.map_err(db_error)?;
+                    let saved=Self::controls_preferences_tx(&mut tx,tenant,&p.user_id,default).await?;
                     tx.commit().await.map_err(db_error)?;
-                    Ok(LearnerPreferences {revision:next,desired_retention,effective_retention:desired_retention.unwrap_or(default)})
+                    Ok(saved)
                 }
                 async fn card_control(&self, tenant: &str, p: &Principal, card: &str) -> CoreResult<LearnerCardControl> {
                     let mut tx=self.controls_tx(tenant,p,false).await?;
@@ -94,12 +107,12 @@ macro_rules! learning_controls_impl {
                     let mut tx=self.controls_tx(tenant,p,false).await?;
                     let now=Self::asset_now(&mut tx).await?;
                     let limit=i64::from(limit.clamp(1,100));
-                    let rows=sqlx::query("SELECT card_id,revision,suspended,buried_until_ms FROM learner_card_controls WHERE tenant_id=$1 AND user_id=$2 AND card_id>$3 AND (suspended=1 OR buried_until_ms>$4) ORDER BY card_id LIMIT $5")
+                    let rows=sqlx::query("SELECT l.card_id,l.revision,l.suspended,l.buried_until_ms,c.body->'front'->>'title' AS card_title FROM learner_card_controls l JOIN cards c ON c.tenant_id=l.tenant_id AND c.id=l.card_id WHERE l.tenant_id=$1 AND l.user_id=$2 AND l.card_id>$3 AND (l.suspended=1 OR l.buried_until_ms>$4) ORDER BY l.card_id LIMIT $5")
                         .bind(tenant).bind(&p.user_id).bind(after.unwrap_or("")).bind(now).bind(limit+1).fetch_all(&mut *tx).await.map_err(db_error)?;
                     let has_more=rows.len()>limit as usize;
                     let items=rows.into_iter().take(limit as usize).map(|r| {
                         let buried:Option<i64>=r.get("buried_until_ms");
-                        Ok(LearnerCardControl { card_id:r.get("card_id"),revision:r.get("revision"),suspended:r.get::<i64,_>("suspended")!=0,buried_until:buried.map(|v|chrono::DateTime::from_timestamp_millis(v).ok_or_else(||CoreError::internal("invalid burial deadline"))).transpose()? })
+                        Ok(LearnerCardControl { card_id:r.get("card_id"),revision:r.get("revision"),suspended:r.get::<i64,_>("suspended")!=0,buried_until:buried.map(|v|chrono::DateTime::from_timestamp_millis(v).ok_or_else(||CoreError::internal("invalid burial deadline"))).transpose()?,card_title:r.get("card_title") })
                     }).collect::<CoreResult<Vec<_>>>()?;
                     let next_after=if has_more {items.last().map(|c|c.card_id.clone())} else {None};
                     Ok(HiddenCardsPage {items,next_after})

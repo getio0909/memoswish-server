@@ -1,5 +1,8 @@
 {
   "public_deck_ids": [
     "public-deck-7"
-  ]
+  ],
+  "titles": {
+    "public-deck-7": "Squares"
+  }
 }

@@ -365,6 +365,7 @@ async fn single_user_feed_loop() {
                 flipped: false,
                 double_tapped: it.slot == 0,
                 long_pressed: false,
+                recall_failed: false,
                 muted: false,
             })
             .collect(),
@@ -441,6 +442,27 @@ async fn single_user_feed_loop() {
     let stats: LearningStats = serde_json::from_slice(&body).unwrap();
     assert_eq!(stats.seen_cards, 6);
     assert_eq!(stats.starred_cards, 1);
+
+    // 学习动态按请求的时区分日；MCP 统计可限定卡组。
+    let activity = |query: &'static str| {
+        let app = app.clone();
+        async move {
+            let (status, _, body) = send(&app, get(&format!("/v1/stats/activity{query}"))).await;
+            (status, serde_json::from_slice::<Value>(&body).unwrap())
+        }
+    };
+    let (s, recent) = activity("?days=7&utc_offset_minutes=480").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(recent["reviews"].as_array().unwrap().len(), 7);
+    assert_eq!(recent["upcoming"].as_array().unwrap().len(), 7);
+    assert_eq!(activity("").await.1["reviews"].as_array().unwrap().len(), 30);
+    for invalid in ["?days=0", "?days=367", "?utc_offset_minutes=841"] {
+        assert_eq!(activity(invalid).await.0, StatusCode::BAD_REQUEST, "{invalid}");
+    }
+    let scoped = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "learning_stats", "arguments": {"deck_id": "missing"}}});
+    let (_, _, body) = send(&app, post_json("/mcp", &scoped, None)).await;
+    let scoped: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(scoped["result"]["structuredContent"]["total_cards"], 0);
 
     let (s, _, body) = send(&app, get("/v1/starred")).await;
     assert_eq!(s, StatusCode::OK);
@@ -915,6 +937,8 @@ async fn mcp_preflight_allows_protocol_header_and_runtime_switch_closes_route() 
         assert_eq!(headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN), permitted);
         if permitted {
             assert!(headers[header::ACCESS_CONTROL_ALLOW_HEADERS].to_str().unwrap().contains("idempotency-key"));
+            let methods = headers[header::ACCESS_CONTROL_ALLOW_METHODS].to_str().unwrap();
+            assert!(["PUT", "PATCH", "DELETE"].iter().all(|method| methods.contains(method)), "{methods}");
         }
     }
     crate::runtime::drain_test_state(&st).await;
@@ -964,6 +988,11 @@ async fn conditional_content_delete_preserves_rest_envelopes_and_legacy_requests
     assert_eq!(send(&app, Request::delete(&uri).body(Body::empty()).unwrap()).await.0, StatusCode::NOT_FOUND);
     let legacy_uri = format!("/v1/cards/{}", page.items[1].card.id);
     assert_eq!(send(&app, Request::delete(&legacy_uri).body(Body::empty()).unwrap()).await.0, StatusCode::NO_CONTENT);
+    // 删除卡组连同其中的卡片，重复删除返回 404。
+    let deck_uri = format!("/v1/decks/{}", card.deck_id);
+    assert_eq!(send(&app, Request::delete(&deck_uri).body(Body::empty()).unwrap()).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(send(&app, Request::delete(&deck_uri).body(Body::empty()).unwrap()).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(&app, get(&format!("{deck_uri}/cards"))).await.0, StatusCode::NOT_FOUND);
     crate::runtime::cleanup_test_app(dir, &[&st]).await;
 }
 
@@ -1974,6 +2003,7 @@ async fn personal_library_http_commands_and_wire_ack() {
 
 #[path = "tests/asset_streaming.rs"]
 mod asset_streaming;
+mod small_bodies;
 
 mod community;
 mod community_mix;

@@ -5,6 +5,8 @@ use memoswish_protocol::*;
 
 async fn suite(repo: &impl Repository, other: &impl Repository) {
     revoked_controls(repo).await;
+    daily_new_cards(repo).await;
+    review_days(repo).await;
     let p = crate::feed_issuance_conformance::seed(repo).await;
     let tenant = &p.tenant_id;
     let card = examples::sample_card().id;
@@ -15,15 +17,15 @@ async fn suite(repo: &impl Repository, other: &impl Repository) {
             repo.set_retention(
                 tenant,
                 &p,
-                &RetentionCommand { expected_revision: 0, desired_retention: Some(Some(bad)) },
+                &RetentionCommand { expected_revision: 0, desired_retention: Some(Some(bad)), ..Default::default() },
                 0.9
             )
             .await,
             Err(CoreError::Invalid(_))
         ));
     }
-    let a = RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.50)) };
-    let b = RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.99)) };
+    let a = RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.50)), ..Default::default() };
+    let b = RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.99)), ..Default::default() };
     let (a, b) = tokio::join!(repo.set_retention(tenant, &p, &a, 0.9), other.set_retention(tenant, &p, &b, 0.9));
     assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
     let loser = if a.is_err() { a } else { b };
@@ -32,7 +34,12 @@ async fn suite(repo: &impl Repository, other: &impl Repository) {
     let stale = crate::feed_issuance_conformance::candidate(repo, &p, &req, false).await;
     let before = repo.learner_preferences(tenant, &p, 0.9).await.unwrap();
     let unchanged = repo
-        .set_retention(tenant, &p, &RetentionCommand { expected_revision: 1, desired_retention: None }, 0.9)
+        .set_retention(
+            tenant,
+            &p,
+            &RetentionCommand { expected_revision: 1, desired_retention: None, ..Default::default() },
+            0.9,
+        )
         .await
         .unwrap();
     assert_eq!(unchanged, before);
@@ -40,11 +47,22 @@ async fn suite(repo: &impl Repository, other: &impl Repository) {
     assert_eq!(after_noop.expected.controls_epoch, stale.expected.controls_epoch);
     assert_eq!(after_noop.expected.desired_retention, stale.expected.desired_retention);
     assert!(matches!(
-        repo.set_retention(tenant, &p, &RetentionCommand { expected_revision: 0, desired_retention: None }, 0.9).await,
+        repo.set_retention(
+            tenant,
+            &p,
+            &RetentionCommand { expected_revision: 0, desired_retention: None, ..Default::default() },
+            0.9
+        )
+        .await,
         Err(CoreError::Conflict(_))
     ));
     let prefs = repo
-        .set_retention(tenant, &p, &RetentionCommand { expected_revision: 1, desired_retention: Some(None) }, 0.9)
+        .set_retention(
+            tenant,
+            &p,
+            &RetentionCommand { expected_revision: 1, desired_retention: Some(None), ..Default::default() },
+            0.9,
+        )
         .await
         .unwrap();
     assert_eq!((prefs.revision, prefs.desired_retention), (2, None));
@@ -98,7 +116,10 @@ async fn suite(repo: &impl Repository, other: &impl Repository) {
         Err(CoreError::Conflict(_))
     ));
     let page = repo.hidden_cards(tenant, &p, None, 1).await.unwrap();
-    assert_eq!(page.items, vec![suspended]);
+    assert_eq!(
+        page.items,
+        vec![LearnerCardControl { card_title: Some(examples::sample_card().front.title), ..suspended }]
+    );
     assert!(page.next_after.is_none());
     let before_stats = repo.feed_summary(tenant, &p.user_id, None).await.unwrap();
     repo.set_card_control(
@@ -146,7 +167,7 @@ async fn suite(repo: &impl Repository, other: &impl Repository) {
         repo.set_retention(
             tenant,
             &foreign,
-            &RetentionCommand { expected_revision: 2, desired_retention: Some(Some(0.85)) },
+            &RetentionCommand { expected_revision: 2, desired_retention: Some(Some(0.85)), ..Default::default() },
             0.9
         )
         .await
@@ -170,7 +191,7 @@ async fn suite(repo: &impl Repository, other: &impl Repository) {
     repo.set_retention(
         tenant,
         &peer,
-        &RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.6)) },
+        &RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.6)), ..Default::default() },
         0.9,
     )
     .await
@@ -192,7 +213,7 @@ async fn suite(repo: &impl Repository, other: &impl Repository) {
     repo.set_retention(
         &alternate.tenant_id,
         &alternate,
-        &RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.7)) },
+        &RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.7)), ..Default::default() },
         0.9,
     )
     .await
@@ -247,6 +268,66 @@ async fn suite(repo: &impl Repository, other: &impl Repository) {
     );
 }
 
+/// 每日新卡名额在发页事务内计数，已投递过的卡片再次出现不重复占用。
+async fn daily_new_cards(repo: &impl Repository) {
+    use crate::feed_issuance_conformance::{candidate, committed, first, seed};
+    let p = seed(repo).await;
+    let tenant = &p.tenant_id;
+    let limit = |expected_revision, new_cards_per_day, utc_offset_minutes| RetentionCommand {
+        expected_revision,
+        new_cards_per_day: Some(new_cards_per_day),
+        utc_offset_minutes,
+        ..Default::default()
+    };
+    for bad in [limit(0, Some(1001), None), limit(0, Some(1), Some(841))] {
+        assert!(matches!(repo.set_retention(tenant, &p, &bad, 0.9).await, Err(CoreError::Invalid(_))));
+    }
+    // 从未设置过上限也返回计数，客户端据此显示设置入口。
+    let initial = repo.learner_preferences(tenant, &p, 0.9).await.unwrap();
+    assert_eq!((initial.new_cards_per_day, initial.new_cards_today), (None, Some(0)));
+    let kept = RetentionCommand { desired_retention: Some(Some(0.8)), ..Default::default() };
+    repo.set_retention(tenant, &p, &kept, 0.9).await.unwrap();
+    let saved = repo.set_retention(tenant, &p, &limit(1, Some(0), Some(480)), 0.9).await.unwrap();
+    assert_eq!((saved.revision, saved.desired_retention), (2, Some(0.8)));
+    assert_eq!((saved.new_cards_per_day, saved.new_cards_today), (Some(0), Some(0)));
+    let req = first();
+    let blocked = candidate(repo, &p, &req, false).await;
+    assert_eq!(blocked.expected.new_card_allowance, Some(0));
+    assert!(matches!(repo.feed_issuance(&p, &req, Some(&blocked)).await.unwrap(), FeedIssuanceOutcome::Retry(_)));
+
+    repo.set_retention(tenant, &p, &limit(2, Some(1), None), 0.9).await.unwrap();
+    for left in [1, 0, 0] {
+        let req = first();
+        let page = candidate(repo, &p, &req, false).await;
+        assert_eq!(page.expected.new_card_allowance, Some(left));
+        committed(repo.feed_issuance(&p, &req, Some(&page)).await.unwrap());
+        assert_eq!(repo.learner_preferences(tenant, &p, 0.9).await.unwrap().new_cards_today, Some(1));
+    }
+    let cleared = repo.set_retention(tenant, &p, &limit(3, None, None), 0.9).await.unwrap();
+    assert_eq!(
+        (cleared.new_cards_per_day, cleared.new_cards_today, cleared.desired_retention),
+        (None, Some(1), Some(0.8))
+    );
+}
+
+/// 两种数据库按同一时区偏移分日，离线补传归入学习当天。
+async fn review_days(repo: &impl Repository) {
+    let (mut record, state) = crate::learning_conformance::seed(repo).await;
+    record.received_at = "2026-11-07T12:00:00Z".parse().unwrap();
+    record.event.shown_at = "2026-11-06T23:30:00.123456789Z".parse().unwrap();
+    assert_eq!(repo.try_apply_learning_event(&record, None, &state).await.unwrap(), LearningEventOutcome::Applied);
+    let days = async |since: &str, offset, deck: Option<&str>| {
+        repo.review_days(&record.tenant_id, &record.user_id, deck, since.parse().unwrap(), offset).await.unwrap()
+    };
+    let on = |day: &str| std::collections::BTreeMap::from([(day.to_owned(), 1)]);
+    assert_eq!(days("2026-11-01T00:00:00Z", 0, None).await, on("2026-11-06"));
+    assert_eq!(days("2026-11-01T00:00:00Z", 30, None).await, on("2026-11-07"));
+    assert_eq!(days("2026-11-01T00:00:00Z", -840, None).await, on("2026-11-06"));
+    assert_eq!(days("2026-11-01T00:00:00Z", 0, Some(&examples::sample_deck().id)).await, on("2026-11-06"));
+    assert!(days("2026-11-01T00:00:00Z", 0, Some("other")).await.is_empty());
+    assert!(days("2026-11-07T12:00:01Z", 0, None).await.is_empty());
+}
+
 async fn revoked_controls(repo: &impl Repository) {
     use memoswish_core::session::{AccessKind, SessionFamily};
     let p = crate::feed_issuance_conformance::seed(repo).await;
@@ -285,9 +366,14 @@ async fn revoked_controls(repo: &impl Repository) {
     let card = examples::sample_card().id;
     repo.learner_preferences(tenant, &held, 0.9).await.unwrap();
     repo.card_control(tenant, &held, &card).await.unwrap();
-    repo.set_retention(tenant, &held, &RetentionCommand { expected_revision: 0, desired_retention: None }, 0.9)
-        .await
-        .unwrap();
+    repo.set_retention(
+        tenant,
+        &held,
+        &RetentionCommand { expected_revision: 0, desired_retention: None, ..Default::default() },
+        0.9,
+    )
+    .await
+    .unwrap();
     assert!(repo.access_revoke(&root.access_hash, AccessKind::ApiTokens, Some(tenant), &token.id).await.unwrap());
     // 保留认证前捕获的主体，证明事务内仍会拒绝撤销后的所有控制操作。
     let errors = [
@@ -297,7 +383,7 @@ async fn revoked_controls(repo: &impl Repository) {
         repo.set_retention(
             tenant,
             &held,
-            &RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.85)) },
+            &RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.85)), ..Default::default() },
             0.9,
         )
         .await

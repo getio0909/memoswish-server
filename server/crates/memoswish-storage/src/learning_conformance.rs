@@ -98,7 +98,7 @@ pub(crate) async fn identity_and_cas(repo: &impl Repository) {
     retry.received_at += chrono::Duration::days(1);
     retry.rating = None;
     assert_eq!(repo.try_apply_learning_event(&retry, None, &state).await.unwrap(), Duplicate);
-    for field in 0..14 {
+    for field in 0..15 {
         let mut changed = rec.clone();
         match field {
             0 => changed.session_id.push('x'),
@@ -114,12 +114,13 @@ pub(crate) async fn identity_and_cas(repo: &impl Repository) {
             10 => changed.event.long_pressed = !changed.event.long_pressed,
             11 => changed.event.muted = !changed.event.muted,
             12 => changed.event.delivery_id = Some("changed-delivery".into()),
+            13 => changed.event.recall_failed = !changed.event.recall_failed,
             _ => changed.event.event_id.push('x'),
         }
         let mut successor = state.clone();
         successor.card_id = changed.event.card_id.clone();
         let result = repo.try_apply_learning_event(&changed, None, &successor).await.unwrap();
-        assert_eq!(result, if field == 13 { Retry } else { PayloadConflict }, "field {field}");
+        assert_eq!(result, if field == 14 { Retry } else { PayloadConflict }, "field {field}");
     }
     assert_eq!(snapshot(repo, &rec).await.unwrap(), initial);
     let mut mismatch = state.clone();

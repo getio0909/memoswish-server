@@ -142,6 +142,7 @@ pub struct ExplanationHandoff {
     pub card_id: String,
     pub question: Option<String>,
     pub locale: Option<String>,
+    pub task: Option<memoswish_protocol::ExplainTask>,
     pub authority: crate::imports::ImportAuthority,
 }
 impl std::fmt::Debug for ExplanationHandoff {
@@ -179,13 +180,12 @@ pub trait ExplanationRepo: Send + Sync {
         evidence: &ExplanationEvidence,
     ) -> CoreResult<ExplainOperation>;
     async fn maintain_explanations(&self, after: Option<(&str, &str)>) -> CoreResult<Vec<(String, String)>>;
-    /// 非执行角色把仍待尝试的付费解释交给执行角色；只记录原调用的问题和语言，不发起外部请求。
+    /// 非执行角色把仍待尝试的付费解释交给执行角色；只记录原调用的问题、语言和任务，不发起外部请求。
     async fn hand_off_explanation(
         &self,
         p: &Principal,
         request_id: &str,
-        question: Option<&str>,
-        locale: Option<&str>,
+        request: &memoswish_protocol::ExplainRequest,
     ) -> CoreResult<bool>;
     /// 执行角色读取仍有效的交接；领取由 `begin_explanation_attempt` 的单次 CAS 保证。
     async fn handed_off_explanations(&self, limit: i64) -> CoreResult<Vec<ExplanationHandoff>>;

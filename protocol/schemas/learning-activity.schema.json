@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LearningActivity",
+  "description": "按学习者本地日期统计的学习动态（`GET /v1/stats/activity`，2.37）。",
+  "type": "object",
+  "properties": {
+    "reviews": {
+      "description": "截至今天的逐日复习次数，从早到晚排列，没有复习的日期计为 0。",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DailyCount"
+      }
+    },
+    "streak_days": {
+      "description": "连续学习天数。今天尚未复习时，按截至昨天的连续天数计算。",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "today": {
+      "description": "学习者所在时区的今天。",
+      "type": "string"
+    },
+    "upcoming": {
+      "description": "从今天起逐日到期的卡片数，逾期卡片计入今天。",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DailyCount"
+      }
+    }
+  },
+  "required": [
+    "today",
+    "streak_days",
+    "reviews",
+    "upcoming"
+  ],
+  "$defs": {
+    "DailyCount": {
+      "description": "某个本地日期的数量。`date` 形如 `2026-12-24`。",
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "date": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "count"
+      ]
+    }
+  }
+}

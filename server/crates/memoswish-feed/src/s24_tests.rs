@@ -119,7 +119,8 @@ async fn complete_domain(repo: Arc<dyn Repository>, seed_prefix: impl AsyncFnOnc
         let feed = FeedService::new(repo.clone(), cfg, Arc::new(fixed_now)).unwrap();
         for scope in [None, Some(deck.clone())] {
             let query = FeedQuery { deck_id: scope, limit: Some(2), ..Default::default() };
-            let (page, _, _) = feed.generate_page(&p, &query, session(&p, "tail"), fixed_now(), false).await.unwrap();
+            let (page, _, _) =
+                feed.generate_page(&p, &query, session(&p, "tail"), None, fixed_now(), false).await.unwrap();
             assert_eq!(page.items.len(), 2);
             assert_eq!((&page.items[1].reason, page.items[1].card.id.as_str()), (&reason, id));
 
@@ -285,7 +286,7 @@ async fn classification_and_resources(repo: Arc<dyn Repository>) {
         &cfg,
         &feed.fsrs,
         &sess,
-        crate::candidates::CandidateRequest { due_first: false, deck: Some(&deck), now, page: 1 },
+        crate::candidates::CandidateRequest { due_first: false, introduce_new: true, deck: Some(&deck), now, page: 1 },
     )
     .await
     .unwrap();
@@ -323,7 +324,7 @@ async fn classification_and_resources(repo: Arc<dyn Repository>) {
         &cfg,
         &feed.fsrs,
         &sess,
-        crate::candidates::CandidateRequest { due_first: false, deck: Some(&deck), now, page: 1 },
+        crate::candidates::CandidateRequest { due_first: false, introduce_new: true, deck: Some(&deck), now, page: 1 },
     )
     .await
     .unwrap();
@@ -348,7 +349,13 @@ async fn classification_and_resources(repo: Arc<dyn Repository>) {
             &cfg,
             &feed.fsrs,
             &sess,
-            crate::candidates::CandidateRequest { due_first: false, deck: Some(&deck), now, page: 1 },
+            crate::candidates::CandidateRequest {
+                due_first: false,
+                introduce_new: true,
+                deck: Some(&deck),
+                now,
+                page: 1,
+            },
         )
         .await
         .unwrap();
@@ -537,7 +544,13 @@ async fn measure(repo: Arc<dyn Repository>, p: Principal, backend: &str, count: 
                 &feed.cfg,
                 &feed.fsrs,
                 &session(&p, "measure"),
-                crate::candidates::CandidateRequest { due_first: false, deck: scope, now: fixed_now(), page: 10 },
+                crate::candidates::CandidateRequest {
+                    due_first: false,
+                    introduce_new: true,
+                    deck: scope,
+                    now: fixed_now(),
+                    page: 10,
+                },
             )
             .await
             .unwrap();
@@ -565,6 +578,7 @@ async fn measure(repo: Arc<dyn Repository>, p: Principal, backend: &str, count: 
                 &p,
                 &FeedQuery { deck_id: scope.map(str::to_owned), ..Default::default() },
                 session(&p, "measure-page"),
+                None,
                 fixed_now(),
                 false,
             )

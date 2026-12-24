@@ -14,6 +14,32 @@
       "type": "number",
       "format": "double"
     },
+    "new_cards_per_day": {
+      "description": "每天最多引入的新卡数；省略表示不限（2.37）。",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "new_cards_today": {
+      "description": "当天已经引入的新卡数，不限量时同样返回（2.37）。",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "recommended_retention": {
+      "description": "根据本人复习记录给出的建议保持率，仅供参考，不自动生效；复习记录不足时省略（2.37）。",
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double"
+    },
     "revision": {
       "type": "integer",
       "format": "int64"

@@ -138,6 +138,7 @@ pub(super) fn fixtures() -> Vec<(&'static str, serde_json::Value)> {
             "community-hidden-decks-page",
             serde_json::to_value(CommunityHiddenDecksPage {
                 public_deck_ids: vec![public_deck_id.clone()],
+                titles: [(public_deck_id.clone(), snapshot.title.clone())].into(),
                 next_cursor: None,
             })
             .unwrap(),
@@ -146,6 +147,7 @@ pub(super) fn fixtures() -> Vec<(&'static str, serde_json::Value)> {
             "community-blocked-authors-page",
             serde_json::to_value(CommunityBlockedAuthorsPage {
                 public_author_ids: vec![author.public_author_id.clone()],
+                pseudonyms: [(author.public_author_id.clone(), author.pseudonym.clone())].into(),
                 next_cursor: None,
             })
             .unwrap(),

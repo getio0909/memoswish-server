@@ -232,6 +232,17 @@ pub struct CardExplainArgs {
     /// 期望输出语言（BCP-47，如 `zh-CN` 或 `en-US`）。
     #[serde(default)]
     pub locale: Option<String>,
+    /// 学习任务；为空时解释卡片。检查句子时把句子放在 `question`。
+    #[serde(default)]
+    pub task: Option<memoswish_protocol::ExplainTask>,
+}
+
+/// `learning_stats` 参数。
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LearningStatsArgs {
+    /// 只统计此卡组；为空时统计全部卡组。
+    #[serde(default)]
+    pub deck_id: Option<String>,
 }
 
 pub use memoswish_protocol::{ApkgImportRequest as ApkgImportArgs, DeckImportRequest as DeckImportArgs};
@@ -410,10 +421,10 @@ pub fn catalog() -> Vec<ToolDef> {
             true,
             false,
         ),
-        def::<NoArgs>(
+        def::<LearningStatsArgs>(
             "learning_stats",
             "Learning stats",
-            "Aggregate learning statistics: total/seen/due/starred cards and average retrievability.",
+            "Aggregate learning statistics for all decks or one deck: total/seen/due/starred cards and average retrievability.",
             true,
             false,
         ),
@@ -768,7 +779,10 @@ pub(crate) async fn call_configured(
             let a: FeedPreviewArgs = parse(args)?;
             to_value(s.preview_feed(p, a.limit, a.deck_id).await?)
         }
-        "learning_stats" => to_value(s.stats(p).await?),
+        "learning_stats" => {
+            let a: LearningStatsArgs = parse(args)?;
+            to_value(s.stats_for_deck(p, a.deck_id.as_deref()).await?)
+        }
         "explanation_reconcile" => {
             let a: ExplanationReconcileArgs = parse(args)?;
             to_value(s.reconcile_explanation_request(p, &a.request_id, &a.evidence).await?)
@@ -779,7 +793,7 @@ pub(crate) async fn call_configured(
         }
         "card_explain" => {
             let a: CardExplainArgs = parse(args)?;
-            let req = ExplainRequest { request_id: a.request_id, question: a.question, locale: a.locale };
+            let req = ExplainRequest { request_id: a.request_id, question: a.question, locale: a.locale, task: a.task };
             to_value(s.explain_card(p, &a.card_id, &req).await?)
         }
         "deck_export_portable" => {

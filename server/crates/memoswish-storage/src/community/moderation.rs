@@ -158,6 +158,34 @@ impl Repo {
         Ok((ids, next))
     }
 
+    /// 从仍公开的最新版本读取卡组标题或作者笔名；已下架或撤回的条目不返回名称。
+    pub(super) async fn personal_labels(
+        &self,
+        ids: &[String],
+        kind: Personal,
+    ) -> CoreResult<std::collections::BTreeMap<String, String>> {
+        let (_, key, _) = kind.relation();
+        let mut labels = std::collections::BTreeMap::new();
+        for id in ids {
+            let snapshot: Option<String> = sqlx::query_scalar(&format!(
+                "SELECT v.snapshot_json FROM community_catalog c JOIN community_versions v ON v.public_deck_id=c.public_deck_id AND v.public_version=c.current_version WHERE c.{key}=$1 AND c.visibility='published' AND c.taken_down=0 ORDER BY v.published_at_ms DESC LIMIT 1"
+            ))
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(db)?;
+            if let Some(snapshot) = snapshot {
+                let snapshot: PublicDeckSnapshot = serde_json::from_str(&snapshot).map_err(CoreError::internal)?;
+                let label = match kind {
+                    Personal::Deck => snapshot.title,
+                    Personal::Author => snapshot.attribution.author.pseudonym,
+                };
+                labels.insert(id.clone(), label);
+            }
+        }
+        Ok(labels)
+    }
+
     pub(super) async fn set_personal(
         &self,
         a: &AccountPrincipal,

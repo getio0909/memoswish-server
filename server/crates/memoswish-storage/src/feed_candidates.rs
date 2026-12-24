@@ -112,6 +112,36 @@ macro_rules! feed_candidate_repo {
                 })
             }
 
+            async fn review_days(
+                &self,
+                tenant_id: &str,
+                user_id: &str,
+                deck_id: Option<&str>,
+                since: DateTime<Utc>,
+                utc_offset_minutes: i32,
+            ) -> CoreResult<std::collections::BTreeMap<String, u32>> {
+                // 离线事件的曝光时间早于接收时间；未来时间视为设备时钟偏差，按接收时间计。
+                let mut sql = sqlx::QueryBuilder::<$db>::new("SELECT ");
+                review_day_sql(&mut sql, utc_offset_minutes);
+                sql.push(" AS day, COUNT(*) AS total FROM feedback_events h WHERE h.rating IS NOT NULL AND h.tenant_id=")
+                    .push_bind(tenant_id).push(" AND h.user_id=").push_bind(user_id)
+                    .push(" AND h.received_at>=").push_bind(review_since(since));
+                if let Some(deck) = deck_id {
+                    sql.push(" AND h.card_id IN (SELECT id FROM cards WHERE tenant_id=").push_bind(tenant_id)
+                        .push(" AND deck_id=").push_bind(deck).push(")");
+                }
+                sql.push(" GROUP BY 1");
+                let rows = sql.build().fetch_all(&self.pool).await.map_err(crate::feed_candidates::query_error)?;
+                rows.iter()
+                    .map(|row| {
+                        let day = row.try_get::<String, _>("day").map_err(crate::feed_candidates::query_error)?;
+                        let total = u32::try_from(row.try_get::<i64, _>("total").map_err(crate::feed_candidates::query_error)?)
+                            .map_err(|_| CoreError::internal("review count exceeds protocol range"))?;
+                        Ok((day, total))
+                    })
+                    .collect()
+            }
+
             async fn published_card_counts(
                 &self,
                 tenant_id: &str,

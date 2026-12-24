@@ -464,7 +464,10 @@ mod tests {
                 &p,
                 &created[0].id,
                 &ExplainRequest {
-                    request_id: None, question: Some("时间复杂度为什么是对数？".into()), locale: None
+                    request_id: None,
+                    question: Some("时间复杂度为什么是对数？".into()),
+                    locale: None,
+                    task: None,
                 },
             )
             .await

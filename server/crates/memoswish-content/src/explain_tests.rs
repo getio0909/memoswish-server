@@ -14,10 +14,12 @@ async fn heuristic_explains_rich_and_term_cards() {
     assert!(exp.follow_up_questions.len() >= 2);
 
     let rich = examples::sample_rich_card();
-    let req =
-        ExplainRequest {
-            request_id: None, question: Some("为什么光速是平方？".into()), locale: Some("zh-CN".into())
-        };
+    let req = ExplainRequest {
+        request_id: None,
+        question: Some("为什么光速是平方？".into()),
+        locale: Some("zh-CN".into()),
+        task: None,
+    };
     let exp_rich = explain_transport_test(&rich, &req, &cfg).await.unwrap();
     assert!(exp_rich.summary.contains("为什么光速是平方"));
     assert!(exp_rich.key_points.iter().any(|p| p.contains("E = mc^2")));
@@ -75,7 +77,7 @@ async fn falls_back_gracefully_when_external_llm_unreachable() {
     let card = examples::sample_card();
     let exp = explain_transport_test(
         &card,
-        &ExplainRequest { request_id: None, question: None, locale: Some("en-US".into()) },
+        &ExplainRequest { request_id: None, question: None, locale: Some("en-US".into()), task: None },
         &cfg,
     )
     .await
@@ -234,6 +236,7 @@ async fn multi_block_heuristic_budget_accounts_for_json_escaping_and_utf8() {
             request_id: None,
             question: Some("学😀\"\\\u{0001}\n".repeat(4)),
             locale: Some(locale.into()),
+            task: None,
         };
         let result = explain_card(&card, &req, &AiExplainConfig::default()).await.unwrap();
         assert_bounded_heuristic(&card, &result);
@@ -247,8 +250,12 @@ async fn multi_block_heuristic_budget_accounts_for_json_escaping_and_utf8() {
 #[test]
 fn utf8_input_limits_and_serialized_card_boundary() {
     let mut card = examples::sample_card();
-    let mut request =
-        ExplainRequest { request_id: None, question: Some("学".repeat(MAX_QUESTION_BYTES / 3) + "a"), locale: None };
+    let mut request = ExplainRequest {
+        request_id: None,
+        question: Some("学".repeat(MAX_QUESTION_BYTES / 3) + "a"),
+        locale: None,
+        task: None,
+    };
     assert_eq!(request.question.as_ref().unwrap().len(), MAX_QUESTION_BYTES);
     validate_input(&card, &request).unwrap();
     request.question.as_mut().unwrap().push('a');
@@ -281,16 +288,16 @@ fn response_fields_arrays_and_total_limits() {
     let cfg = external_config("http://127.0.0.1:9");
     let mut empty_points = payload();
     empty_points["key_points"] = json!([]);
-    let result = parse_response(&card, &cfg, &serde_json::to_vec(&envelope(empty_points)).unwrap()).unwrap();
+    let result = parse_response(&card, None, &cfg, &serde_json::to_vec(&envelope(empty_points)).unwrap()).unwrap();
     assert!(!result.key_points.is_empty());
     let mut valid = payload();
     valid["summary"] = json!("学".repeat(MAX_FIELD_BYTES / 3) + "aa");
     valid["key_points"] = json!(vec!["point"; MAX_KEY_POINTS]);
     valid["follow_up_questions"] = json!(vec!["question"; MAX_FOLLOW_UPS]);
-    assert!(parse_response(&card, &cfg, &serde_json::to_vec(&envelope(valid.clone())).unwrap()).is_ok());
+    assert!(parse_response(&card, None, &cfg, &serde_json::to_vec(&envelope(valid.clone())).unwrap()).is_ok());
     let mut invalid = valid.clone();
     invalid["summary"] = json!(valid["summary"].as_str().unwrap().to_string() + "a");
-    assert!(parse_response(&card, &cfg, &serde_json::to_vec(&envelope(invalid)).unwrap()).is_err());
+    assert!(parse_response(&card, None, &cfg, &serde_json::to_vec(&envelope(invalid)).unwrap()).is_err());
     for (field, value) in [
         ("summary", json!(" ")),
         ("analogy", json!("")),
@@ -300,11 +307,14 @@ fn response_fields_arrays_and_total_limits() {
     ] {
         let mut invalid = payload();
         invalid[field] = value;
-        assert!(parse_response(&card, &cfg, &serde_json::to_vec(&envelope(invalid)).unwrap()).is_err(), "{field}");
+        assert!(
+            parse_response(&card, None, &cfg, &serde_json::to_vec(&envelope(invalid)).unwrap()).is_err(),
+            "{field}"
+        );
     }
     let mut oversized = payload();
     oversized["key_points"] = json!(vec!["x".repeat(MAX_FIELD_BYTES); MAX_KEY_POINTS]);
-    assert!(parse_response(&card, &cfg, &serde_json::to_vec(&envelope(oversized)).unwrap()).is_err());
+    assert!(parse_response(&card, None, &cfg, &serde_json::to_vec(&envelope(oversized)).unwrap()).is_err());
     for body in [
         b"{".to_vec(),
         b"{}".to_vec(),
@@ -317,7 +327,7 @@ fn response_fields_arrays_and_total_limits() {
         )
         .unwrap(),
     ] {
-        let error = parse_response(&card, &cfg, &body).unwrap_err();
+        let error = parse_response(&card, None, &cfg, &body).unwrap_err();
         assert!(!format!("{error} {error:?}").contains("synthetic-body-sentinel"));
     }
 }
@@ -488,7 +498,12 @@ async fn saturated_admission_cancellation_and_timeout_release_slots() {
 async fn invalid_inputs_prevent_network_and_unknown_profiles_keep_heuristic() {
     let card = examples::sample_card();
     let mut cfg = external_config("http://127.0.0.1:9");
-    let req = ExplainRequest { request_id: None, question: Some("x".repeat(MAX_QUESTION_BYTES + 1)), locale: None };
+    let req = ExplainRequest {
+        request_id: None,
+        question: Some("x".repeat(MAX_QUESTION_BYTES + 1)),
+        locale: None,
+        task: None,
+    };
     assert!(explain_transport_test(&card, &req, &cfg).await.is_err());
     cfg.model = "synthetic-model-sentinel".into();
     let result = explain_transport_test(&card, &ExplainRequest::default(), &cfg).await.unwrap();
@@ -592,7 +607,12 @@ async fn content_service_preserves_tenant_lookup_before_external_execution() {
     let error = service.explain_card(&outsider, &card.id, &ExplainRequest::default()).await.unwrap_err();
     assert!(matches!(error, CoreError::NotFound(_)));
     assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-    let request = ExplainRequest { request_id: None, question: Some("x".repeat(MAX_QUESTION_BYTES + 1)), locale: None };
+    let request = ExplainRequest {
+        request_id: None,
+        question: Some("x".repeat(MAX_QUESTION_BYTES + 1)),
+        locale: None,
+        task: None,
+    };
     let error =
         service.explain_card(&memoswish_core::Principal::local_owner("test"), &card.id, &request).await.unwrap_err();
     assert!(error.to_string().contains("question exceeds byte limit"));
@@ -627,7 +647,8 @@ async fn content_service_preserves_tenant_lookup_before_external_execution() {
     );
     let mut escaped = card;
     escaped.front.title = "\"".repeat(15_000);
-    let req = ExplainRequest { request_id: None, question: Some("\"".repeat(MAX_QUESTION_BYTES)), locale: None };
+    let req =
+        ExplainRequest { request_id: None, question: Some("\"".repeat(MAX_QUESTION_BYTES)), locale: None, task: None };
     validate_input(&escaped, &req).unwrap();
     assert!(request_body(&escaped, &req, &AiExplainConfig::default()).is_err());
 }
@@ -752,7 +773,7 @@ fn usage_is_validated_independently_and_never_defaults_missing_values_to_zero() 
     let good = serde_json::json!({"id":"chatcmpl-test","model":"gpt-4o-mini-2024-07-18","service_tier":"default","usage":{"prompt_tokens":20,"completion_tokens":10,"total_tokens":30},"choices":[{"finish_reason":"length","message":{"content":"{broken"}}]});
     let raw = serde_json::to_vec(&good).unwrap();
     assert_eq!(parse_usage(&cfg, &raw).unwrap().input_tokens, 20);
-    assert!(parse_response(&examples::sample_card(), &cfg, &raw).is_err());
+    assert!(parse_response(&examples::sample_card(), None, &cfg, &raw).is_err());
     for change in ["missing", "negative", "fraction", "inconsistent", "model", "tier", "identifier", "overflow"] {
         let mut value = good.clone();
         match change {
@@ -874,4 +895,43 @@ async fn unadmitted_library_entry_never_sends_even_with_credentials() {
     let text = super::explain_card(&examples::sample_card(), &request, &cfg).await.unwrap();
     assert_eq!(text.provider, BUILTIN_PROVIDER);
     tokio::select! {biased; _=listener.accept()=>panic!("unadmitted entry sent a request"),_=tokio::task::yield_now()=>{}}
+}
+
+#[test]
+fn study_tasks_use_their_own_prompt_and_output_rules() {
+    let card = examples::sample_card();
+    let cfg = AiExplainConfig { model: "local-model".into(), ..Default::default() };
+    let request = |task, question: Option<&str>| ExplainRequest {
+        task,
+        question: question.map(str::to_owned),
+        ..Default::default()
+    };
+    let prompt = |task| {
+        let body = request_body(&card, &request(task, Some("I use it.")), &cfg).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        body["messages"][0]["content"].as_str().unwrap().to_owned()
+    };
+    let tasks = [None, Some(ExplainTask::MoreExamples), Some(ExplainTask::CheckSentence)];
+    assert_eq!(tasks.map(prompt).into_iter().collect::<std::collections::HashSet<_>>().len(), 3);
+    assert_eq!(tasks.map(prompt_version).into_iter().collect::<std::collections::HashSet<_>>().len(), 3);
+
+    // 句子检查必须带上学习者写的句子，其他任务可以省略问题。
+    for blank in [None, Some("  ")] {
+        assert!(validate_input(&card, &request(Some(ExplainTask::CheckSentence), blank)).is_err());
+        assert!(validate_input(&card, &request(Some(ExplainTask::MoreExamples), blank)).is_ok());
+    }
+
+    let envelope = |points: serde_json::Value| {
+        let content = json!({"summary": "ok", "key_points": points, "follow_up_questions": []}).to_string();
+        serde_json::to_vec(&json!({"choices": [{"finish_reason": "stop", "message": {"content": content}}]})).unwrap()
+    };
+    let examples = envelope(json!(["She found it by chance."]));
+    let parsed = parse_response(&card, Some(ExplainTask::MoreExamples), &cfg, &examples).unwrap();
+    assert_eq!(parsed.key_points, ["She found it by chance."]);
+    assert!(parsed.analogy.is_empty());
+    assert!(parse_response(&card, None, &cfg, &examples).is_err(), "explanations still require an analogy");
+    // 没有例句视为无效结果；句子没有需要修改的地方时不列修改建议。
+    assert!(parse_response(&card, Some(ExplainTask::MoreExamples), &cfg, &envelope(json!([]))).is_err());
+    let checked = parse_response(&card, Some(ExplainTask::CheckSentence), &cfg, &envelope(json!([]))).unwrap();
+    assert!(checked.key_points.is_empty());
 }

@@ -124,6 +124,40 @@ pub struct LearningStats {
     pub total_exposures: u64,
 }
 
+/// 某个本地日期的数量。`date` 形如 `2026-12-24`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DailyCount {
+    pub date: String,
+    pub count: u32,
+}
+
+/// 按学习者本地日期统计的学习动态（`GET /v1/stats/activity`，2.37）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LearningActivity {
+    /// 学习者所在时区的今天。
+    pub today: String,
+    /// 连续学习天数。今天尚未复习时，按截至昨天的连续天数计算。
+    pub streak_days: u32,
+    /// 截至今天的逐日复习次数，从早到晚排列，没有复习的日期计为 0。
+    pub reviews: Vec<DailyCount>,
+    /// 从今天起逐日到期的卡片数，逾期卡片计入今天。
+    pub upcoming: Vec<DailyCount>,
+}
+
+/// `GET /v1/stats/activity` 查询参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+pub struct LearningActivityQuery {
+    /// 返回最近多少天的复习次数，1–366，默认 30。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+    /// 学习者所在时区相对 UTC 的分钟数，-840–840，默认 0。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_offset_minutes: Option<i32>,
+    /// 仅统计指定卡组。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "item_kind", rename_all = "snake_case")]
 pub enum MixedFeedItem {
