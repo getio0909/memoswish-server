@@ -14,9 +14,7 @@ pub use memoswish_application::Services;
 /// 给 AI Agent 的使用说明（`initialize.instructions`）。
 pub const INSTRUCTIONS: &str = concat!(
     env!("BRAND_EN_PRODUCT"),
-    " (",
-    env!("BRAND_ZH_PRODUCT"),
-    ") turns learning material from any discipline into a TikTok-style feed of micro cards. \
+    " turns learning material from any discipline into a TikTok-style feed of micro cards. \
 Typical workflow: 1) deck_create (or deck_list); 2) card_upsert with structured cards — keep each card bite-sized: \
 a short front title, optional subtitle (phonetics/year/formula label), and ContentBlock items (text, code, math, quote, list, table, image, link) \
 on front/back, plus free-form template and attributes; TTS with word-level timestamps is generated automatically; \

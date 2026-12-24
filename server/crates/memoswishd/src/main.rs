@@ -1,4 +1,4 @@
-//! memoswishd：忆刷（Memoswish）服务端守护进程。
+//! memoswishd：Memoswish 服务端守护进程。
 //!
 //! ```text
 //! memoswishd serve                  # 启动 HTTP API + /mcp（默认命令）
@@ -18,7 +18,7 @@ use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::Subscribe
 use memoswishd::{Config, Daemon, maintenance};
 
 #[derive(Parser)]
-#[command(name = "memoswishd", version, about = concat!(env!("BRAND_EN_PRODUCT"), " (", env!("BRAND_ZH_PRODUCT"), ") server: HTTP API + embedded MCP server"))]
+#[command(name = "memoswishd", version, about = concat!(env!("BRAND_EN_PRODUCT"), " server: HTTP API + embedded MCP server"))]
 struct Cli {
     /// 配置文件路径（TOML）。
     #[arg(short, long, env = "MEMOSWISH_CONFIG", hide_env_values = true, global = true)]
