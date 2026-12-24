@@ -26,12 +26,12 @@
       "owner": "release-maintainers",
       "reason": "SQLx 0.8.6 constrains libsqlite3-sys to 0.30.x, below the 0.39.0 SQLite fix. SQLx 0.9.1 permits the fix and requires Rust 1.94. Untrusted APKG collections reject sidecar entries and WAL headers and are deserialized into private read-only immutable memory. Operator-managed databases and backup restores are trusted file inputs.",
       "created_at": "2026-11-11T00:00:00Z",
-      "review_by": "2026-12-31",
-      "expires_at": "2026-12-31T00:00:00Z",
+      "review_by": "2027-01-24",
+      "expires_at": "2027-01-24T00:00:00Z",
       "review": {
-        "at": "2026-12-01T09:25:17Z",
+        "at": "2026-12-24T10:00:00Z",
         "by": "Dependency maintainer",
-        "evidence": "RustSec fixes bundled SQLite in libsqlite3-sys 0.39.0 (Rust 1.88); GHSA identifies SQLite 3.54.0. The locked 0.30.1 bundles 3.46.0 and has sole parent sqlx-sqlite 0.8.6 (^0.30.1). The 1.86-compatible 0.9.0-alpha.1 excludes >=0.36; 0.9.1 allows the fix on Rust 1.94. Rechecked apkg/archive.rs sidecar rejection, collection.rs WAL-header rejection and private read-only in-memory deserialization, and apkg/tests.rs regressions."
+        "evidence": "Rechecked 2026-12-24. libsqlite3-sys bundles patched SQLite 3.54.0 from 0.39.0 (Rust 1.88); the locked 0.30.1 bundles 3.46.0 and its sole parent is still sqlx-sqlite 0.8.6, pinned to libsqlite3-sys ^0.30.1. Reaching the fix needs SQLx 0.9.1 (libsqlite3-sys >=0.30.1,<0.41.0), which raises the workspace MSRV to 1.94 against the pinned 1.88 and carries the 0.8->0.9 query-API break; deferred to a tracked SQLx upgrade. Re-verified apkg/archive.rs rejects -wal/-shm/-journal sidecars, apkg/collection.rs rejects WAL-format headers (file-format bytes != 1) and deserializes into a private read-only immutable in-memory database with no sibling WAL file, so CVE-2026-119375's WAL page-size disclosure is unreachable; apkg/tests.rs regressions pass in CI."
       },
       "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0459.html",
       "removal": "Adopt a verified Rust 1.88-compatible SQLx graph using patched bundled libsqlite3-sys >=0.39.0.",
@@ -68,12 +68,12 @@
       "owner": "release-maintainers",
       "reason": "RustSec classifies this advisory as informational (unmaintained) for all Chrono versions and identifies no vulnerable API. Keep the exact locked dependency graph pending review of UTC wire timestamps, both SQLx backends and upstream dependencies before replacing Chrono.",
       "created_at": "2026-11-25T00:00:00Z",
-      "review_by": "2026-12-31",
-      "expires_at": "2026-12-31T00:00:00Z",
+      "review_by": "2027-01-24",
+      "expires_at": "2027-01-24T00:00:00Z",
       "review": {
-        "at": "2026-12-01T09:25:17Z",
+        "at": "2026-12-24T10:00:00Z",
         "by": "Dependency maintainer",
-        "evidence": "RustSec still marks all Chrono versions unmaintained and lists no patch or vulnerable function. Matched all 16 direct parents of locked 0.4.45 via Cargo metadata. Rechecked RFC 3339 wire fields, SQLite/PostgreSQL bindings and OIDC time checks. Switching first-party code to time or Jiff would leave at least oauth2 5.0.0 and openidconnect 4.1.0 with mandatory Chrono edges. A follow-up review rechecked the updated lock: rmcp 3.12.0 makes chrono optional and this workspace disables rmcp default features, reducing the direct parent set to 15. The OIDC verification migration removed the oauth2, openidconnect and serde_with parents from the lock graph. The existing exclusive deadline applies."
+        "evidence": "Rechecked 2026-12-24. RustSec still marks all chrono versions unmaintained (informational) with no patched release and no vulnerable function; chrono 0.4.46 (2026-12-10) does not change this and upstream still marks chrono deprecated. Locked chrono 0.4.45 keeps its 12 direct parents per Cargo metadata (the memoswish crates, schemars and the four SQLx crates); SQLx and schemars pull chrono transitively, so first-party removal alone cannot drop it. Deferred pending an SQLx/schemars path off chrono. The existing 31-day exclusive deadline applies."
       },
       "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0543.html",
       "removal": "Remove Chrono from the all-features/all-targets graph after preserving timestamp contracts and storage compatibility, or remove the exception if RustSec withdraws the advisory.",
@@ -101,12 +101,12 @@
       "owner": "release-maintainers",
       "reason": "Redis 1.8.3 uses the 0.8 release line of xxhash-rust. The exact locked 0.8.19 and newer releases 0.8.20 and 0.8.21 retain BSL-1.0. Reviewed Boost text is included in the exact inventory; version changes require review.",
       "created_at": "2026-11-11T00:00:00Z",
-      "review_by": "2026-12-31",
-      "expires_at": "2026-12-31T00:00:00Z",
+      "review_by": "2027-01-24",
+      "expires_at": "2027-01-24T00:00:00Z",
       "review": {
-        "at": "2026-12-01T09:25:17Z",
+        "at": "2026-12-24T10:00:00Z",
         "by": "Dependency maintainer",
-        "evidence": "Cargo metadata shows redis 1.8.1 is the sole locked parent; the 1.8.3 manifest keeps the non-optional ^0.8 edge and 0.8.20/0.8.21 retain BSL-1.0. Matched the locked LICENSE SHA-256 c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566 to the inventory. In redis_limiter.rs the admission path uses Lua Script and SHA-256 keys; only redis calculate_value_digest calls XXH3. The current allowlist excludes BSL-1.0. A follow-up review verified that locked redis 1.8.3 is still the sole direct parent and xxhash-rust remains at 0.8.19."
+        "evidence": "Rechecked 2026-12-24. redis 1.8.3 is still the sole locked parent and keeps a non-optional xxhash-rust ^0.8 edge; 0.8.20/0.8.21 and redis 1.8.4/1.8.5 retain BSL-1.0, so no license change exists on the 0.8 line. Locked xxhash-rust stays 0.8.19 with its reviewed BSL-1.0 LICENSE (SHA-256 c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566). redis_limiter.rs uses Redis Lua Script and SHA-256 keys and never calls redis' XXH3 value digest. The allowlist still excludes BSL-1.0."
       },
       "upstream": "https://github.com/DoumanAsh/xxhash-rust",
       "removal": "Remove dependency or approve license globally after review",
@@ -134,12 +134,12 @@
       "owner": "release-maintainers",
       "reason": "Development-only cargo-fuzz runtime. Exact upstream package declares NCSA in addition to MIT OR Apache-2.0; LLVM source headers additionally retain Apache-2.0 WITH LLVM-exception.",
       "created_at": "2026-11-11T00:00:00Z",
-      "review_by": "2026-12-31",
-      "expires_at": "2026-12-31T00:00:00Z",
+      "review_by": "2027-01-24",
+      "expires_at": "2027-01-24T00:00:00Z",
       "review": {
-        "at": "2026-12-01T09:25:17Z",
+        "at": "2026-12-24T10:00:00Z",
         "by": "Dependency maintainer",
-        "evidence": "Latest crates.io release 0.4.13 declares (MIT OR Apache-2.0) AND NCSA. Cargo metadata shows sole direct parent memoswish-fuzz 0.0.0; the all-feature daemon runtime graph excludes it. Rechecked fuzz_target! harnesses, Rust license files and the supplemental LLVM notice (a47b42eb9f9b302167b4fc413e6c92798d65dd0b), including NCSA. The current allowlist excludes NCSA."
+        "evidence": "Rechecked 2026-12-24. libfuzzer-sys latest remains 0.4.13, declaring (MIT OR Apache-2.0) AND NCSA; sole parent memoswish-fuzz 0.0.0 is development-only and absent from the daemon runtime closure. Rust MIT/Apache and the LLVM Apache-with-exception and legacy NCSA texts are retained. The allowlist still excludes NCSA; the exception stays limited to =0.4.13."
       },
       "upstream": "https://github.com/rust-fuzz/libfuzzer/tree/719e4efb9b8857ebaa782ae59376c8cbb78fed0f",
       "removal": "Adopt a compatible libFuzzer runtime with a license expression fully covered by policy, or qualify an alternate harness that preserves the existing fuzz coverage and CI budget. Re-review before any version or tool change.",
