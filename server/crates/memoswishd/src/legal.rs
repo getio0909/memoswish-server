@@ -547,7 +547,7 @@ fn render_layout(
 <a href=\"#en\">English</a>\
 <a href=\"#zh\">简体中文</a>\
 </nav>\
-<h1>{brand_en} ({brand_zh}) — {en_title} / {zh_title}</h1>\
+<h1>{brand_en} — {en_title} / {zh_title}</h1>\
 <div class=\"notice\">\
 <strong>Instance policies (not legal advice) / 实例政策（不构成法律意见）</strong>\
 </div>\
@@ -563,8 +563,8 @@ fn render_layout(
 </header>\
 {body}\
 <footer>\
-<p>{brand_en} ({brand_zh}) software is licensed under Apache-2.0.</p>\
-<p>{brand_en}（{brand_zh}）软件按 Apache-2.0 授权。</p>\
+<p>{brand_en} software is licensed under Apache-2.0.</p>\
+<p>{brand_zh} 软件按 Apache-2.0 授权。</p>\
 </footer>\
 </main>\
 </body>\

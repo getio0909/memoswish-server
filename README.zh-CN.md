@@ -1,6 +1,6 @@
 [English](README.md)
 
-# 忆刷服务端 Memoswish Server
+# Memoswish 服务端
 
 [![CI](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml/badge.svg)](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -8,7 +8,7 @@
 
 官网与文档：<https://getio0909.github.io/memoswish-website/zh-cn/>
 
-忆刷（Memoswish）是一款单一的 Apache-2.0 开源滑动闪卡微学习应用，持续公开开发，本仓库是它的 Rust 服务端镜像。服务端提供应用用到的 HTTP API，用 FSRS 生成复习信息流，也支持导入 Anki 卡组和忆刷 DeckPack。MCP 客户端可以通过 stdio 或 Streamable HTTP 管理学习内容。默认使用 SQLite 和本地资产存储；换一种部署方式，也可以用 PostgreSQL 和兼容 S3 的存储。
+Memoswish 是一款单一的 Apache-2.0 开源滑动闪卡微学习应用，持续公开开发，本仓库是它的 Rust 服务端镜像。服务端提供应用用到的 HTTP API，用 FSRS 生成复习信息流，也支持导入 Anki 卡组和 Memoswish DeckPack。MCP 客户端可以通过 stdio 或 Streamable HTTP 管理学习内容。默认使用 SQLite 和本地资产存储；换一种部署方式，也可以用 PostgreSQL 和兼容 S3 的存储。
 
 ## 下载发行版
 
@@ -43,7 +43,7 @@ make run-server
 curl --fail http://127.0.0.1:8787/v1/server-info
 ```
 
-用[忆刷客户端](https://github.com/getio0909/memoswish-app)（或从[完整主仓库](https://github.com/getio0909/memoswish)构建）连接服务端。如果要从本地 MCP 客户端启动服务端，可以用 `make mcp-stdio`。
+用 [Memoswish 客户端](https://github.com/getio0909/memoswish-app)（或从[完整主仓库](https://github.com/getio0909/memoswish)构建）连接服务端。如果要从本地 MCP 客户端启动服务端，可以用 `make mcp-stdio`。
 
 ## 配置
 
