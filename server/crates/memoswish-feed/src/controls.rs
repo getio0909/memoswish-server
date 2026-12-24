@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use crate::FeedService;
-use crate::engine::is_due;
+use crate::engine::awaits_review;
 use memoswish_core::{CoreResult, Principal};
 use memoswish_protocol::*;
 impl FeedService {
@@ -37,6 +37,7 @@ impl FeedService {
             .map(|control| (control.deck_id.clone(), control))
             .collect();
         let now = self.now();
+        let learner = self.for_learner(p).await?;
         let mut counts = HashMap::<String, (u32, u32, u32)>::new();
         self.repo
             .visit_feed_metadata(&p.tenant_id, &p.user_id, None, &mut |metadata| {
@@ -47,7 +48,9 @@ impl FeedService {
                 let (total, due, fresh) = counts.entry(metadata.deck_id).or_default();
                 *total += 1;
                 match &metadata.memory {
-                    Some(memory) if memory.reps > 0 => *due += u32::from(is_due(memory, now)),
+                    Some(memory) if memory.reps > 0 => {
+                        *due += u32::from(awaits_review(memory, now, learner.scheduler()))
+                    }
                     _ => *fresh += 1,
                 }
                 Ok(())

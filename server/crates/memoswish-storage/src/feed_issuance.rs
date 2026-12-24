@@ -149,7 +149,7 @@ macro_rules! feed_issuance_impl {
                 let context = if q.is_discover() {
                     serde_json::to_string(&("community", &q.deck_id, q.limit, "discover"))
                 } else if q.is_study() {
-                    serde_json::to_string(&("study", &q.deck_id, q.limit))
+                    serde_json::to_string(&(if q.is_practice() { "practice" } else { "study" }, &q.deck_id, q.limit))
                 } else if mixed {
                     serde_json::to_string(&("community", &q.deck_id, q.limit))
                 } else {

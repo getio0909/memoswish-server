@@ -153,6 +153,12 @@ impl Fsrs {
         fsrs::current_retrievability(state, elapsed_days.max(0.0) as f32, self.decay) as f64
     }
 
+    /// 可提取率降到 `retention` 所需的天数，即 [`Self::retrievability`] 的反函数。
+    pub fn days_until(&self, retention: f64, stability: f64) -> f64 {
+        let exponent = -1.0 / f64::from(self.decay);
+        stability.max(0.0) * (retention.powf(exponent) - 1.0) / (0.9_f64.powf(exponent) - 1.0)
+    }
+
     /// 评分后的新记忆状态。`previous = None` 表示首次学习；`elapsed_days` 为距上次复习的天数。
     pub fn review(&self, previous: Option<Memory>, elapsed_days: f64, rating: Rating) -> CoreResult<Review> {
         let prev =
@@ -199,6 +205,18 @@ mod tests {
         assert!((f.retrievability(0.0, 10.0) - 1.0).abs() < 1e-6);
         assert!(f.retrievability(5.0, 10.0) > f.retrievability(30.0, 10.0));
         assert_eq!(f.retrievability(1.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn days_until_inverts_retrievability() {
+        let f = Fsrs::default();
+        for stability in [0.2, 3.0, 400.0] {
+            for retention in [0.7, 0.9, 0.97] {
+                let days = f.days_until(retention, stability);
+                assert!((f.retrievability(days, stability) - retention).abs() < 1e-4, "{retention} {stability}");
+            }
+        }
+        assert_eq!(f.days_until(0.9, 0.0), 0.0);
     }
 
     #[test]

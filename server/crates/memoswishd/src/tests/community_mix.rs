@@ -129,7 +129,17 @@ async fn discover(app: &Router, state: &AppState) {
     let own = page(app, token, "/v1/feed?mode=study&limit=2", "en").await;
     assert_eq!(own["items"].as_array().unwrap().len(), 1);
     assert_eq!(own["items"][0]["card"]["id"], "discover-card");
+    let progress = json!({"due": 0, "new": 0, "practice": 0});
+    assert_eq!(own["progress"], progress);
+    let next = format!(
+        "/v1/feed?mode=study&limit=2&session_id={}&cursor={}",
+        own["session_id"].as_str().unwrap(),
+        own["next_cursor"].as_str().unwrap()
+    );
+    let finished = page(app, token, &next, "en").await;
+    assert_eq!((&finished["items"], &finished["progress"]), (&json!([]), &progress));
     for invalid in [
+        "/v1/feed?mode=practice&include_community=true",
         "/v1/feed?mode=discover",
         "/v1/feed?mode=discover&include_community=true&deck_id=discover-own",
         "/v1/feed?mode=study&include_community=true",

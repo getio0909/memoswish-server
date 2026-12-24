@@ -45,10 +45,10 @@ impl Ord for Priority {
 }
 
 #[derive(Default)]
-struct RankedPool(BTreeMap<Priority, FeedCardMetadata>);
+pub(crate) struct RankedPool(BTreeMap<Priority, FeedCardMetadata>);
 
 impl RankedPool {
-    fn offer(&mut self, metadata: &FeedCardMetadata, urgency: f64, reviewed: DateTime<Utc>, cap: usize) {
+    pub(crate) fn offer(&mut self, metadata: &FeedCardMetadata, urgency: f64, reviewed: DateTime<Utc>, cap: usize) {
         let key = Priority { urgency, reviewed, created: metadata.created_at, id: metadata.card_id.clone() };
         if self.0.len() == cap && self.0.last_key_value().is_some_and(|(last, _)| &key >= last) {
             return;
@@ -59,12 +59,12 @@ impl RankedPool {
         }
     }
 
-    fn into_metadata(self) -> Vec<FeedCardMetadata> {
+    pub(crate) fn into_metadata(self) -> Vec<FeedCardMetadata> {
         self.0.into_values().collect()
     }
 }
 
-fn is_unseen(metadata: &FeedCardMetadata) -> bool {
+pub(crate) fn is_unseen(metadata: &FeedCardMetadata) -> bool {
     metadata.last_issued_seq == 0 && metadata.memory.as_ref().is_none_or(|memory| memory.reps == 0)
 }
 
@@ -125,8 +125,7 @@ impl CandidateSet {
                 let r = m.last_review.map_or(0.0, |review| fsrs.retrievability(days_between(review, now), m.stability));
                 (m, r)
             });
-            let is_due =
-                reviewed.is_some_and(|(m, r)| m.due.is_some_and(|due| due <= now) || r < fsrs.desired_retention);
+            let is_due = reviewed.is_some_and(|(m, _)| crate::engine::is_due(m, now, fsrs));
             // 混排页优先在完整到期集合内选最久未发的卡；旧页对所有候选沿用同一公平顺序。
             let deferred = due_first && !is_due;
             if fairness.as_ref().is_none_or(|(old_deferred, old)| {

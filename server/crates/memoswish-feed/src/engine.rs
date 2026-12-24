@@ -157,9 +157,37 @@ pub(crate) fn days_between(a: DateTime<Utc>, b: DateTime<Utc>) -> f64 {
     (b - a).num_milliseconds() as f64 / 86_400_000.0
 }
 
-/// 统计与学习清单共用的到期口径。
-pub(crate) fn is_due(memory: &MemoryState, now: DateTime<Utc>) -> bool {
-    memory.reps > 0 && memory.due.is_some_and(|due| due <= now)
+/// 单精度遗忘曲线的误差余量，避免卡片在到期时刻前后来回变化。
+const RETENTION_MARGIN: f64 = 1e-4;
+
+/// 卡片何时到期：排定的时间，或可提取率降到学习者目标以下的时间，取较早者。
+pub(crate) fn due_at(memory: &MemoryState, fsrs: &Fsrs) -> Option<DateTime<Utc>> {
+    let days = fsrs.days_until(fsrs.desired_retention - RETENTION_MARGIN, memory.stability);
+    let faded = memory
+        .last_review
+        .zip(Duration::try_milliseconds((days * 86_400_000.0).ceil() as i64))
+        .and_then(|(last, rest)| last.checked_add_signed(rest));
+    memory.due.into_iter().chain(faded).min()
+}
+
+/// 按记忆模型判断是否到期。学习者提高目标保持率后，低于新目标的卡片也算到期。
+pub(crate) fn is_due(memory: &MemoryState, now: DateTime<Utc>, fsrs: &Fsrs) -> bool {
+    memory.reps > 0 && (memory.last_review.is_none() || due_at(memory, fsrs).is_some_and(|due| due <= now))
+}
+
+/// 超过这段时间后只按记忆模型的到期时间安排，避免升级后突然涌入旧的失误卡。
+const RELEARN_WINDOW_HOURS: i64 = 12;
+
+/// 不久前没记住、还要在学习队列里再出现的卡片。
+pub(crate) fn needs_relearning(memory: &MemoryState, now: DateTime<Utc>) -> bool {
+    memory.reps > 0
+        && memory.last_rating == Some(1)
+        && memory.last_review.is_some_and(|last| now - last < Duration::hours(RELEARN_WINDOW_HOURS))
+}
+
+/// 统计、学习清单和未来到期的计数口径，与学习队列现在会给出的复习卡一致。
+pub(crate) fn awaits_review(memory: &MemoryState, now: DateTime<Utc>, fsrs: &Fsrs) -> bool {
+    needs_relearning(memory, now) || is_due(memory, now, fsrs)
 }
 
 /// 计算候选卡片与上一张卡片的主题连续性得分：
@@ -302,7 +330,28 @@ impl FeedService {
         &self.cfg
     }
 
-    fn retrievability(&self, m: &MemoryState, now: DateTime<Utc>) -> f64 {
+    pub(crate) fn repo(&self) -> &dyn Repository {
+        self.repo.as_ref()
+    }
+
+    pub(crate) fn scheduler(&self) -> &Fsrs {
+        &self.fsrs
+    }
+
+    /// 采用学习者自己的目标保持率；统计与投放据此得出相同的到期数。
+    pub(crate) async fn for_learner(&self, p: &Principal) -> CoreResult<Self> {
+        let desired = self.repo.desired_retention(&p.tenant_id, &p.user_id).await?;
+        self.with_retention(desired.unwrap_or(self.cfg.desired_retention))
+    }
+
+    fn with_retention(&self, desired_retention: f64) -> CoreResult<Self> {
+        let mut effective = self.clone();
+        effective.cfg.desired_retention = desired_retention;
+        effective.fsrs = Fsrs::new(&self.cfg.fsrs_parameters, desired_retention)?;
+        Ok(effective)
+    }
+
+    pub(crate) fn retrievability(&self, m: &MemoryState, now: DateTime<Utc>) -> f64 {
         match m.last_review {
             Some(t) => self.fsrs.retrievability(days_between(t, now), m.stability),
             None => 0.0,
@@ -326,12 +375,12 @@ impl FeedService {
             Some("discover") if q.include_community != Some(true) || q.deck_id.is_some() => {
                 return Err(CoreError::invalid("discover browses the whole community and requires include_community"));
             }
-            Some("study") if q.include_community == Some(true) => {
+            Some("study" | "practice") if q.include_community == Some(true) => {
                 return Err(CoreError::invalid(
                     "study only holds the learner's own cards; use discover for the community",
                 ));
             }
-            None | Some("learning" | "study" | "discover") => {}
+            None | Some("learning" | "study" | "practice" | "discover") => {}
             Some(_) => return Err(CoreError::invalid("unknown feed mode")),
         }
         // 在借用数据库连接前排队，跨重算和提交持有同一学习者 guard。
@@ -359,9 +408,7 @@ impl FeedService {
                 FeedIssuanceOutcome::Ready(state) => state,
                 FeedIssuanceOutcome::Retry(cause) => return Ok(FeedIssuanceOutcome::Retry(cause)),
             };
-            let mut effective = self.clone();
-            effective.cfg.desired_retention = state.desired_retention.unwrap_or(self.cfg.desired_retention);
-            effective.fsrs = Fsrs::new(&self.cfg.fsrs_parameters, effective.cfg.desired_retention)?;
+            let effective = self.with_retention(state.desired_retention.unwrap_or(self.cfg.desired_retention))?;
             let mut configuration = effective.cfg.clone();
             configuration.fsrs_parameters = effective.fsrs.parameters().to_vec();
             let policy = memoswish_core::repo::DeliveryPolicy::new(
@@ -382,6 +429,11 @@ impl FeedService {
                 let mut session = state.session.clone();
                 session.updated_at = now;
                 (self.feed_page(&session, vec![], now), session, 0)
+            } else if q.is_study() {
+                let (page, session) =
+                    effective.study_page(p, q, state.session.clone(), state.new_card_allowance, now).await?;
+                let issued = page.items.len();
+                (page, session, issued)
             } else {
                 effective
                     .generate_page(p, q, state.session.clone(), state.new_card_allowance, now, q.is_negotiated())
@@ -562,17 +614,19 @@ impl FeedService {
             session.next_slot += 1;
             session.recent_card_ids.push(card.id.clone());
         }
-        let cap = self.cfg.recent_window.max(50);
-        if session.recent_card_ids.len() > cap {
-            let drop = session.recent_card_ids.len() - cap;
-            session.recent_card_ids.drain(..drop);
-        }
-        session.updated_at = now;
+        self.close_page(&mut session, now);
         let page = self.feed_page(&session, items, now);
         Ok((page, session, candidates.due.len()))
     }
 
-    fn feed_page(&self, session: &FeedSession, items: Vec<FeedItem>, now: DateTime<Utc>) -> FeedPage {
+    pub(crate) fn close_page(&self, session: &mut FeedSession, now: DateTime<Utc>) {
+        let cap = self.cfg.recent_window.max(50);
+        let excess = session.recent_card_ids.len().saturating_sub(cap);
+        session.recent_card_ids.drain(..excess);
+        session.updated_at = now;
+    }
+
+    pub(crate) fn feed_page(&self, session: &FeedSession, items: Vec<FeedItem>, now: DateTime<Utc>) -> FeedPage {
         let entries = items
             .iter()
             .enumerate()
@@ -596,6 +650,7 @@ impl FeedService {
                 expires_at: None,
             },
             generated_at: now,
+            progress: None,
         }
     }
 
@@ -640,6 +695,8 @@ impl FeedService {
         if batch.events.len() > MAX_FEEDBACK_BATCH {
             return Err(CoreError::invalid(format!("at most {MAX_FEEDBACK_BATCH} events per batch")));
         }
+        // 每次上传都会重新取手机时间；比服务器快时按差值校正，否则这些复习只会记录、不会排期。
+        let clock_ahead = (batch.sent_at - now).max(Duration::zero());
         let mut ack = FeedbackAck::default();
         let mut events: Vec<_> = batch.events.iter().collect();
         events.sort_by_key(|e| (e.shown_at, &e.event_id));
@@ -731,7 +788,7 @@ impl FeedService {
                     last_rating: None,
                 });
                 let mut application =
-                    crate::learning_policy::application(e, now, state.last_review, outcome, signals, fsrs);
+                    crate::learning_policy::application(e, now, clock_ahead, state.last_review, outcome, signals, fsrs);
                 if legacy_signals {
                     application.signal_version = "implicit-signals-v1".into();
                 }
@@ -837,6 +894,7 @@ impl FeedService {
             average_retrievability: 0.0,
         };
         let mut retrievability = 0.0;
+        let learner = self.for_learner(p).await?;
         #[cfg(test)]
         if let Some(gate) = &self.stats_gate {
             gate.wait().await;
@@ -862,7 +920,7 @@ impl FeedService {
                     }
                     stats.seen_cards += 1;
                     retrievability += self.retrievability(&memory, now);
-                    stats.due_cards += u32::from(studyable && is_due(&memory, now));
+                    stats.due_cards += u32::from(studyable && awaits_review(&memory, now, &learner.fsrs));
                 }
                 Ok(())
             })
@@ -895,13 +953,17 @@ impl FeedService {
         let counts = self.repo.review_days(&p.tenant_id, &p.user_id, deck_id, since, offset).await?;
         let count_on = |date: chrono::NaiveDate| counts.get(&date.to_string()).copied().unwrap_or(0);
 
+        let learner = self.for_learner(p).await?;
         let mut upcoming = [0_u32; UPCOMING_DAYS];
         self.repo
             .visit_feed_metadata(&p.tenant_id, &p.user_id, deck_id, &mut |metadata| {
                 if metadata.suspended || (deck_id.is_none() && metadata.deck_excluded) {
                     return Ok(());
                 }
-                let Some(due) = metadata.memory.filter(|m| m.reps > 0).and_then(|m| m.due) else { return Ok(()) };
+                let Some(memory) = metadata.memory.filter(|m| m.reps > 0) else { return Ok(()) };
+                let due =
+                    if awaits_review(&memory, now, &learner.fsrs) { Some(now) } else { due_at(&memory, &learner.fsrs) };
+                let Some(due) = due else { return Ok(()) };
                 let ahead = ((due + offset_duration).date_naive() - today).num_days().max(0);
                 if let Some(count) = usize::try_from(ahead).ok().and_then(|day| upcoming.get_mut(day)) {
                     *count += 1;

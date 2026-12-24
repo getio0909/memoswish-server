@@ -469,6 +469,10 @@ pub trait FeedCandidateRepo: Send + Sync {
         since: DateTime<Utc>,
         utc_offset_minutes: i32,
     ) -> CoreResult<std::collections::BTreeMap<String, u32>>;
+    /// 学习者自己设置的目标保持率；没有设置时为空。
+    async fn desired_retention(&self, tenant_id: &str, user_id: &str) -> CoreResult<Option<f64>>;
+    /// 会话最近发出、最后一次投递还没有收到反馈的卡片。
+    async fn unanswered_cards(&self, session: &FeedSession) -> CoreResult<std::collections::HashSet<String>>;
     /// 一次分组聚合返回各卡组的已发布卡数，口径与 `feed_summary().total_cards` 相同；无已发布卡的卡组不出现。
     async fn published_card_counts(&self, tenant_id: &str) -> CoreResult<std::collections::HashMap<String, u32>>;
     /// 既有响应为未分页数组，完整返回并按最近复习时间倒序排列。

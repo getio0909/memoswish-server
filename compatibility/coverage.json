@@ -185,6 +185,7 @@
     "StudyDeckCommand": "server/crates/memoswish-protocol/src/learning_controls.rs",
     "StudyDeckControl": "server/crates/memoswish-protocol/src/learning_controls.rs",
     "StudyList": "server/crates/memoswish-protocol/src/learning_controls.rs",
+    "StudyProgress": "server/crates/memoswish-protocol/src/feed.rs",
     "SwipeDirection": "server/crates/memoswish-protocol/src/feedback.rs",
     "TransferOwnershipRequest": "server/crates/memoswish-protocol/src/lifecycle.rs",
     "TtsAttachmentReceipt": "server/crates/memoswish-protocol/src/tts.rs",

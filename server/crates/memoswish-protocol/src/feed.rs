@@ -74,6 +74,23 @@ pub struct FeedPage {
     pub next_cursor: String,
     pub prefetch: PrefetchManifest,
     pub generated_at: DateTime<Utc>,
+    /// 本页之后还有多少可学，只在 study 与 practice 模式返回（2.39）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<StudyProgress>,
+}
+
+/// 学习进度（2.39）。不含本页的卡片，也不含已发出但尚未收到反馈的卡片。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StudyProgress {
+    /// 到期的卡片，包括刚才没记住、稍后会再出现的卡片。
+    pub due: u32,
+    /// 今天还能学的新卡，已按每日上限计算。
+    pub new: u32,
+    /// 尚未到期、可以用 practice 模式多练的卡片。
+    pub practice: u32,
+    /// 其余卡片中最早的到期时间。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_due_at: Option<DateTime<Utc>>,
 }
 
 /// `GET /v1/feed` 查询参数。
@@ -85,7 +102,7 @@ pub struct FeedQuery {
     /// 混排中新发现的卡组优先采用此界面语言。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_community_language: Option<String>,
-    /// preview 返回不可学习的预览页，缺省为普通学习页。study 只含本人的卡片，到期的先学，不能与 include_community 同时使用（2.38）。discover 只浏览社区卡片，须与 include_community 同时使用，不投放本人的卡片，也不产生复习（2.38）。
+    /// preview 返回不可学习的预览页，缺省为普通学习页。study 只含本人的卡片，到期的先学，2.39 起学完返回空页；practice 把未到期的卡片各练一遍（2.39）；两者不能与 include_community 同时使用（2.38）。discover 只浏览社区卡片，须与 include_community 同时使用，不投放本人的卡片，也不产生复习（2.38）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     /// 客户端会话 ID；为空时服务端新建会话。
@@ -111,9 +128,14 @@ impl FeedQuery {
         self.mode.as_deref() == Some("discover")
     }
 
-    /// 只学本人的卡片，先复习到期的。
+    /// 只学本人的卡片，学完即止。
     pub fn is_study(&self) -> bool {
-        self.mode.as_deref() == Some("study")
+        self.mode.as_deref() == Some("study") || self.is_practice()
+    }
+
+    /// 提前练习尚未到期的卡片。
+    pub fn is_practice(&self) -> bool {
+        self.mode.as_deref() == Some("practice")
     }
 
     /// 新式会话：到期优先，续页须带 cursor，反馈须带投递 ID。
