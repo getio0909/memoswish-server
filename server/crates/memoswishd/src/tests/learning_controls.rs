@@ -20,7 +20,7 @@ async fn p33_learning_controls_http_replay_restart_and_negative_commands() {
     let state = AppState::build(cfg.clone()).await.unwrap();
     let app = crate::auth_defenses::test_router(state.clone());
     let prefs = get(&app, "/v1/learning/preferences").await.1;
-    assert_eq!(prefs, json!({"revision":0,"effective_retention":0.9}));
+    assert_eq!(prefs, json!({"revision":0,"effective_retention":0.9,"new_cards_today":0}));
     let malformed = "/v1/learning/cards/%FF/control";
     let (status, error) = get(&app, malformed).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -85,7 +85,10 @@ async fn p33_learning_controls_http_replay_restart_and_negative_commands() {
     let state = AppState::build(cfg).await.unwrap();
     let app = crate::auth_defenses::test_router(state.clone());
     assert_eq!(get(&app, &path).await.1, control);
-    assert_eq!(get(&app, "/v1/learning/preferences").await.1, prefs);
+    let restarted = get(&app, "/v1/learning/preferences").await.1;
+    for field in ["revision", "desired_retention", "effective_retention"] {
+        assert_eq!(restarted[field], prefs[field]);
+    }
     let resumed = command(&app, &path, json!({"expected_revision":1,"action":"resume"}), StatusCode::OK).await;
     assert_eq!(resumed["suspended"], false);
     assert!(resumed.get("buried_until").is_none());
@@ -102,7 +105,9 @@ async fn p33_learning_controls_http_replay_restart_and_negative_commands() {
         StatusCode::OK,
     )
     .await;
-    assert_eq!(reset, json!({"revision":2,"effective_retention":0.9}));
+    assert_eq!((&reset["revision"], &reset["effective_retention"]), (&json!(2), &json!(0.9)));
+    assert!(reset.get("desired_retention").is_none());
+    assert!(reset["new_cards_today"].is_u64());
     state.services.operations.close();
     state.services.operations.wait().await;
     drop(app);

@@ -135,7 +135,20 @@ async fn compatibility_legacy_export_whitelists_and_excludes_credentials() {
         ("feedback_events", &["user_id", "session_id", "rating", "body", "received_at", "application_provenance"]),
         ("feed_sessions", &["id", "user_id", "next_slot", "recent_card_ids", "created_at", "updated_at"]),
         ("feed_deliveries", &["user_id", "session_id", "slot", "delivery_id", "body"]),
-        ("learner_preferences", &["user_id", "desired_retention", "revision", "epoch", "issuance_seq"]),
+        (
+            "learner_preferences",
+            &[
+                "user_id",
+                "desired_retention",
+                "revision",
+                "epoch",
+                "issuance_seq",
+                "new_cards_per_day",
+                "utc_offset_minutes",
+                "new_cards_day",
+                "new_cards_issued",
+            ],
+        ),
         (
             "learner_card_controls",
             &["user_id", "card_id", "suspended", "buried_until_ms", "revision", "last_issued_seq"],

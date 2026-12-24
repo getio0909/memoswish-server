@@ -1,6 +1,6 @@
 //! 双连接共享验收：幂等、跨租户预算、不可重发、结算回滚、过期和升级。
 use memoswish_core::{CoreError, Principal, explanations::*, repo::*};
-use memoswish_protocol::{Card, ExplainDisposition};
+use memoswish_protocol::{Card, ExplainDisposition, ExplainRequest, ExplainTask};
 
 pub(crate) fn policy() -> ExplanationPolicy {
     ExplanationPolicy {
@@ -119,8 +119,14 @@ async fn handoff(repo: &impl Repository, other: &impl Repository) {
         repo.admit_explanation(&p, &admission(&card, key, &policy, None)).await.unwrap();
     }
     assert!(mine(other.handed_off_explanations(100).await.unwrap()).is_empty());
-    assert!(!repo.hand_off_explanation(&p, "missing", None, None).await.unwrap());
-    assert!(repo.hand_off_explanation(&p, "handoff", Some("why?"), Some("en")).await.unwrap());
+    assert!(!repo.hand_off_explanation(&p, "missing", &ExplainRequest::default()).await.unwrap());
+    let asked = ExplainRequest {
+        question: Some("why?".into()),
+        locale: Some("en".into()),
+        task: Some(ExplainTask::CheckSentence),
+        ..Default::default()
+    };
+    assert!(repo.hand_off_explanation(&p, "handoff", &asked).await.unwrap());
     let handoffs = mine(other.handed_off_explanations(100).await.unwrap());
     assert_eq!(handoffs.len(), 1);
     let handoff = &handoffs[0];
@@ -128,6 +134,7 @@ async fn handoff(repo: &impl Repository, other: &impl Repository) {
     assert_eq!(handoff.card_id, card.id);
     assert_eq!(handoff.question.as_deref(), Some("why?"));
     assert_eq!(handoff.locale.as_deref(), Some("en"));
+    assert_eq!(handoff.task, Some(ExplainTask::CheckSentence));
     assert_eq!(handoff.authority.principal().tenant_id, p.tenant_id);
     let mut after = None;
     loop {
@@ -147,10 +154,10 @@ async fn handoff(repo: &impl Repository, other: &impl Repository) {
         tokio::join!(repo.begin_explanation_attempt(&p, "handoff"), other.begin_explanation_attempt(&p, "handoff"));
     assert_eq!(u8::from(first.unwrap()) + u8::from(second.unwrap()), 1);
     assert!(mine(other.handed_off_explanations(100).await.unwrap()).is_empty());
-    assert!(!repo.hand_off_explanation(&p, "handoff", None, None).await.unwrap());
+    assert!(!repo.hand_off_explanation(&p, "handoff", &ExplainRequest::default()).await.unwrap());
     // 确定无法执行的交接被撤下后不再出现在领取页。
     repo.admit_explanation(&p, &admission(&card, "withdrawn", &policy, None)).await.unwrap();
-    assert!(repo.hand_off_explanation(&p, "withdrawn", None, None).await.unwrap());
+    assert!(repo.hand_off_explanation(&p, "withdrawn", &ExplainRequest::default()).await.unwrap());
     let queued = mine(other.handed_off_explanations(100).await.unwrap());
     assert_eq!(queued.len(), 1);
     other.withdraw_explanation_handoff(&p.tenant_id, &queued[0].operation_id).await.unwrap();

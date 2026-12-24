@@ -24,7 +24,7 @@ use memoswish_feed::FeedService;
 use memoswish_media::{BgmAssignment, BgmMatch, BgmQuery, MediaService, SynthesizeOptions};
 use memoswish_protocol::{
     Card, CardExplanation, Deck, DeckPack, ExplainRequest, FeedPage, FeedQuery, FeedbackAck, FeedbackBatch,
-    LearningStats,
+    LearningActivity, LearningActivityQuery, LearningStats,
 };
 
 /// 由 daemon 组装、供传输适配器共享的应用服务。
@@ -443,6 +443,14 @@ impl Services {
 
     pub async fn stats(&self, p: &Principal) -> CoreResult<LearningStats> {
         self.feed.stats(p).await
+    }
+
+    pub async fn learning_activity(
+        &self,
+        p: &Principal,
+        query: &LearningActivityQuery,
+    ) -> CoreResult<LearningActivity> {
+        self.feed.learning_activity(p, query).await
     }
 
     pub async fn stats_for_deck(&self, p: &Principal, deck_id: Option<&str>) -> CoreResult<LearningStats> {

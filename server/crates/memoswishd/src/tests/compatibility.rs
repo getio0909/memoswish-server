@@ -222,7 +222,7 @@ async fn wire(minor: u64) {
         let inputs: Value = if let Ok(path) = crate::test_environment::var("MEMOSWISH_COMPAT_REQUESTS") {
             serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap()[&id].clone()
         } else {
-            json!({"retention": memoswish_protocol::RetentionCommand {expected_revision:0,desired_retention:Some(Some(0.85))}, "card-control": memoswish_protocol::CardControlCommand {expected_revision:0,action:memoswish_protocol::CardControlAction::Bury}})
+            json!({"retention": memoswish_protocol::RetentionCommand {expected_revision:0,desired_retention:Some(Some(0.85)), ..Default::default()}, "card-control": memoswish_protocol::CardControlCommand {expected_revision:0,action:memoswish_protocol::CardControlAction::Bury}})
         };
         let (status, _, bytes) = send(&app, post_json("/v1/learning/preferences", &inputs["retention"], None)).await;
         assert_eq!(status, StatusCode::OK);

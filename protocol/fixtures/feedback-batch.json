@@ -24,6 +24,7 @@
       "long_pressed": false,
       "loop_count": 0,
       "muted": false,
+      "recall_failed": true,
       "shown_at": "2026-09-21T16:13:36Z",
       "slot": 1,
       "swipe_direction": "next",

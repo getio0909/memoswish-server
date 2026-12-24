@@ -24,6 +24,34 @@
         "string",
         "null"
       ]
+    },
+    "task": {
+      "description": "学习任务；省略时为解释卡片（2.37）。",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExplainTask"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "ExplainTask": {
+      "description": "服务端可执行的学习任务，共用解释的同意、预算与请求身份。",
+      "oneOf": [
+        {
+          "description": "用卡片中的词或句型给出更多例句，例句放在 `key_points`。",
+          "type": "string",
+          "const": "more_examples"
+        },
+        {
+          "description": "检查 `question` 中学习者写的句子，修改建议放在 `key_points`。",
+          "type": "string",
+          "const": "check_sentence"
+        }
+      ]
     }
   }
 }

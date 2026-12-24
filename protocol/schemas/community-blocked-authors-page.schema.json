@@ -9,6 +9,13 @@
         "null"
       ]
     },
+    "pseudonyms": {
+      "description": "仍有公开卡组的作者笔名，以公开作者 ID 为键（2.37）。",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "public_author_ids": {
       "type": "array",
       "items": {

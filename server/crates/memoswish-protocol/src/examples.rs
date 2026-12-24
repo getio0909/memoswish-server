@@ -291,6 +291,7 @@ pub fn sample_feedback_batch() -> FeedbackBatch {
                 double_tapped: true,
                 long_pressed: false,
                 muted: false,
+                recall_failed: false,
             },
             ImplicitFeedback {
                 delivery_id: None,
@@ -306,6 +307,7 @@ pub fn sample_feedback_batch() -> FeedbackBatch {
                 double_tapped: false,
                 long_pressed: false,
                 muted: false,
+                recall_failed: true,
             },
         ],
     }
@@ -382,6 +384,17 @@ pub fn sample_learning_stats() -> LearningStats {
         starred_cards: 4,
         average_retrievability: 0.88,
         total_exposures: 42,
+    }
+}
+
+/// 示例学习动态。
+pub fn sample_learning_activity() -> LearningActivity {
+    let day = |date: &str, count| DailyCount { date: date.into(), count };
+    LearningActivity {
+        today: "2026-12-24".into(),
+        streak_days: 2,
+        reviews: vec![day("2026-12-22", 0), day("2026-12-23", 18), day("2026-12-24", 6)],
+        upcoming: vec![day("2026-12-24", 3), day("2026-12-25", 5)],
     }
 }
 
@@ -493,11 +506,29 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
     vec![
         (
             "learner-preferences",
-            v(LearnerPreferences { revision: 1, desired_retention: Some(0.85), effective_retention: 0.85 }),
+            v(LearnerPreferences {
+                revision: 1,
+                desired_retention: Some(0.85),
+                effective_retention: 0.85,
+                recommended_retention: Some(0.88),
+                new_cards_per_day: Some(20),
+                new_cards_today: Some(8),
+            }),
         ),
-        ("retention-command", v(RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.85)) })),
-        ("retention-command-absent", v(RetentionCommand { expected_revision: 0, desired_retention: None })),
-        ("retention-command-reset", v(RetentionCommand { expected_revision: 0, desired_retention: Some(None) })),
+        (
+            "retention-command",
+            v(RetentionCommand {
+                expected_revision: 0,
+                desired_retention: Some(Some(0.85)),
+                new_cards_per_day: Some(Some(20)),
+                utc_offset_minutes: Some(480),
+            }),
+        ),
+        ("retention-command-absent", v(RetentionCommand::default())),
+        (
+            "retention-command-reset",
+            v(RetentionCommand { desired_retention: Some(None), new_cards_per_day: Some(None), ..Default::default() }),
+        ),
         ("card-control-command", v(CardControlCommand { expected_revision: 0, action: CardControlAction::Bury })),
         (
             "learner-card-control",
@@ -506,6 +537,7 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 revision: 1,
                 suspended: false,
                 buried_until: Some(ts(86400)),
+                card_title: None,
             }),
         ),
         (
@@ -516,6 +548,7 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                     revision: 1,
                     suspended: true,
                     buried_until: None,
+                    card_title: Some(sample_card().front.title),
                 }],
                 next_after: None,
             }),
@@ -702,6 +735,7 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 request_id: Some("explain-1".into()),
                 question: Some("Why?".into()),
                 locale: Some("zh-CN".into()),
+                task: None,
             }),
         ),
         ("prefetch-manifest", v(sample_feed_page().prefetch)),
@@ -874,6 +908,11 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
         ("feed-query-legacy", v(FeedQuery::default())),
         ("feed-page", v(sample_feed_page())),
         ("learning-stats", v(sample_learning_stats())),
+        ("learning-activity", v(sample_learning_activity())),
+        (
+            "learning-activity-query",
+            v(LearningActivityQuery { days: Some(30), utc_offset_minutes: Some(480), deck_id: Some(sample_deck().id) }),
+        ),
         ("feedback-batch", v(sample_feedback_batch())),
         ("feedback-ack", v(sample_feedback_ack())),
         (
@@ -907,6 +946,7 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 control: None,
                 event_id: "event".into(),
                 card_id: "card".into(),
+                card_title: None,
                 received_at: sample_feedback_batch().sent_at,
                 disposition: "legacy_unknown".into(),
                 rating: None,
@@ -920,6 +960,7 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                     control: None,
                     event_id: "event".into(),
                     card_id: "card".into(),
+                    card_title: Some(sample_card().front.title),
                     received_at: sample_feedback_batch().sent_at,
                     disposition: "not_rated".into(),
                     rating: None,

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LearningActivityQuery",
+  "description": "`GET /v1/stats/activity` 查询参数。",
+  "type": "object",
+  "properties": {
+    "days": {
+      "description": "返回最近多少天的复习次数，1–366，默认 30。",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "deck_id": {
+      "description": "仅统计指定卡组。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "utc_offset_minutes": {
+      "description": "学习者所在时区相对 UTC 的分钟数，-840–840，默认 0。",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "int32"
+    }
+  }
+}

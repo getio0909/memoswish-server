@@ -213,7 +213,7 @@ macro_rules! account_export_impl {
                         ("content_imports", &["id", "outcome", "result"][..]),
                         ("bgm_publications", &["id", "request_id", "track", "outcome", "result"][..]),
                         ("explanation_operations", &["id", "card_id", "state", "period", "result", "context"][..]),
-                        ("learner_preferences", &["user_id", "desired_retention", "revision", "epoch", "issuance_seq"][..]),
+                        ("learner_preferences", &["user_id", "desired_retention", "revision", "epoch", "issuance_seq", "new_cards_per_day", "utc_offset_minutes", "new_cards_day", "new_cards_issued"][..]),
                         ("learner_card_controls", &["user_id", "card_id", "suspended", "buried_until_ms", "revision", "last_issued_seq"][..]),
                         ("feed_deliveries", &["session_id", "slot", "delivery_id", "body"][..]),
                         ("oidc_attempts", &["provider", "expires_at"][..]),

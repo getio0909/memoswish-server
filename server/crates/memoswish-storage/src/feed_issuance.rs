@@ -195,7 +195,7 @@ macro_rules! feed_issuance_impl {
                     }
                     let cursor: Option<String> = row.get("issuance_cursor");
                     let session = ($decode)(&row)?;
-                    (FeedIssuanceState { previews: vec![], preview_credit: 0, controls_epoch: 0, desired_retention: None, session, revision: row.get("issuance_revision"), replayable }, cursor, bound_context)
+                    (FeedIssuanceState { previews: vec![], preview_credit: 0, controls_epoch: 0, desired_retention: None, new_card_allowance: None, session, revision: row.get("issuance_revision"), replayable }, cursor, bound_context)
                 } else {
                     if q.cursor.is_some() { return Err(CoreError::SessionExpired); }
                     (FeedIssuanceState {
@@ -203,7 +203,7 @@ macro_rules! feed_issuance_impl {
                             id: q.session_id.clone().filter(|s| !s.is_empty() && s.len() <= 64).unwrap_or_else(|| request.new_session_id.clone()),
                             tenant_id: p.tenant_id.clone(), user_id: p.user_id.clone(), next_slot: 0,
                             recent_card_ids: vec![], created_at: request.now, updated_at: request.now,
-                        }, controls_epoch: 0, desired_retention: None, revision: 0, replayable: q.request_id.is_some(),
+                        }, controls_epoch: 0, desired_retention: None, new_card_allowance: None, revision: 0, replayable: q.request_id.is_some(),
                     }, None, None)
                 };
                 let session = &state.session;
@@ -242,11 +242,16 @@ macro_rules! feed_issuance_impl {
                 if exists && (state.replayable || mixed) && bound_context.as_deref() != Some(&context) {
                     return Err(CoreError::Conflict("feed query differs from the issued context".into()));
                 }
-                let preferences = sqlx::query("SELECT epoch,desired_retention,issuance_seq FROM learner_preferences WHERE tenant_id=$1 AND user_id=$2")
+                let preferences = sqlx::query("SELECT epoch,desired_retention,issuance_seq,new_cards_per_day,utc_offset_minutes,new_cards_day,new_cards_issued FROM learner_preferences WHERE tenant_id=$1 AND user_id=$2")
                     .bind(&p.tenant_id).bind(&p.user_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
                 let sequence = preferences.as_ref().map_or(0, |r| r.get::<i64,_>("issuance_seq"));
                 state.controls_epoch = preferences.as_ref().map_or(0, |r| r.get("epoch"));
                 state.desired_retention = preferences.as_ref().and_then(|r| r.get("desired_retention"));
+                // 计数按学习者本地日期重置；没有上限时也持续计数，当天中途设置上限立即生效。
+                let today = memoswish_core::learning_controls::local_day(now, preferences.as_ref().map_or(0, |r| r.get("utc_offset_minutes")));
+                let issued_today = preferences.as_ref().filter(|r| r.get::<i64,_>("new_cards_day") == today).map_or(0, |r| r.get::<i64,_>("new_cards_issued"));
+                state.new_card_allowance = preferences.as_ref().and_then(|r| r.get::<Option<i64>,_>("new_cards_per_day"))
+                    .map(|limit| u32::try_from((limit - issued_today).max(0)).unwrap_or(0));
                 if mixed {
                     state.preview_credit = Self::last_preview_credit(&mut tx, p, &session.id, state.revision).await?;
                     state.previews = Self::feed_preview_candidates(&mut tx, p, request, now).await?;
@@ -267,6 +272,7 @@ macro_rules! feed_issuance_impl {
                 }
                 // 回执恢复先于本检查；新发卡必须在持有注册锁时复核个人控制。
                 let mut new_count = 0;
+                let mut introduced: i64 = 0;
                 for item in &candidate.page.items {
                     let reps: Option<i64> = sqlx::query_scalar("SELECT reps FROM memory_states WHERE tenant_id=$1 AND user_id=$2 AND card_id=$3")
                         .bind(&p.tenant_id).bind(&p.user_id).bind(&item.card.id).fetch_optional(&mut *tx).await.map_err(db_error)?;
@@ -275,6 +281,15 @@ macro_rules! feed_issuance_impl {
                     let hidden: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM learner_card_controls WHERE tenant_id=$1 AND user_id=$2 AND card_id=$3 AND (suspended=1 OR buried_until_ms>$4)")
                         .bind(&p.tenant_id).bind(&p.user_id).bind(&item.card.id).bind(now).fetch_one(&mut *tx).await.map_err(db_error)?;
                     if hidden != 0 { return Ok(FeedIssuanceOutcome::Retry(FeedRetryCause::StateMismatch)); }
+                    if reps.is_none_or(|v| v==0) {
+                        let issued: Option<i64> = sqlx::query_scalar("SELECT last_issued_seq FROM learner_card_controls WHERE tenant_id=$1 AND user_id=$2 AND card_id=$3")
+                            .bind(&p.tenant_id).bind(&p.user_id).bind(&item.card.id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+                        // 只有首次投递占用当天名额，尚未复习的旧投递再次出现时不重复计数。
+                        introduced += i64::from(issued.is_none_or(|seq| seq==0));
+                    }
+                }
+                if state.new_card_allowance.is_some_and(|left| introduced > i64::from(left)) {
+                    return Ok(FeedIssuanceOutcome::Retry(FeedRetryCause::StateMismatch));
                 }
                 if !exists {
                     sqlx::query("INSERT INTO feed_sessions(id,tenant_id,user_id,next_slot,recent_card_ids,created_at,updated_at,first_request_id,issuance_context,expires_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
@@ -283,8 +298,8 @@ macro_rules! feed_issuance_impl {
                         .bind(&q.request_id).bind(&context).bind(now + SESSION_LIFETIME_MS).execute(&mut *tx).await.map_err(db_error)?;
                 }
                 let sequence = sequence.checked_add(i64::from(!candidate.page.items.is_empty())).ok_or_else(|| CoreError::Conflict("issuance sequence exhausted".into()))?;
-                sqlx::query("INSERT INTO learner_preferences(tenant_id,user_id,epoch,issuance_seq) VALUES($1,$2,1,$3) ON CONFLICT(tenant_id,user_id) DO UPDATE SET epoch=learner_preferences.epoch+1,issuance_seq=excluded.issuance_seq")
-                    .bind(&p.tenant_id).bind(&p.user_id).bind(sequence).execute(&mut *tx).await.map_err(db_error)?;
+                sqlx::query("INSERT INTO learner_preferences(tenant_id,user_id,epoch,issuance_seq,new_cards_day,new_cards_issued) VALUES($1,$2,1,$3,$4,$5) ON CONFLICT(tenant_id,user_id) DO UPDATE SET epoch=learner_preferences.epoch+1,issuance_seq=excluded.issuance_seq,new_cards_day=excluded.new_cards_day,new_cards_issued=excluded.new_cards_issued")
+                    .bind(&p.tenant_id).bind(&p.user_id).bind(sequence).bind(today).bind(issued_today + introduced).execute(&mut *tx).await.map_err(db_error)?;
                 for item in &candidate.page.items {
                     sqlx::query("INSERT INTO learner_card_controls(tenant_id,user_id,card_id,last_issued_seq) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,user_id,card_id) DO UPDATE SET last_issued_seq=excluded.last_issued_seq")
                         .bind(&p.tenant_id).bind(&p.user_id).bind(&item.card.id).bind(sequence).execute(&mut *tx).await.map_err(db_error)?;

@@ -22,6 +22,7 @@
     "AccountSessionResponse": "server/crates/memoswish-protocol/src/server.rs",
     "AlignmentQuality": "server/crates/memoswish-protocol/src/card.rs",
     "AnonymousCommunityFeed": "server/crates/memoswish-protocol/src/feed.rs",
+    "AnonymousCommunityFeedQuery": "server/crates/memoswish-protocol/src/community.rs",
     "ApiError": "server/crates/memoswish-protocol/src/error.rs",
     "ApkgImportRequest": "server/crates/memoswish-protocol/src/imports.rs",
     "AssetRef": "server/crates/memoswish-protocol/src/card.rs",
@@ -68,7 +69,6 @@
     "CommunityHide": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityLicense": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityListQuery": "server/crates/memoswish-protocol/src/community.rs",
-    "AnonymousCommunityFeedQuery": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityOverlapDeck": "server/crates/memoswish-protocol/src/community.rs",
     "CommunityPreview": "server/crates/memoswish-protocol/src/feed.rs",
     "CommunityProposalPreview": "server/crates/memoswish-protocol/src/community.rs",
@@ -86,6 +86,7 @@
     "ContentMetadata": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "ContentProvenance": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "ContentReport": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
+    "DailyCount": "server/crates/memoswish-protocol/src/feed.rs",
     "Deck": "server/crates/memoswish-protocol/src/card.rs",
     "DeckEdit": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "DeckImportRequest": "server/crates/memoswish-protocol/src/imports.rs",
@@ -100,6 +101,7 @@
     "ExplainOperation": "server/crates/memoswish-protocol/src/card.rs",
     "ExplainReconcileRequest": "server/crates/memoswish-protocol/src/card.rs",
     "ExplainRequest": "server/crates/memoswish-protocol/src/card.rs",
+    "ExplainTask": "server/crates/memoswish-protocol/src/card.rs",
     "ExportAsset": "server/crates/memoswish-protocol/src/lifecycle.rs",
     "FavoriteCommand": "server/crates/memoswish-protocol/src/library.rs",
     "FavoriteState": "server/crates/memoswish-protocol/src/library.rs",
@@ -114,6 +116,8 @@
     "ImplicitFeedback": "server/crates/memoswish-protocol/src/feedback.rs",
     "LearnerCardControl": "server/crates/memoswish-protocol/src/learning_controls.rs",
     "LearnerPreferences": "server/crates/memoswish-protocol/src/learning_controls.rs",
+    "LearningActivity": "server/crates/memoswish-protocol/src/feed.rs",
+    "LearningActivityQuery": "server/crates/memoswish-protocol/src/feed.rs",
     "LearningStats": "server/crates/memoswish-protocol/src/feed.rs",
     "LibraryEntry": "server/crates/memoswish-protocol/src/library.rs",
     "LibraryPage": "server/crates/memoswish-protocol/src/library.rs",
@@ -221,6 +225,12 @@
       "DELETE",
       "/v1/cards/{card_id}",
       "delete_card"
+    ],
+    [
+      "server/crates/memoswishd/src/api.rs",
+      "DELETE",
+      "/v1/decks/{deck_id}",
+      "delete_deck"
     ],
     [
       "server/crates/memoswishd/src/api.rs",
@@ -347,6 +357,12 @@
       "GET",
       "/v1/stats",
       "stats"
+    ],
+    [
+      "server/crates/memoswishd/src/api.rs",
+      "GET",
+      "/v1/stats/activity",
+      "learning_activity"
     ],
     [
       "server/crates/memoswishd/src/api.rs",

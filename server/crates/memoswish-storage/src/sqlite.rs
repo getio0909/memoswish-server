@@ -2046,6 +2046,16 @@ fn candidate_card(row: &sqlx::sqlite::SqliteRow) -> CoreResult<Card> {
     serde_json::from_str(row.try_get::<String, _>("body").map_err(db_err)?.as_str()).map_err(json_err)
 }
 
+fn review_since(since: DateTime<Utc>) -> String {
+    fmt_ts(&since)
+}
+
+fn review_day_sql(sql: &mut sqlx::QueryBuilder<sqlx::Sqlite>, utc_offset_minutes: i32) {
+    sql.push("strftime('%Y-%m-%d',MIN(julianday(h.received_at),julianday(h.body->>'shown_at')),")
+        .push_bind(format!("{utc_offset_minutes:+} minutes"))
+        .push(")");
+}
+
 fn candidate_ids_sql() -> &'static str {
     "SELECT value FROM json_each("
 }

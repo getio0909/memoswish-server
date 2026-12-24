@@ -4,7 +4,11 @@ use memoswish_core::{CoreResult, Principal};
 use memoswish_protocol::*;
 impl FeedService {
     pub async fn learner_preferences(&self, p: &Principal) -> CoreResult<LearnerPreferences> {
-        self.repo.learner_preferences(&p.tenant_id, p, self.cfg.desired_retention).await
+        let mut preferences = self.repo.learner_preferences(&p.tenant_id, p, self.cfg.desired_retention).await?;
+        // 建议只供参考，取整到百分位，避免设置页出现无意义的小数。
+        preferences.recommended_retention =
+            self.recommended_retention(p).await?.map(|value| (f64::from(value) * 100.0).round() / 100.0);
+        Ok(preferences)
     }
     pub async fn set_retention(&self, p: &Principal, command: &RetentionCommand) -> CoreResult<LearnerPreferences> {
         self.repo.set_retention(&p.tenant_id, p, command, self.cfg.desired_retention).await

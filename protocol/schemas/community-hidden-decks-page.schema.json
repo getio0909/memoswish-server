@@ -14,6 +14,13 @@
       "items": {
         "type": "string"
       }
+    },
+    "titles": {
+      "description": "仍在目录中的卡组标题，以公开卡组 ID 为键（2.37）。",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
     }
   },
   "required": [

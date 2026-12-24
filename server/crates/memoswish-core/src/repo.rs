@@ -199,6 +199,8 @@ pub struct FeedIssuanceState {
     pub replayable: bool,
     pub controls_epoch: i64,
     pub desired_retention: Option<f64>,
+    /// 今天还可以引入多少张从未投递过的新卡；`None` 表示没有每日上限。
+    pub new_card_allowance: Option<u32>,
 }
 
 /// 仅保存不可变公开版本和卡序号，重放时重新读取公开投影。
@@ -444,6 +446,17 @@ pub trait FeedCandidateRepo: Send + Sync {
         user_id: &str,
         deck_id: Option<&str>,
     ) -> CoreResult<memoswish_protocol::LearningStats>;
+    /// 按学习者本地日期统计已评分的复习次数，`since` 之前收到的事件不计入。
+    ///
+    /// 离线复习按卡片出现的时间归入当天，不按补传时间。
+    async fn review_days(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        deck_id: Option<&str>,
+        since: DateTime<Utc>,
+        utc_offset_minutes: i32,
+    ) -> CoreResult<std::collections::BTreeMap<String, u32>>;
     /// 一次分组聚合返回各卡组的已发布卡数，口径与 `feed_summary().total_cards` 相同；无已发布卡的卡组不出现。
     async fn published_card_counts(&self, tenant_id: &str) -> CoreResult<std::collections::HashMap<String, u32>>;
     /// 既有响应为未分页数组，完整返回并按最近复习时间倒序排列。

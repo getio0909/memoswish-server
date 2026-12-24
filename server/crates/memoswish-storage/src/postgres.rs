@@ -2368,6 +2368,16 @@ fn candidate_card(row: &sqlx::postgres::PgRow) -> CoreResult<Card> {
         .map_err(|error| CoreError::internal(format!("json error: {error}")))
 }
 
+fn review_since(since: DateTime<Utc>) -> DateTime<Utc> {
+    since
+}
+
+fn review_day_sql(sql: &mut sqlx::QueryBuilder<sqlx::Postgres>, utc_offset_minutes: i32) {
+    sql.push("to_char(LEAST(h.received_at,(h.body->>'shown_at')::timestamptz) AT TIME ZONE 'UTC' + ")
+        .push_bind(utc_offset_minutes)
+        .push(" * INTERVAL '1 minute','YYYY-MM-DD')");
+}
+
 fn candidate_ids_sql() -> &'static str {
     "SELECT value FROM jsonb_array_elements_text("
 }

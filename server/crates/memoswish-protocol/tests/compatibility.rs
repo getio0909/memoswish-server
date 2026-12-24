@@ -29,6 +29,8 @@ fn retention_command_preserves_absent_null_and_value() {
         json!({"expected_revision": 3}),
         json!({"expected_revision": 3, "desired_retention": null}),
         json!({"expected_revision": 3, "desired_retention": 0.85}),
+        json!({"expected_revision": 3, "new_cards_per_day": null}),
+        json!({"expected_revision": 3, "new_cards_per_day": 20, "utc_offset_minutes": -300}),
     ] {
         check.validate(&raw).unwrap();
         roundtrip::<RetentionCommand>(raw);
@@ -198,6 +200,7 @@ fn compatibility_all_current_fixtures_have_typed_roundtrip_and_recursive_schema(
         PortableDeckPack => "portable-deck-pack", PortableMedia => "portable-media", PortableImportRequest => "portable-import-request",
         Deck => "deck", DeckPack => "deck-pack", CardExplanation => "card-explanation", BgmTrack => "bgm-track",
         FeedQuery => "feed-query", FeedQuery => "feed-query-legacy", FeedPage => "feed-page", PrefetchManifest => "prefetch-manifest",
+        LearningActivity => "learning-activity", LearningActivityQuery => "learning-activity-query",
         LearningStats => "learning-stats", FeedbackBatch => "feedback-batch", FeedbackAck => "feedback-ack",
         ServerInfo => "server-info", ServerInfo => "server-info-oidc", OidcStartRequest => "oidc-start-request",
         OidcStartResponse => "oidc-start-response", OidcCompleteRequest => "oidc-complete-request",

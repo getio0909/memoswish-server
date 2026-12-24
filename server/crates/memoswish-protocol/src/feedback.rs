@@ -49,6 +49,9 @@ pub struct ImplicitFeedback {
     /// 曝光时客户端是否处于静音状态（静音时 loop_count 不可信）。
     #[serde(default)]
     pub muted: bool,
+    /// 学习者主动表示本次没有想起来（2.37）。缺省时不序列化，旧事件的载荷摘要保持不变。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recall_failed: bool,
 }
 
 /// `POST /v1/feedback` 请求体。

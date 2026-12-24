@@ -1,4 +1,6 @@
 {
   "desired_retention": 0.85,
-  "expected_revision": 0
+  "expected_revision": 0,
+  "new_cards_per_day": 20,
+  "utc_offset_minutes": 480
 }

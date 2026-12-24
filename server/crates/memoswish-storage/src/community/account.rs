@@ -294,7 +294,8 @@ impl CommunityAccountRepo for Repo {
     }
     async fn hidden_decks(&self, a: &AccountPrincipal, q: &CommunityListQuery) -> CoreResult<CommunityHiddenDecksPage> {
         let (public_deck_ids, next_cursor) = self.personal_list(a, q, super::moderation::Personal::Deck).await?;
-        Ok(CommunityHiddenDecksPage { public_deck_ids, next_cursor })
+        let titles = self.personal_labels(&public_deck_ids, super::moderation::Personal::Deck).await?;
+        Ok(CommunityHiddenDecksPage { public_deck_ids, titles, next_cursor })
     }
     async fn blocked_authors(
         &self,
@@ -302,7 +303,8 @@ impl CommunityAccountRepo for Repo {
         q: &CommunityListQuery,
     ) -> CoreResult<CommunityBlockedAuthorsPage> {
         let (public_author_ids, next_cursor) = self.personal_list(a, q, super::moderation::Personal::Author).await?;
-        Ok(CommunityBlockedAuthorsPage { public_author_ids, next_cursor })
+        let pseudonyms = self.personal_labels(&public_author_ids, super::moderation::Personal::Author).await?;
+        Ok(CommunityBlockedAuthorsPage { public_author_ids, pseudonyms, next_cursor })
     }
     async fn hide(&self, a: &AccountPrincipal, q: &CommunityHide) -> CoreResult<()> {
         self.set_personal(a, super::moderation::Personal::Deck, &q.public_deck_id, q.hidden).await

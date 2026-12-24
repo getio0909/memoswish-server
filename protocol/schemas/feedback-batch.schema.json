@@ -80,6 +80,10 @@
           "type": "boolean",
           "default": false
         },
+        "recall_failed": {
+          "description": "学习者主动表示本次没有想起来（2.37）。缺省时不序列化，旧事件的载荷摘要保持不变。",
+          "type": "boolean"
+        },
         "shown_at": {
           "description": "卡片完全进入视口的时间。",
           "type": "string",

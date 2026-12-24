@@ -136,7 +136,7 @@ macro_rules! library_impl {
                     let kind=format!("history:{namespace}");
                     let (limit,after)=crate::library::validate(p,q,&kind)?;
                     let mut sql=sqlx::QueryBuilder::<$db>::new("SELECT h.event_id,h.card_id,h.received_at,");
-                    sql.push($history_key).push(" AS accepted_key,CAST(h.application_provenance AS TEXT) AS application_provenance,CASE WHEN c.publication='published' THEN c.id END AS live_id FROM feedback_events h LEFT JOIN cards c ON c.tenant_id=h.tenant_id AND c.id=h.card_id WHERE h.tenant_id=");
+                    sql.push($history_key).push(" AS accepted_key,c.body->'front'->>'title' AS card_title,CAST(h.application_provenance AS TEXT) AS application_provenance,CASE WHEN c.publication='published' THEN c.id END AS live_id FROM feedback_events h LEFT JOIN cards c ON c.tenant_id=h.tenant_id AND c.id=h.card_id WHERE h.tenant_id=");
                     sql.push_bind(&p.tenant_id).push(" AND h.user_id=").push_bind(&p.user_id);
                     // 删除及社区归档后的事件保留归档身份，草稿及未知状态继续过滤。
                     sql.push(" AND (c.id IS NULL OR c.publication IN ('published','archived'))");
@@ -149,7 +149,7 @@ macro_rules! library_impl {
                         let provenance:Option<memoswish_core::repo::LearningEventProvenance>=row.get::<Option<String>,_>("application_provenance").map(|s|serde_json::from_str(&s).map_err(CoreError::internal)).transpose()?;
                         let disposition=provenance.as_ref().map(|p|serde_json::to_value(p.application.disposition).unwrap().as_str().unwrap().to_string()).unwrap_or_else(||"legacy_unknown".into());
                         let control=if row.get::<Option<String>,_>("live_id").is_some() {Some(Self::controls_card_tx(&mut tx,&p.tenant_id,&p.user_id,&row.get::<String,_>("card_id")).await?)}else{None};
-                        items.push(ReviewHistoryEntry{control,event_id:row.get("event_id"),card_id:row.get("card_id"),received_at:($time)(row)?,disposition,rating:provenance.and_then(|p|p.inferred_rating),archived:row.get::<Option<String>,_>("live_id").is_none()});
+                        items.push(ReviewHistoryEntry{control,event_id:row.get("event_id"),card_id:row.get("card_id"),card_title:row.get("card_title"),received_at:($time)(row)?,disposition,rating:provenance.and_then(|p|p.inferred_rating),archived:row.get::<Option<String>,_>("live_id").is_none()});
                     }
                     let next_cursor=if more {let row=&rows[limit as usize-1];Some(crate::library::cursor(p,q,&kind,row.get("accepted_key"),row.get("event_id"))?)}else{None};
                     tx.commit().await.map_err(db_error)?;

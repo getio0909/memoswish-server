@@ -567,6 +567,9 @@ pub struct CommunityAuthorProfileUpdate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommunityHiddenDecksPage {
     pub public_deck_ids: Vec<String>,
+    /// 仍在目录中的卡组标题，以公开卡组 ID 为键（2.37）。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub titles: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
@@ -574,6 +577,9 @@ pub struct CommunityHiddenDecksPage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommunityBlockedAuthorsPage {
     pub public_author_ids: Vec<String>,
+    /// 仍有公开卡组的作者笔名，以公开作者 ID 为键（2.37）。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pseudonyms: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }

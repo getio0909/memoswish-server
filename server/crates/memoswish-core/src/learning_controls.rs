@@ -9,6 +9,29 @@ pub fn validate_retention(value: Option<f64>) -> CoreResult<()> {
     }
     Ok(())
 }
+
+/// 每日新卡上限的最大值；更大的数字与不限没有实际区别。
+pub const MAX_NEW_CARDS_PER_DAY: u32 = 1000;
+
+pub fn validate_utc_offset(minutes: i32) -> CoreResult<()> {
+    if !(-840..=840).contains(&minutes) {
+        return Err(CoreError::invalid("UTC offset must be within [-840, 840] minutes"));
+    }
+    Ok(())
+}
+
+pub fn validate_daily_limit(command: &RetentionCommand) -> CoreResult<()> {
+    if command.new_cards_per_day.flatten().is_some_and(|limit| limit > MAX_NEW_CARDS_PER_DAY) {
+        return Err(CoreError::invalid("new cards per day must be within [0, 1000]"));
+    }
+    command.utc_offset_minutes.map_or(Ok(()), validate_utc_offset)
+}
+
+/// 学习者本地日期的序号，从 1970-01-01 起按天递增。
+pub fn local_day(now_ms: i64, utc_offset_minutes: i64) -> i64 {
+    (now_ms + utc_offset_minutes * 60_000).div_euclid(86_400_000)
+}
+
 #[async_trait]
 pub trait LearningControlsRepo: Send + Sync {
     async fn learner_preferences(&self, tenant_id: &str, p: &Principal, default: f64)
@@ -35,4 +58,34 @@ pub trait LearningControlsRepo: Send + Sync {
         after: Option<&str>,
         limit: u32,
     ) -> CoreResult<HiddenCardsPage>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_day_changes_at_the_learners_midnight() {
+        let noon_utc = 20_446 * 86_400_000 + 12 * 3_600_000;
+        assert_eq!(local_day(noon_utc, 0), 20_446);
+        assert_eq!(local_day(noon_utc, 12 * 60), 20_447);
+        assert_eq!(local_day(noon_utc, 12 * 60 - 1), 20_446);
+        assert_eq!(local_day(noon_utc, -13 * 60), 20_445);
+        assert_eq!(local_day(-1, 0), -1);
+    }
+
+    #[test]
+    fn daily_limit_and_offset_are_bounded() {
+        let command = |limit, offset| RetentionCommand {
+            new_cards_per_day: Some(limit),
+            utc_offset_minutes: Some(offset),
+            ..Default::default()
+        };
+        for valid in [command(None, 0), command(Some(0), -840), command(Some(1000), 840)] {
+            validate_daily_limit(&valid).unwrap();
+        }
+        for invalid in [command(Some(1001), 0), command(Some(1), 841), command(Some(1), -841)] {
+            assert!(validate_daily_limit(&invalid).is_err());
+        }
+    }
 }

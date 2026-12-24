@@ -112,7 +112,7 @@ async fn quality_controls_preserve_issued_policy_feedback_and_statistics() {
     assert_eq!(first.items.len(), 4);
     feed.set_retention(
         &p,
-        &memoswish_protocol::RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.75)) },
+        &memoswish_protocol::RetentionCommand { expected_revision: 0, desired_retention: Some(Some(0.75)), ..Default::default() },
     )
     .await
     .unwrap();
@@ -180,7 +180,7 @@ async fn quality_controls_preserve_issued_policy_feedback_and_statistics() {
     let history_before = exported_provenance(repo.as_ref(), &p, &item.card.id).await;
     feed.set_retention(
         &p,
-        &memoswish_protocol::RetentionCommand { expected_revision: 1, desired_retention: Some(Some(0.99)) },
+        &memoswish_protocol::RetentionCommand { expected_revision: 1, desired_retention: Some(Some(0.99)), ..Default::default() },
     )
     .await
     .unwrap();
@@ -218,7 +218,7 @@ async fn quality_burial_selection_exact_elapsed_deadline_after_service_restart()
     let q = FeedQuery::default();
     assert!(
         restarted
-            .generate_page(&p, &q, session.clone(), deadline - Duration::milliseconds(1), false)
+            .generate_page(&p, &q, session.clone(), None, deadline - Duration::milliseconds(1), false)
             .await
             .unwrap()
             .0
@@ -226,12 +226,12 @@ async fn quality_burial_selection_exact_elapsed_deadline_after_service_restart()
             .is_empty()
     );
     for at in [deadline, deadline + Duration::milliseconds(1), deadline + Duration::days(1)] {
-        assert_eq!(restarted.generate_page(&p, &q, session.clone(), at, false).await.unwrap().0.items.len(), 1);
+        assert_eq!(restarted.generate_page(&p, &q, session.clone(), None, at, false).await.unwrap().0.items.len(), 1);
     }
     // 观察过到期后再回拨时钟，仍按持久截止判断，不能永久清除隐藏状态。
     assert!(
         restarted
-            .generate_page(&p, &q, session, deadline - Duration::hours(1), false)
+            .generate_page(&p, &q, session, None, deadline - Duration::hours(1), false)
             .await
             .unwrap()
             .0
@@ -262,7 +262,7 @@ async fn quality_retention_override_schedules_the_upstream_interval_and_resume_p
         repo.upsert_memory(&previous).await.unwrap();
         feed.set_retention(
             &p,
-            &memoswish_protocol::RetentionCommand { expected_revision: 0, desired_retention: Some(Some(retention)) },
+            &memoswish_protocol::RetentionCommand { expected_revision: 0, desired_retention: Some(Some(retention)), ..Default::default() },
         )
         .await
         .unwrap();
@@ -324,11 +324,11 @@ async fn quality_legacy_issued_feed_policy_remains_accepted_after_guardrail_vers
         panic!("expected unissued state")
     };
     let (mut page, successor, _) =
-        feed.generate_page(&p, &request.query, expected.session.clone(), test_now(), false).await.unwrap();
+        feed.generate_page(&p, &request.query, expected.session.clone(), None, test_now(), false).await.unwrap();
     let mut configuration = feed.cfg.clone();
     configuration.fsrs_parameters = feed.fsrs.parameters().to_vec();
     let policy = memoswish_core::repo::DeliveryPolicy::new(
-        LEGACY_ISSUED_POLICY_VERSION,
+        LEGACY_ISSUED_POLICY_VERSIONS[0],
         &IssuedPolicy { require_delivery_id: false, effective_page_limit: 10, deck_id: None, configuration },
     )
     .unwrap();
@@ -342,6 +342,7 @@ async fn quality_legacy_issued_feed_policy_remains_accepted_after_guardrail_vers
     let page = page.learning;
     let mut exposure = event("card-000", 0, 5000, 1);
     exposure.delivery_id = page.items[0].delivery_id.clone();
+    exposure.long_pressed = true;
     let ack = feed
         .record_feedback(
             &p,
@@ -355,5 +356,7 @@ async fn quality_legacy_issued_feed_policy_remains_accepted_after_guardrail_vers
         .await
         .unwrap();
     assert_eq!(ack.accepted, 1);
-    assert!(ISSUED_POLICY_VERSION.ends_with("feed2"));
+    let memory = repo.get_memory(&p.tenant_id, &p.user_id, "card-000").await.unwrap().unwrap();
+    assert_eq!(memory.last_rating, Some(crate::fsrs::Rating::Again as u8));
+    assert!(ISSUED_POLICY_VERSION.ends_with("feed3"));
 }

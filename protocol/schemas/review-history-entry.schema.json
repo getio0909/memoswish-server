@@ -9,6 +9,13 @@
     "card_id": {
       "type": "string"
     },
+    "card_title": {
+      "description": "卡片当前的正面标题；卡片已删除时省略（2.37）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "control": {
       "anyOf": [
         {
@@ -59,6 +66,13 @@
         },
         "card_id": {
           "type": "string"
+        },
+        "card_title": {
+          "description": "卡片的正面标题，只在隐藏清单中返回（2.37）。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "revision": {
           "type": "integer",

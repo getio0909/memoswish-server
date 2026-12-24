@@ -459,7 +459,11 @@ async fn scenario(database_url: Option<String>) {
     let after_history = authenticated_get(&app, "/study/v1/history", token).await;
     let entries = after_history["items"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
-    assert!(entries.contains(&history["items"][0]));
+    // 历史条目显示卡片当前的标题，其余字段不随来源更新改变。
+    let mut earlier = history["items"][0].clone();
+    assert_eq!(earlier["card_id"], changing.id);
+    earlier["card_title"] = json!(revised.front.title);
+    assert!(entries.contains(&earlier));
     assert_eq!(entries.iter().find(|entry| entry["card_id"] == removing.id).unwrap()["archived"], true);
 
     let learning = authenticated_get(&app, &feed_path, token).await;
