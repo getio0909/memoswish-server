@@ -114,7 +114,7 @@ impl CandidateSet {
         let mut rng = SplitMix64::from_parts(&session.id, session.next_slot);
         let epoch = DateTime::<Utc>::UNIX_EPOCH;
         repo.visit_feed_metadata(&p.tenant_id, &p.user_id, deck, &mut |metadata| {
-            if metadata.suspended || metadata.buried_until_ms.is_some_and(|until| now.timestamp_millis() < until) {
+            if !metadata.studyable(deck, now) {
                 return Ok(());
             }
             if !introduce_new && is_unseen(&metadata) {

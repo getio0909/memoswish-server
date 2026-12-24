@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StudyDeckControl",
+  "description": "某个卡组当前的学习清单状态（2.38）。",
+  "type": "object",
+  "properties": {
+    "deck_id": {
+      "type": "string"
+    },
+    "in_study_list": {
+      "type": "boolean"
+    },
+    "revision": {
+      "type": "integer",
+      "format": "int64"
+    }
+  },
+  "required": [
+    "deck_id",
+    "revision",
+    "in_study_list"
+  ]
+}

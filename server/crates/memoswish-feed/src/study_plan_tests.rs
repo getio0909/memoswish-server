@@ -114,3 +114,154 @@ async fn activity_groups_reviews_by_the_learners_calendar_day() {
         assert!(matches!(activity(days, offset, None).await, Err(CoreError::Invalid(_))));
     }
 }
+
+#[tokio::test]
+async fn decks_outside_the_study_list_leave_all_but_keep_progress() {
+    let (feed, repo, p) = seeded(3).await;
+    let first = examples::sample_deck().id;
+    let other = Deck { id: "other-deck".into(), card_count: 0, ..examples::sample_deck() };
+    repo.insert_deck(&p.tenant_id, &other).await.unwrap();
+    for i in 0..2 {
+        let mut card = examples::sample_card();
+        card.id = format!("other-{i}");
+        card.deck_id = other.id.clone();
+        repo.insert_card(&p.tenant_id, &card).await.unwrap();
+    }
+    for card_id in ["card-000", "other-0"] {
+        repo.upsert_memory(&MemoryState {
+            tenant_id: p.tenant_id.clone(),
+            user_id: p.user_id.clone(),
+            card_id: card_id.into(),
+            stability: 2.0,
+            difficulty: 5.0,
+            reps: 1,
+            lapses: 0,
+            exposures: 1,
+            last_review: Some(test_now() - Duration::days(3)),
+            due: Some(test_now() - Duration::days(1)),
+            starred: false,
+            last_rating: Some(3),
+        })
+        .await
+        .unwrap();
+    }
+    let page = |request: &str, deck: Option<&str>| {
+        let query = FeedQuery {
+            request_id: Some(request.into()),
+            deck_id: deck.map(str::to_owned),
+            limit: Some(10),
+            ..Default::default()
+        };
+        let (feed, p) = (feed.clone(), p.clone());
+        async move {
+            let page = feed.next_page(&p, &query).await.unwrap();
+            page.items.into_iter().map(|item| item.card.id).collect::<HashSet<_>>()
+        }
+    };
+    let deck = |list: &memoswish_protocol::StudyList, id: &str| {
+        list.decks.iter().find(|deck| deck.deck_id == id).cloned().unwrap()
+    };
+    // 没有设置过的卡组都在清单内，升级后队列不变。
+    let list = feed.study_list(&p).await.unwrap();
+    assert!(list.decks.iter().all(|deck| deck.in_study_list && deck.revision == 0));
+    let counts = |deck: memoswish_protocol::StudyDeck| (deck.total_cards, deck.due_cards, deck.new_cards);
+    assert_eq!(counts(deck(&list, &first)), (3, 1, 2));
+    assert_eq!(counts(deck(&list, &other.id)), (2, 1, 1));
+    assert!(page("all", None).await.iter().any(|id| id.starts_with("other-")));
+    let before = feed.stats(&p).await.unwrap();
+    assert_eq!(before.due_cards, 2);
+
+    let command = memoswish_protocol::StudyDeckCommand { expected_revision: 0, in_study_list: false };
+    let saved = feed.set_study_deck(&p, &other.id, &command).await.unwrap();
+    assert_eq!((saved.revision, saved.in_study_list), (1, false));
+    assert!(matches!(feed.set_study_deck(&p, &other.id, &command).await, Err(CoreError::Conflict(_))));
+    assert!(matches!(feed.set_study_deck(&p, "missing", &command).await, Err(CoreError::NotFound(_))));
+    assert!(page("without", None).await.iter().all(|id| id.starts_with("card-")));
+    let stats = feed.stats(&p).await.unwrap();
+    assert_eq!((stats.due_cards, stats.total_cards, stats.seen_cards), (1, before.total_cards, before.seen_cards));
+    let upcoming = feed.learning_activity(&p, &Default::default()).await.unwrap().upcoming;
+    assert_eq!(upcoming.iter().map(|day| day.count).sum::<u32>(), 1);
+    // 仍能单独学习，清单也继续显示它现在有多少可学。
+    assert_eq!(page("only-other", Some(&other.id)).await.len(), 2);
+    let paused = deck(&feed.study_list(&p).await.unwrap(), &other.id);
+    assert!(!paused.in_study_list);
+    assert_eq!(counts(paused), (2, 1, 1));
+
+    let restore = memoswish_protocol::StudyDeckCommand { expected_revision: 1, in_study_list: true };
+    feed.set_study_deck(&p, &other.id, &restore).await.unwrap();
+    assert_eq!(feed.stats(&p).await.unwrap(), before);
+    assert_eq!(repo.get_memory(&p.tenant_id, &p.user_id, "other-0").await.unwrap().unwrap().reps, 1);
+}
+
+#[tokio::test]
+async fn hidden_cards_do_not_count_as_due() {
+    let (feed, repo, p) = seeded(1).await;
+    repo.upsert_memory(&MemoryState {
+        tenant_id: p.tenant_id.clone(),
+        user_id: p.user_id.clone(),
+        card_id: "card-000".into(),
+        stability: 2.0,
+        difficulty: 5.0,
+        reps: 1,
+        lapses: 0,
+        exposures: 1,
+        last_review: Some(test_now() - Duration::days(3)),
+        due: Some(test_now() - Duration::days(1)),
+        starred: false,
+        last_rating: Some(3),
+    })
+    .await
+    .unwrap();
+    assert_eq!(feed.stats(&p).await.unwrap().due_cards, 1);
+    feed.set_card_control(
+        &p,
+        "card-000",
+        &memoswish_protocol::CardControlCommand {
+            expected_revision: 0,
+            action: memoswish_protocol::CardControlAction::Suspend,
+        },
+    )
+    .await
+    .unwrap();
+    let stats = feed.stats(&p).await.unwrap();
+    assert_eq!((stats.due_cards, stats.seen_cards, stats.total_cards), (0, 1, 1));
+}
+
+#[tokio::test]
+async fn study_mode_finishes_due_cards_before_anything_else() {
+    let (feed, repo, p) = seeded(12).await;
+    // 越久没复习的越可能忘记，应当先出现。
+    for (i, days) in [(9, 3), (10, 9), (11, 6)] {
+        repo.upsert_memory(&MemoryState {
+            tenant_id: p.tenant_id.clone(),
+            user_id: p.user_id.clone(),
+            card_id: format!("card-{i:03}"),
+            stability: 2.0,
+            difficulty: 5.0,
+            reps: 1,
+            lapses: 0,
+            exposures: 1,
+            last_review: Some(test_now() - Duration::days(days)),
+            due: Some(test_now() - Duration::days(1)),
+            starred: false,
+            last_rating: Some(3),
+        })
+        .await
+        .unwrap();
+    }
+    for deck_id in [None, Some(examples::sample_deck().id)] {
+        let query = FeedQuery { mode: Some("study".into()), deck_id, limit: Some(6), ..Default::default() };
+        let page = feed.next_page(&p, &query).await.unwrap();
+        let ids: Vec<_> = page.items.iter().map(|item| item.card.id.as_str()).collect();
+        let due: HashSet<_> = ids[..3].iter().copied().collect();
+        assert_eq!(due, HashSet::from(["card-009", "card-010", "card-011"]));
+        assert!(page.items[3..].iter().all(|item| item.reason == FeedReason::New));
+        // 投递绑定与混排页一致：反馈缺少投递身份时不记入。
+        let mut batch = examples::sample_feedback_batch();
+        batch.session_id = page.session_id.clone();
+        batch.events = vec![event(&page.items[0].card.id, page.items[0].slot, 4_000, 1)];
+        assert_eq!(feed.record_feedback(&p, &batch).await.unwrap().rejected[0].reason, "learning delivery required");
+        let restart = FeedQuery { session_id: Some(page.session_id), ..query };
+        assert!(matches!(feed.next_page(&p, &restart).await, Err(CoreError::Invalid(_))));
+    }
+}

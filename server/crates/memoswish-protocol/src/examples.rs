@@ -913,6 +913,22 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
             "learning-activity-query",
             v(LearningActivityQuery { days: Some(30), utc_offset_minutes: Some(480), deck_id: Some(sample_deck().id) }),
         ),
+        (
+            "study-list",
+            v(StudyList {
+                decks: vec![StudyDeck {
+                    deck_id: sample_deck().id,
+                    title: sample_deck().title,
+                    in_study_list: true,
+                    revision: 0,
+                    total_cards: 120,
+                    due_cards: 7,
+                    new_cards: 80,
+                }],
+            }),
+        ),
+        ("study-deck-command", v(StudyDeckCommand { expected_revision: 0, in_study_list: false })),
+        ("study-deck-control", v(StudyDeckControl { deck_id: sample_deck().id, revision: 1, in_study_list: false })),
         ("feedback-batch", v(sample_feedback_batch())),
         ("feedback-ack", v(sample_feedback_ack())),
         (

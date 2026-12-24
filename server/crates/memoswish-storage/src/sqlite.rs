@@ -1976,7 +1976,7 @@ fn candidate_metadata_columns() -> &'static str {
      m.tenant_id,m.user_id,m.card_id,\
      CASE WHEN typeof(m.stability) IN ('real','integer') THEN printf('%!.26g',m.stability) END,\
      CASE WHEN typeof(m.difficulty) IN ('real','integer') THEN printf('%!.26g',m.difficulty) END,\
-     m.reps,m.lapses,m.exposures,m.last_review,m.due,m.starred,m.last_rating) END) AS metadata"
+     m.reps,m.lapses,m.exposures,m.last_review,m.due,m.starred,m.last_rating) END,c.deck_id,COALESCE(d.excluded,0)) AS metadata"
 }
 
 #[derive(serde::Deserialize)]
@@ -1987,6 +1987,8 @@ struct SqliteFeedMetadata {
     buried_until_ms: Option<i64>,
     last_issued_seq: i64,
     memory: Option<SqliteFeedMemory>,
+    deck_id: String,
+    deck_excluded: i64,
 }
 
 #[derive(serde::Deserialize)]
@@ -2029,6 +2031,8 @@ fn candidate_metadata(row: &sqlx::sqlite::SqliteRow) -> CoreResult<FeedCardMetad
         })
         .transpose()?;
     Ok(FeedCardMetadata {
+        deck_id: raw.deck_id,
+        deck_excluded: raw.deck_excluded != 0,
         card_id: raw.card_id,
         created_at: parse_ts(&raw.created_at)?,
         suspended: raw.suspended != 0,

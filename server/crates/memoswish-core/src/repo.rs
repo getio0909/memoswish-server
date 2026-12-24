@@ -410,12 +410,24 @@ pub trait ReviewRepo: Send + Sync {
 /// 完整活卡域的轻量元数据，不包含卡片正文或资产。
 #[derive(Debug, Clone)]
 pub struct FeedCardMetadata {
+    pub deck_id: String,
+    /// 所属卡组已被本人移出学习清单；只影响未指定卡组的学习与到期计数。
+    pub deck_excluded: bool,
     pub suspended: bool,
     pub buried_until_ms: Option<i64>,
     pub last_issued_seq: i64,
     pub card_id: String,
     pub created_at: DateTime<Utc>,
     pub memory: Option<MemoryState>,
+}
+
+impl FeedCardMetadata {
+    /// 此刻是否可以投放：未被隐藏，且指定了卡组或所属卡组仍在学习清单内。
+    pub fn studyable(&self, deck_id: Option<&str>, now: DateTime<Utc>) -> bool {
+        !self.suspended
+            && self.buried_until_ms.is_none_or(|until| now.timestamp_millis() >= until)
+            && (deck_id.is_some() || !self.deck_excluded)
+    }
 }
 
 /// 候选读取保持在发页写事务之外，最终提交仍核验原主体和正文版本。

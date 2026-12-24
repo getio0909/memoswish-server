@@ -85,7 +85,7 @@ pub struct FeedQuery {
     /// 混排中新发现的卡组优先采用此界面语言。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_community_language: Option<String>,
-    /// preview 返回不可学习的预览页，缺省为普通学习页。
+    /// preview 返回不可学习的预览页，缺省为普通学习页。study 只含本人的卡片，到期的先学，不能与 include_community 同时使用（2.38）。discover 只浏览社区卡片，须与 include_community 同时使用，不投放本人的卡片，也不产生复习（2.38）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     /// 客户端会话 ID；为空时服务端新建会话。
@@ -106,6 +106,21 @@ pub struct FeedQuery {
 }
 
 impl FeedQuery {
+    /// 只浏览社区，不投放学习卡。
+    pub fn is_discover(&self) -> bool {
+        self.mode.as_deref() == Some("discover")
+    }
+
+    /// 只学本人的卡片，先复习到期的。
+    pub fn is_study(&self) -> bool {
+        self.mode.as_deref() == Some("study")
+    }
+
+    /// 新式会话：到期优先，续页须带 cursor，反馈须带投递 ID。
+    pub fn is_negotiated(&self) -> bool {
+        self.include_community == Some(true) || self.is_study()
+    }
+
     /// 工作区复习、旧客户端和账户本人选择均排除公开预览。
     pub fn allows_community_previews(&self, preferences: &crate::AccountFeedPreferences) -> bool {
         self.include_community == Some(true) && self.deck_id.is_none() && !preferences.only_own_knowledge

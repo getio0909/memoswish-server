@@ -153,6 +153,7 @@ async fn compatibility_legacy_export_whitelists_and_excludes_credentials() {
             "learner_card_controls",
             &["user_id", "card_id", "suspended", "buried_until_ms", "revision", "last_issued_seq"],
         ),
+        ("learner_deck_controls", &["user_id", "deck_id", "excluded", "revision"]),
         ("oidc_attempts", &["provider", "user_id", "expires_at"]),
         ("oidc_handoffs", &["provider", "user_id", "expires_at"]),
         ("recent_authentication", &["user_id", "expires_at"]),

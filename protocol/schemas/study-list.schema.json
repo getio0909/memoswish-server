@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StudyList",
+  "description": "`GET /v1/learning/decks` 响应，按卡组创建时间排列（2.38）。",
+  "type": "object",
+  "properties": {
+    "decks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StudyDeck"
+      }
+    }
+  },
+  "required": [
+    "decks"
+  ],
+  "$defs": {
+    "StudyDeck": {
+      "description": "学习清单中的一个卡组（2.38）。计数只含已发布且未被本人隐藏的卡片。",
+      "type": "object",
+      "properties": {
+        "deck_id": {
+          "type": "string"
+        },
+        "due_cards": {
+          "description": "现在到期、可以复习的卡片数。",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "in_study_list": {
+          "description": "是否在学习清单内。移出后不再进入「全部」，记忆与复习历史保持不变。",
+          "type": "boolean"
+        },
+        "new_cards": {
+          "description": "尚未学过的卡片数，不受每日新卡上限影响。",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "revision": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "title": {
+          "type": "string"
+        },
+        "total_cards": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "deck_id",
+        "title",
+        "in_study_list",
+        "revision",
+        "total_cards",
+        "due_cards",
+        "new_cards"
+      ]
+    }
+  }
+}

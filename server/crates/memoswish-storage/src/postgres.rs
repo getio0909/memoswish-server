@@ -2335,7 +2335,7 @@ crate::account_export::account_export_impl!(PostgresRepository, sqlx::Postgres);
 feed_candidate_repo!(PostgresRepository, sqlx::Postgres);
 
 fn candidate_metadata_columns() -> &'static str {
-    "SELECT c.id AS live_card_id, c.created_at AS card_created_at, COALESCE(l.suspended,0) AS control_suspended, l.buried_until_ms, COALESCE(l.last_issued_seq,0) AS last_issued_seq, m.*"
+    "SELECT c.id AS live_card_id, c.created_at AS card_created_at, COALESCE(l.suspended,0) AS control_suspended, l.buried_until_ms, COALESCE(l.last_issued_seq,0) AS last_issued_seq, c.deck_id AS live_deck_id, COALESCE(d.excluded,0) AS deck_excluded, m.*"
 }
 
 fn candidate_metadata(row: &sqlx::postgres::PgRow) -> CoreResult<FeedCardMetadata> {
@@ -2346,6 +2346,8 @@ fn candidate_metadata(row: &sqlx::postgres::PgRow) -> CoreResult<FeedCardMetadat
         None
     };
     Ok(FeedCardMetadata {
+        deck_id: row.try_get("live_deck_id").map_err(crate::feed_candidates::query_error)?,
+        deck_excluded: row.get::<i64, _>("deck_excluded") != 0,
         suspended: row.get::<i64, _>("control_suspended") != 0,
         buried_until_ms: row.get("buried_until_ms"),
         last_issued_seq: row.get("last_issued_seq"),

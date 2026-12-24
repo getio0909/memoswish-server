@@ -87,6 +87,58 @@ async fn scheduling(app: &Router, state: &AppState, session: &SessionResponse, a
     assert!(unseen.is_empty());
 }
 
+/// 单独浏览社区时只有预览，本人的卡片、复习和当天的新卡数都不受影响。
+async fn discover(app: &Router, state: &AppState) {
+    let account = state
+        .services
+        .auth
+        .register_session(&RegisterRequest {
+            email: "browser@example.com".into(),
+            password: "a browsing phrase 123".into(),
+            display_name: "Browser".into(),
+            consent: None,
+            tenant_name: None,
+        })
+        .await
+        .unwrap();
+    let tenant = &state.services.auth.session_memberships(&account.access_token).await.unwrap()[0].tenant_id;
+    let session = state.services.auth.select_session_workspace(&account.access_token, tenant).await.unwrap();
+    let token = &session.access_token;
+    let deck = memoswish_protocol::Deck { id: "discover-own".into(), ..examples::sample_deck() };
+    let card = Card { id: "discover-card".into(), deck_id: deck.id.clone(), ..examples::sample_card() };
+    state.repo.insert_deck_with_cards(tenant, &deck, &[card]).await.unwrap();
+    let before = page(app, token, "/v1/learning/preferences", "").await;
+    let path = "/v1/feed?include_community=true&mode=discover&limit=2";
+    let first = page(app, token, path, "en").await;
+    assert_eq!(first["mode"], "discover");
+    assert!(first["prefetch"]["entries"].as_array().unwrap().is_empty());
+    let items = first["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|item| item["item_kind"] == "community_preview"));
+    let next = format!(
+        "{path}&session_id={}&cursor={}",
+        first["session_id"].as_str().unwrap(),
+        first["next_cursor"].as_str().unwrap()
+    );
+    let second = page(app, token, &next, "en").await;
+    assert!(second["items"].as_array().unwrap().iter().all(|item| !items.contains(item)));
+    assert_eq!(page(app, token, &next, "en").await, second);
+    assert_eq!(page(app, token, "/v1/learning/preferences", "").await, before);
+    let plain = next.replace("&mode=discover", "");
+    assert_eq!(call(app, token, "GET", &plain, "en", Value::Null).await.0, StatusCode::CONFLICT);
+    let own = page(app, token, "/v1/feed?mode=study&limit=2", "en").await;
+    assert_eq!(own["items"].as_array().unwrap().len(), 1);
+    assert_eq!(own["items"][0]["card"]["id"], "discover-card");
+    for invalid in [
+        "/v1/feed?mode=discover",
+        "/v1/feed?mode=discover&include_community=true&deck_id=discover-own",
+        "/v1/feed?mode=study&include_community=true",
+    ] {
+        assert_eq!(call(app, token, "GET", invalid, "en", Value::Null).await.0, StatusCode::BAD_REQUEST);
+    }
+    state.repo.delete_deck(tenant, &deck.id).await.unwrap();
+}
+
 // PUBLIC8 写路径在并行分支，此处直接驱动 PUBLIC7 的可见性投影。
 async fn project(database: &str, sql: &str, user: &str) {
     if database.starts_with("sqlite:") {
@@ -275,6 +327,7 @@ async fn scenario(database_url: Option<String>) {
     );
     let scoped = page(&app, token, &format!("/v1/feed?include_community=true&deck_id={}", deck.id), "").await;
     assert!(scoped["items"].as_array().unwrap().iter().all(|i| i["item_kind"] == "learning"));
+    discover(&app, &state).await;
     let mixed = "/v1/feed?include_community=true&limit=5&request_id=mixed";
     let both = page(&app, token, mixed, "zh").await;
     let items = both["items"].as_array().unwrap();

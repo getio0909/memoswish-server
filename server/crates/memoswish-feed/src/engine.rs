@@ -157,6 +157,11 @@ pub(crate) fn days_between(a: DateTime<Utc>, b: DateTime<Utc>) -> f64 {
     (b - a).num_milliseconds() as f64 / 86_400_000.0
 }
 
+/// 统计与学习清单共用的到期口径。
+pub(crate) fn is_due(memory: &MemoryState, now: DateTime<Utc>) -> bool {
+    memory.reps > 0 && memory.due.is_some_and(|due| due <= now)
+}
+
 /// 计算候选卡片与上一张卡片的主题连续性得分：
 /// 优先匹配相同的非空 `bgm.theme_key`（得分 2），其次匹配相同的 `deck_id`（得分 1），否则为 0。
 fn continuity_score(prev: &Card, candidate: &Card) -> u8 {
@@ -289,6 +294,10 @@ impl FeedService {
         self
     }
 
+    pub(crate) fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
     pub fn config(&self) -> &FeedConfig {
         &self.cfg
     }
@@ -314,16 +323,24 @@ impl FeedService {
         p.require(Permission::FeedRead)?;
         match q.mode.as_deref() {
             Some("preview") => return self.preview(p, q).await.map(Into::into),
-            None | Some("learning") => {}
+            Some("discover") if q.include_community != Some(true) || q.deck_id.is_some() => {
+                return Err(CoreError::invalid("discover browses the whole community and requires include_community"));
+            }
+            Some("study") if q.include_community == Some(true) => {
+                return Err(CoreError::invalid(
+                    "study only holds the learner's own cards; use discover for the community",
+                ));
+            }
+            None | Some("learning" | "study" | "discover") => {}
             Some(_) => return Err(CoreError::invalid("unknown feed mode")),
         }
         // 在借用数据库连接前排队，跨重算和提交持有同一学习者 guard。
         let _learner = self.coordinator.acquire(&p.tenant_id, &p.user_id).await?;
         let now = self.clock.now();
         let mut query = q.clone();
-        if query.include_community == Some(true) {
+        if query.is_negotiated() {
             if query.session_id.is_some() && query.cursor.is_none() {
-                return Err(CoreError::invalid("mixed feed continuation requires a cursor"));
+                return Err(CoreError::invalid("feed continuation requires a cursor"));
             }
             if query.cursor.is_none() && query.request_id.is_none() {
                 query.request_id = Some(new_id());
@@ -350,7 +367,7 @@ impl FeedService {
             let policy = memoswish_core::repo::DeliveryPolicy::new(
                 ISSUED_POLICY_VERSION,
                 &IssuedPolicy {
-                    require_delivery_id: q.include_community == Some(true),
+                    require_delivery_id: q.is_negotiated(),
                     effective_page_limit: q
                         .limit
                         .unwrap_or(configuration.default_page)
@@ -360,16 +377,16 @@ impl FeedService {
                 },
             )?;
 
-            let (mut page, mut successor, due_count) = effective
-                .generate_page(
-                    p,
-                    q,
-                    state.session.clone(),
-                    state.new_card_allowance,
-                    now,
-                    q.include_community == Some(true),
-                )
-                .await?;
+            let (mut page, mut successor, due_count) = if q.is_discover() {
+                // 浏览社区只推进预览位置，不读取也不投放本人的卡片。
+                let mut session = state.session.clone();
+                session.updated_at = now;
+                (self.feed_page(&session, vec![], now), session, 0)
+            } else {
+                effective
+                    .generate_page(p, q, state.session.clone(), state.new_card_allowance, now, q.is_negotiated())
+                    .await?
+            };
             let limit = q.limit.unwrap_or(self.cfg.default_page).clamp(1, self.cfg.max_page) as usize;
             let (preview_credit, previews) =
                 crate::community_mix::plan(&mut page, &state, &mut successor, due_count, limit, self.cfg.recent_window);
@@ -551,7 +568,11 @@ impl FeedService {
             session.recent_card_ids.drain(..drop);
         }
         session.updated_at = now;
+        let page = self.feed_page(&session, items, now);
+        Ok((page, session, candidates.due.len()))
+    }
 
+    fn feed_page(&self, session: &FeedSession, items: Vec<FeedItem>, now: DateTime<Utc>) -> FeedPage {
         let entries = items
             .iter()
             .enumerate()
@@ -562,7 +583,7 @@ impl FeedService {
                 assets: card_assets(&it.card),
             })
             .collect();
-        let page = FeedPage {
+        FeedPage {
             mode: None,
             policy_version: None,
             session_id: session.id.clone(),
@@ -575,8 +596,7 @@ impl FeedService {
                 expires_at: None,
             },
             generated_at: now,
-        };
-        Ok((page, session, candidates.due.len()))
+        }
     }
 
     /// 按可变奖赏策略给出本 slot 的桶尝试顺序。
@@ -825,6 +845,8 @@ impl FeedService {
         // 全部字段只消费同一条查询的快照，避免并发反馈或删除割裂汇总与 FSRS 输入。
         self.repo
             .visit_feed_metadata(&p.tenant_id, &p.user_id, deck_id, &mut |metadata| {
+                // 到期数只计现在能学到的卡片；总数、已学和收藏仍按整个资料库统计。
+                let studyable = metadata.studyable(deck_id, now);
                 stats.total_cards = stats
                     .total_cards
                     .checked_add(1)
@@ -840,7 +862,7 @@ impl FeedService {
                     }
                     stats.seen_cards += 1;
                     retrievability += self.retrievability(&memory, now);
-                    stats.due_cards += u32::from(memory.due.is_some_and(|due| due <= now));
+                    stats.due_cards += u32::from(studyable && is_due(&memory, now));
                 }
                 Ok(())
             })
@@ -876,7 +898,7 @@ impl FeedService {
         let mut upcoming = [0_u32; UPCOMING_DAYS];
         self.repo
             .visit_feed_metadata(&p.tenant_id, &p.user_id, deck_id, &mut |metadata| {
-                if metadata.suspended {
+                if metadata.suspended || (deck_id.is_none() && metadata.deck_excluded) {
                     return Ok(());
                 }
                 let Some(due) = metadata.memory.filter(|m| m.reps > 0).and_then(|m| m.due) else { return Ok(()) };

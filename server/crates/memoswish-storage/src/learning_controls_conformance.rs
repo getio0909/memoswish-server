@@ -149,6 +149,7 @@ async fn suite(repo: &impl Repository, other: &impl Repository) {
     let before_replay = repo.feed_issuance(&p, &second, None).await.unwrap();
     assert_eq!(crate::feed_issuance_conformance::committed(repo.feed_issuance(&p, &req, None).await.unwrap()), issued);
     assert_eq!(repo.feed_issuance(&p, &second, None).await.unwrap(), before_replay);
+    study_decks(repo, other, &p).await;
     let foreign = crate::feed_issuance_conformance::seed(repo).await;
     assert_eq!(repo.card_control(&foreign.tenant_id, &foreign, &card).await.unwrap().revision, 0);
     assert!(repo.card_control(tenant, &foreign, &card).await.is_err());
@@ -326,6 +327,55 @@ async fn review_days(repo: &impl Repository) {
     assert_eq!(days("2026-11-01T00:00:00Z", 0, Some(&examples::sample_deck().id)).await, on("2026-11-06"));
     assert!(days("2026-11-01T00:00:00Z", 0, Some("other")).await.is_empty());
     assert!(days("2026-11-07T12:00:01Z", 0, None).await.is_empty());
+}
+
+/// 清单设置按学习者隔离，推进发卡世代，并随卡组删除。
+async fn study_decks(repo: &impl Repository, other: &impl Repository, p: &Principal) {
+    let tenant = &p.tenant_id;
+    let deck = examples::sample_deck().id;
+    let controls = repo.study_deck_controls(tenant, p).await.unwrap();
+    assert!(controls.iter().all(|control| control.in_study_list && control.revision == 0));
+    assert!(controls.iter().any(|control| control.deck_id == deck));
+    let excluded = async |p: &Principal| {
+        let mut flags = Vec::new();
+        repo.visit_feed_metadata(&p.tenant_id, &p.user_id, None, &mut |row| {
+            flags.push((row.deck_id, row.deck_excluded));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        flags
+    };
+    assert_eq!(excluded(p).await, [(deck.clone(), false)]);
+    let req = crate::feed_issuance_conformance::first();
+    let FeedIssuanceOutcome::Ready(before) = repo.feed_issuance(p, &req, None).await.unwrap() else {
+        panic!("expected unissued state");
+    };
+    let leave = StudyDeckCommand { expected_revision: 0, in_study_list: false };
+    let (a, b) =
+        tokio::join!(repo.set_study_deck(tenant, p, &deck, &leave), other.set_study_deck(tenant, p, &deck, &leave));
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    assert!(matches!(if a.is_err() { a } else { b }, Err(CoreError::Conflict(_))));
+    let FeedIssuanceOutcome::Ready(after) = repo.feed_issuance(p, &req, None).await.unwrap() else {
+        panic!("expected unissued state");
+    };
+    assert!(after.controls_epoch > before.controls_epoch);
+    assert_eq!(excluded(p).await, [(deck.clone(), true)]);
+    assert!(matches!(repo.set_study_deck(tenant, p, "missing", &leave).await, Err(CoreError::NotFound(_))));
+    let read_only = Principal { scopes: Some(vec![Permission::FeedRead.as_scope().into()]), ..p.clone() };
+    assert!(repo.set_study_deck(tenant, &read_only, &deck, &leave).await.is_err());
+    // 另一工作区里的同名卡组不受影响，也不能跨工作区读写。
+    let foreign = crate::feed_issuance_conformance::seed(repo).await;
+    assert_eq!(excluded(&foreign).await, [(deck.clone(), false)]);
+    assert!(repo.study_deck_controls(tenant, &foreign).await.is_err());
+    assert!(repo.set_study_deck(tenant, &foreign, &deck, &leave).await.is_err());
+    let back = StudyDeckCommand { expected_revision: 1, in_study_list: true };
+    let saved = repo.set_study_deck(tenant, p, &deck, &back).await.unwrap();
+    assert_eq!(saved, StudyDeckControl { deck_id: deck.clone(), revision: 2, in_study_list: true });
+    assert_eq!(excluded(p).await, [(deck.clone(), false)]);
+    repo.set_study_deck(&foreign.tenant_id, &foreign, &deck, &leave).await.unwrap();
+    repo.delete_deck(&foreign.tenant_id, &deck).await.unwrap();
+    assert!(repo.study_deck_controls(&foreign.tenant_id, &foreign).await.unwrap().is_empty());
 }
 
 async fn revoked_controls(repo: &impl Repository) {

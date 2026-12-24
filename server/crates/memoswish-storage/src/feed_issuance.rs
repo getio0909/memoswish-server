@@ -146,7 +146,11 @@ macro_rules! feed_issuance_impl {
                 validate_request(request)?;
                 let q = &request.query;
                 let mixed = q.include_community == Some(true);
-                let context = if mixed {
+                let context = if q.is_discover() {
+                    serde_json::to_string(&("community", &q.deck_id, q.limit, "discover"))
+                } else if q.is_study() {
+                    serde_json::to_string(&("study", &q.deck_id, q.limit))
+                } else if mixed {
                     serde_json::to_string(&("community", &q.deck_id, q.limit))
                 } else {
                     serde_json::to_string(&(&q.deck_id, q.limit))
@@ -239,7 +243,7 @@ macro_rules! feed_issuance_impl {
                         return Err(CoreError::SessionExpired);
                     }
                 }
-                if exists && (state.replayable || mixed) && bound_context.as_deref() != Some(&context) {
+                if exists && (state.replayable || q.is_negotiated()) && bound_context.as_deref() != Some(&context) {
                     return Err(CoreError::Conflict("feed query differs from the issued context".into()));
                 }
                 let preferences = sqlx::query("SELECT epoch,desired_retention,issuance_seq,new_cards_per_day,utc_offset_minutes,new_cards_day,new_cards_issued FROM learner_preferences WHERE tenant_id=$1 AND user_id=$2")

@@ -22,7 +22,7 @@
     }
   ],
   "opaque_sessions": true,
-  "protocol_version": "2.37.0",
+  "protocol_version": "2.38.0",
   "registration_open": true,
   "tts_engines": [
     "placeholder"

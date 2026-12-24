@@ -17,7 +17,8 @@ macro_rules! feed_candidate_repo {
                 );
                 sql.push(" FROM cards c LEFT JOIN memory_states m ON m.tenant_id=c.tenant_id AND m.card_id=c.id AND m.user_id=");
                 sql.push_bind(user_id);
-                sql.push(" LEFT JOIN learner_card_controls l ON l.tenant_id=c.tenant_id AND l.card_id=c.id AND l.user_id=").push_bind(user_id).push(" WHERE c.publication='published' AND c.tenant_id=").push_bind(tenant_id);
+                sql.push(" LEFT JOIN learner_card_controls l ON l.tenant_id=c.tenant_id AND l.card_id=c.id AND l.user_id=").push_bind(user_id)
+                    .push(" LEFT JOIN learner_deck_controls d ON d.tenant_id=c.tenant_id AND d.deck_id=c.deck_id AND d.user_id=").push_bind(user_id).push(" WHERE c.publication='published' AND c.tenant_id=").push_bind(tenant_id);
                 if let Some(deck) = deck_id {
                     sql.push(" AND c.deck_id=").push_bind(deck);
                 }

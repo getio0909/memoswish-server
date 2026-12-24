@@ -35,7 +35,7 @@
       "minimum": 0
     },
     "mode": {
-      "description": "preview 返回不可学习的预览页，缺省为普通学习页。",
+      "description": "preview 返回不可学习的预览页，缺省为普通学习页。study 只含本人的卡片，到期的先学，不能与 include_community 同时使用（2.38）。discover 只浏览社区卡片，须与 include_community 同时使用，不投放本人的卡片，也不产生复习（2.38）。",
       "type": [
         "string",
         "null"

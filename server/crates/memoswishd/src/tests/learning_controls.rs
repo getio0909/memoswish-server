@@ -89,6 +89,18 @@ async fn p33_learning_controls_http_replay_restart_and_negative_commands() {
     for field in ["revision", "desired_retention", "effective_retention"] {
         assert_eq!(restarted[field], prefs[field]);
     }
+    let list = get(&app, "/v1/learning/decks").await.1;
+    let deck = &list["decks"][0];
+    assert_eq!((&deck["in_study_list"], &deck["revision"]), (&json!(true), &json!(0)));
+    let study = format!("/v1/learning/decks/{}/control", deck["deck_id"].as_str().unwrap());
+    let left = command(&app, &study, json!({"expected_revision":0,"in_study_list":false}), StatusCode::OK).await;
+    assert_eq!(left, json!({"deck_id":deck["deck_id"],"revision":1,"in_study_list":false}));
+    command(&app, &study, json!({"expected_revision":0,"in_study_list":true}), StatusCode::CONFLICT).await;
+    command(&app, &study, json!({"expected_revision":1}), StatusCode::BAD_REQUEST).await;
+    let foreign = "/v1/learning/decks/foreign-id/control";
+    command(&app, foreign, json!({"expected_revision":0,"in_study_list":false}), StatusCode::NOT_FOUND).await;
+    assert_eq!(get(&app, "/v1/learning/decks").await.1["decks"][0]["in_study_list"], false);
+    command(&app, &study, json!({"expected_revision":1,"in_study_list":true}), StatusCode::OK).await;
     let resumed = command(&app, &path, json!({"expected_revision":1,"action":"resume"}), StatusCode::OK).await;
     assert_eq!(resumed["suspended"], false);
     assert!(resumed.get("buried_until").is_none());

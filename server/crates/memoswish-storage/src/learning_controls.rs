@@ -117,6 +117,29 @@ macro_rules! learning_controls_impl {
                     let next_after=if has_more {items.last().map(|c|c.card_id.clone())} else {None};
                     Ok(HiddenCardsPage {items,next_after})
                 }
+                async fn study_deck_controls(&self, tenant: &str, p: &Principal) -> CoreResult<Vec<StudyDeckControl>> {
+                    let mut tx=self.controls_tx(tenant,p,false).await?;
+                    let rows=sqlx::query("SELECT k.id,COALESCE(d.excluded,0) AS excluded,COALESCE(d.revision,0) AS revision FROM decks k LEFT JOIN learner_deck_controls d ON d.tenant_id=k.tenant_id AND d.deck_id=k.id AND d.user_id=$2 WHERE k.tenant_id=$1 ORDER BY k.id")
+                        .bind(tenant).bind(&p.user_id).fetch_all(&mut *tx).await.map_err(db_error)?;
+                    Ok(rows.into_iter().map(|r| StudyDeckControl { deck_id:r.get("id"),revision:r.get("revision"),in_study_list:r.get::<i64,_>("excluded")==0 }).collect())
+                }
+                async fn set_study_deck(&self, tenant: &str, p: &Principal, deck: &str, command: &StudyDeckCommand) -> CoreResult<StudyDeckControl> {
+                    let mut tx=self.controls_tx(tenant,p,true).await?;
+                    if sqlx::query("SELECT id FROM decks WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(deck).fetch_optional(&mut *tx).await.map_err(db_error)?.is_none() {
+                        return Err(CoreError::NotFound("deck".into()));
+                    }
+                    let revision: i64=sqlx::query_scalar("SELECT revision FROM learner_deck_controls WHERE tenant_id=$1 AND user_id=$2 AND deck_id=$3")
+                        .bind(tenant).bind(&p.user_id).bind(deck).fetch_optional(&mut *tx).await.map_err(db_error)?.unwrap_or(0);
+                    if revision!=command.expected_revision { return Err(CoreError::Conflict("study list revision changed; reload before editing".into())); }
+                    let revision=revision.checked_add(1).ok_or_else(|| CoreError::Conflict("study list revision exhausted".into()))?;
+                    // 推进控制世代，让并行计算中的页按新清单重算。
+                    Self::controls_bump_tx(&mut tx,tenant,&p.user_id).await?;
+                    sqlx::query("INSERT INTO learner_deck_controls(tenant_id,user_id,deck_id,excluded,revision) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,user_id,deck_id) DO UPDATE SET excluded=excluded.excluded,revision=excluded.revision")
+                        .bind(tenant).bind(&p.user_id).bind(deck).bind(i64::from(!command.in_study_list)).bind(revision)
+                        .execute(&mut *tx).await.map_err(db_error)?;
+                    tx.commit().await.map_err(db_error)?;
+                    Ok(StudyDeckControl { deck_id:deck.into(),revision,in_study_list:command.in_study_list })
+                }
             }
         };
     };
