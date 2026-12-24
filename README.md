@@ -8,7 +8,7 @@
 
 Website and docs: <https://getio0909.github.io/memoswish-website/>
 
-The Rust server for Memoswish (忆刷), a single Apache-2.0 open-source swipe-based microlearning app under continuous public development. The server provides the app's HTTP API, generates review feeds with FSRS, and lets users import Anki decks and Memoswish DeckPacks. MCP clients can manage learning content over stdio or Streamable HTTP. By default, the server uses SQLite and local asset storage. Other deployments can use PostgreSQL and S3-compatible storage.
+The Rust server for Memoswish, a single Apache-2.0 open-source swipe-based microlearning app under continuous public development. The server provides the app's HTTP API, generates review feeds with FSRS, and lets users import Anki decks and Memoswish DeckPacks. MCP clients can manage learning content over stdio or Streamable HTTP. By default, the server uses SQLite and local asset storage. Other deployments can use PostgreSQL and S3-compatible storage.
 
 ## Downloads
 

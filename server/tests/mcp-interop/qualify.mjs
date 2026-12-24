@@ -36,7 +36,7 @@ async function qualify(transport, revision, label) {
     assert.equal(client.getNegotiatedProtocolVersion(), revision);
     assert.equal(client.getServerVersion().name, 'memoswishd');
     assert.equal(client.getServerVersion().title, 'Memoswish MCP');
-    assert.match(client.getInstructions(), /^Memoswish \(忆刷\)/);
+    assert.match(client.getInstructions(), /^Memoswish turns learning material/);
     const capabilities = client.getServerCapabilities();
     for (const supported of ['tools', 'resources', 'prompts']) assert.ok(capabilities[supported]);
     for (const unsupported of ['logging', 'tasks', 'elicitation']) assert.equal(capabilities[unsupported], undefined);
