@@ -10,8 +10,10 @@ use axum::{
 use memoswish_core::{CoreError, CoreResult, rate_limit::RateLimiter};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
 
@@ -68,6 +70,44 @@ fn canonical(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// 同一来源的并发请求先短暂排队：共用出口的家庭、教室不会因同时登录立即收到 429。
+const SOURCE_WAITERS: usize = 2;
+const SOURCE_WAIT: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(3) };
+
+/// 成功登录过的（账户，来源）组合，只存摘要；重启后遗忘，回到普通额度。
+#[derive(Default)]
+struct FamiliarSignIns(Mutex<HashMap<[u8; 32], Instant>>);
+
+impl FamiliarSignIns {
+    const CAPACITY: usize = 4096;
+    const RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+    fn key(email: &str, source: &str) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        // 规范化邮箱与来源都不含 NUL，分隔后不会产生歧义。
+        Sha256::digest(format!("{email}\0{source}")).into()
+    }
+
+    fn contains(&self, email: &str, source: &str) -> bool {
+        let seen = self.0.lock().expect("familiar sign-ins lock poisoned");
+        seen.get(&Self::key(email, source)).is_some_and(|at| at.elapsed() < Self::RETENTION)
+    }
+
+    fn remember(&self, email: &str, source: &str) {
+        let mut seen = self.0.lock().expect("familiar sign-ins lock poisoned");
+        let key = Self::key(email, source);
+        if seen.len() >= Self::CAPACITY && !seen.contains_key(&key) {
+            seen.retain(|_, at| at.elapsed() < Self::RETENTION);
+            if seen.len() >= Self::CAPACITY
+                && let Some(oldest) = seen.iter().min_by_key(|(_, at)| **at).map(|(key, _)| *key)
+            {
+                seen.remove(&oldest);
+            }
+        }
+        seen.insert(key, Instant::now());
+    }
+}
+
 // 固定哈希槽使 Redis 与本地状态均有硬上限；碰撞仅保守共享额度。
 const SLOTS: usize = 4096;
 fn slot(key: &str) -> usize {
@@ -79,7 +119,10 @@ pub struct AuthAdmission {
     observer: Arc<dyn memoswish_core::observability::Observer>,
     sources: Arc<dyn RateLimiter>,
     accounts: Arc<dyn RateLimiter>,
+    familiar_accounts: Arc<dyn RateLimiter>,
+    familiar: FamiliarSignIns,
     active: Vec<Arc<Semaphore>>,
+    waiting: Vec<Semaphore>,
     retry_after: axum::http::HeaderValue,
 }
 impl AuthAdmission {
@@ -118,8 +161,18 @@ impl AuthAdmission {
                 FailureMode::Closed,
                 observer.clone(),
             )?,
+            familiar_accounts: crate::admission::build_observed(
+                config,
+                "password-familiar",
+                10,
+                0.1,
+                FailureMode::Closed,
+                observer.clone(),
+            )?,
+            familiar: FamiliarSignIns::default(),
             observer,
             active: (0..SLOTS).map(|_| Arc::new(Semaphore::new(1))).collect(),
+            waiting: (0..SLOTS).map(|_| Semaphore::new(SOURCE_WAITERS)).collect(),
             retry_after: axum::http::HeaderValue::from(config.password_source_refill_secs.max(10)),
         })
     }
@@ -128,15 +181,18 @@ impl AuthAdmission {
         Self {
             observer: memoswish_core::observability::noop(),
             sources: backend.clone(),
-            accounts: backend,
+            accounts: backend.clone(),
+            familiar_accounts: backend,
+            familiar: FamiliarSignIns::default(),
             active: (0..SLOTS).map(|_| Arc::new(Semaphore::new(1))).collect(),
+            waiting: (0..SLOTS).map(|_| Semaphore::new(SOURCE_WAITERS)).collect(),
             retry_after: axum::http::HeaderValue::from_static("10"),
         }
     }
     async fn source(&self, source: &str) -> CoreResult<tokio::sync::OwnedSemaphorePermit> {
         let index = slot(source);
         // 在等待共享后端前占有来源容量，单来源不能堆积 Redis 准入请求。
-        let permit = self.active[index].clone().try_acquire_owned().map_err(|_| {
+        let permit = self.source_turn(index).await.ok_or_else(|| {
             self.observer.admission(
                 memoswish_core::observability::AdmissionClass::PasswordSource,
                 memoswish_core::observability::AdmissionOutcome::Rejected,
@@ -152,8 +208,26 @@ impl AuthAdmission {
         .await
         .map_err(|_| CoreError::Unavailable("source admission worker failed".into()))?
     }
+    /// 排队人数和时长都有上限，单来源占用的连接不会随请求数增长。
+    async fn source_turn(&self, index: usize) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let active = &self.active[index];
+        if let Ok(permit) = active.clone().try_acquire_owned() {
+            return Some(permit);
+        }
+        let _waiting = self.waiting[index].try_acquire().ok()?;
+        tokio::time::timeout(SOURCE_WAIT, active.clone().acquire_owned()).await.ok()?.ok()
+    }
     async fn account(&self, email: &str) -> CoreResult<()> {
         self.accounts.check(&slot(email).to_string(), 1.0).await
+    }
+    /// 从未登录过的来源共用账户额度；登录过的来源另有同样大小的额度，
+    /// 他人猜密码耗尽前者时，账户本人仍能从常用网络登录。
+    async fn sign_in(&self, email: &str, source: &str) -> CoreResult<()> {
+        if self.familiar.contains(email, source) {
+            self.familiar_accounts.check(&slot(&format!("{email}\0{source}")).to_string(), 1.0).await
+        } else {
+            self.account(email).await
+        }
     }
 }
 
@@ -182,6 +256,7 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
     let account_password = req.uri().path() == "/v1/account/password";
     let oauth = req.uri().path() == "/oauth/login";
     let signup = req.uri().path() == "/signup";
+    let sign_in = matches!(req.uri().path(), "/v1/auth/login" | "/v1/auth/account-sessions" | "/v1/auth/sessions");
     let signup_language = signup.then(|| crate::signup::Language::from_request(req.uri().query(), req.headers()));
     if let Some(language) = signup_language
         && !state.services.auth.password_registration_open()
@@ -222,9 +297,17 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
             body.get("email").and_then(|v| v.as_str()).unwrap_or("account-password-change").to_owned()
         };
         let email = memoswish_auth::service::normalized_email(&email)?;
-        state.auth_admission.account(&email).await?;
+        if sign_in {
+            state.auth_admission.sign_in(&email, &source).await?;
+        } else {
+            state.auth_admission.account(&email).await?;
+        }
         let req = Request::from_parts(parts, Body::from(bytes));
-        Ok::<_, CoreError>(memoswish_auth::password::with_source_permit(permit, next.run(req)).await)
+        let response = memoswish_auth::password::with_source_permit(permit, next.run(req)).await;
+        if sign_in && response.status().is_success() {
+            state.auth_admission.familiar.remember(&email, &source);
+        }
+        Ok::<_, CoreError>(response)
     }
     .await;
     let mut response = match result {
@@ -372,6 +455,82 @@ mod tests {
         cfg.max_keys = SLOTS;
         cfg.auth_failure = memoswish_core::rate_limit::FailureMode::Open;
         assert!(AuthAdmission::build(&cfg).is_err());
+    }
+
+    #[tokio::test]
+    async fn concurrent_sign_ins_from_one_source_take_turns_up_to_a_bound() {
+        let admission = AuthAdmission::build(&crate::admission::AdmissionConfig::default()).unwrap();
+        let held = admission.source("household").await.unwrap();
+        let (first, second, third, ()) = tokio::join!(
+            async { admission.source("household").await.map(drop) },
+            async { admission.source("household").await.map(drop) },
+            async { admission.source("household").await.map(drop) },
+            async {
+                tokio::task::yield_now().await;
+                drop(held);
+            },
+        );
+        assert!(first.is_ok() && second.is_ok());
+        assert_eq!(third.unwrap_err().http_status(), 429, "only two requests may wait");
+        // 前一个请求一直不结束时，等待也会到期。
+        let held = admission.source("household").await.unwrap();
+        assert_eq!(admission.source("household").await.unwrap_err().http_status(), 429);
+        drop(held);
+        assert!(admission.source("household").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn strangers_cannot_lock_an_account_out_of_its_usual_network() {
+        let admission = AuthAdmission::build(&crate::admission::AdmissionConfig::default()).unwrap();
+        admission.familiar.remember("owner@example.com", "192.0.2.1");
+        for _ in 0..10 {
+            admission.sign_in("owner@example.com", "198.51.100.7").await.unwrap();
+        }
+        // 陌生来源仍共用原有额度，换来源也不能多猜一次。
+        for stranger in ["198.51.100.7", "203.0.113.9"] {
+            assert_eq!(admission.sign_in("owner@example.com", stranger).await.unwrap_err().http_status(), 429);
+        }
+        // 熟悉来源的额度同样有限，并且只对登录成功过的账户有效。
+        for _ in 0..10 {
+            admission.sign_in("owner@example.com", "192.0.2.1").await.unwrap();
+        }
+        assert_eq!(admission.sign_in("owner@example.com", "192.0.2.1").await.unwrap_err().http_status(), 429);
+        assert!(!admission.familiar.contains("other@example.com", "192.0.2.1"));
+
+        for i in 0..FamiliarSignIns::CAPACITY {
+            admission.familiar.remember("churn@example.com", &i.to_string());
+        }
+        assert!(!admission.familiar.contains("owner@example.com", "192.0.2.1"));
+        assert_eq!(admission.familiar.0.lock().unwrap().len(), FamiliarSignIns::CAPACITY);
+    }
+
+    #[tokio::test]
+    async fn only_a_successful_sign_in_makes_a_network_familiar() {
+        let (state, dir) = state().await;
+        let password = "password123";
+        state
+            .services
+            .auth
+            .register(&memoswish_protocol::RegisterRequest {
+                email: "owner@example.com".into(),
+                password: password.into(),
+                display_name: "Owner".into(),
+                consent: None,
+                tenant_name: None,
+            })
+            .await
+            .unwrap();
+        let app = test_router(state.clone());
+        let attempt = |password| app.clone().oneshot(login("/v1/auth/login", "OWNER@example.com", password));
+        assert_eq!(attempt("incorrect").await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert!(!state.auth_admission.familiar.contains("owner@example.com", "127.0.0.1"));
+        assert_eq!(attempt(password).await.unwrap().status(), StatusCode::OK);
+        for _ in 0..8 {
+            state.auth_admission.account("owner@example.com").await.unwrap();
+        }
+        assert_eq!(state.auth_admission.account("owner@example.com").await.unwrap_err().http_status(), 429);
+        assert_eq!(attempt(password).await.unwrap().status(), StatusCode::OK);
+        crate::runtime::cleanup_test_app(dir, &[&state]).await;
     }
 
     #[tokio::test]
