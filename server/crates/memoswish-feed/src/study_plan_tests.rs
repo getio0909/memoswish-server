@@ -304,13 +304,17 @@ impl Study {
     }
 
     async fn answer_after(&self, page: &FeedPage, index: usize, remembered: bool, seconds: i64) {
-        self.wait(Duration::seconds(seconds + 1));
+        self.view(page, index, remembered, Duration::seconds(seconds)).await;
+    }
+
+    async fn view(&self, page: &FeedPage, index: usize, remembered: bool, dwell: Duration) {
+        self.wait(dwell + Duration::seconds(1));
         let item = &page.items[index];
         let now = *self.time.lock().unwrap();
-        let mut answer = event(&item.card.id, item.slot, u32::try_from(seconds).unwrap() * 1_000, 1);
-        answer.event_id = format!("{}-{}", page.session_id, item.slot);
+        let mut answer = event(&item.card.id, item.slot, u32::try_from(dwell.num_milliseconds()).unwrap(), 1);
+        answer.event_id = format!("{}-{}-{}", page.session_id, item.slot, now.timestamp_millis());
         answer.delivery_id = item.delivery_id.clone();
-        answer.shown_at = now - Duration::seconds(seconds);
+        answer.shown_at = now - dwell;
         answer.recall_failed = !remembered;
         let mut batch = examples::sample_feedback_batch();
         batch.session_id = page.session_id.clone();
@@ -371,6 +375,48 @@ async fn a_study_session_ends_and_brings_back_what_was_forgotten() {
         ..Default::default()
     };
     assert!(matches!(study.feed.next_page(&study.p, &conflict).await, Err(CoreError::Conflict(_))));
+}
+
+#[tokio::test]
+async fn a_new_card_swiped_past_quickly_comes_back_the_next_day() {
+    let study = Study::new(2).await;
+    let quick = Duration::milliseconds(800);
+    let memory = || async {
+        study.repo.get_memory(&study.p.tenant_id, &study.p.user_id, "card-000").await.unwrap().unwrap()
+    };
+    let first = study.page("study", None).await;
+    study.view(&first, 0, true, quick).await;
+    let due = *study.time.lock().unwrap() - quick + Duration::hours(16);
+    study.answer(&first, 1, true).await;
+    // 当天来回滑动不改变安排，也不算复习。
+    study.view(&first, 0, true, quick).await;
+    let skipped = memory().await;
+    assert_eq!((skipped.reps, skipped.exposures, skipped.last_rating, skipped.due), (0, 2, None, Some(due)));
+    let done = study.page("study", Some(&first)).await;
+    assert!(done.items.is_empty());
+    assert_eq!(progress(&done), (0, 0, 1));
+    assert_eq!(done.progress.unwrap().next_due_at, Some(due));
+    assert_eq!(study.feed.study_list(&study.p).await.unwrap().decks[0].new_cards, 0);
+
+    let now = *study.time.lock().unwrap();
+    study.wait(due - now);
+    let next_day = study.page("study", None).await;
+    assert_eq!(card_ids(&next_day), ["card-000"]);
+    assert_eq!(next_day.items[0].reason, FeedReason::New);
+    study.view(&next_day, 0, true, quick).await;
+    let known = memory().await;
+    assert_eq!((known.reps, known.last_rating), (1, Some(4)));
+    assert!(known.due.unwrap() > *study.time.lock().unwrap() + Duration::days(7));
+}
+
+#[tokio::test]
+async fn a_new_card_read_properly_after_a_quick_swipe_is_scheduled_at_once() {
+    let study = Study::new(1).await;
+    let page = study.page("study", None).await;
+    study.view(&page, 0, true, Duration::milliseconds(800)).await;
+    study.answer(&page, 0, true).await;
+    let memory = study.repo.get_memory(&study.p.tenant_id, &study.p.user_id, "card-000").await.unwrap().unwrap();
+    assert_eq!((memory.reps, memory.last_rating), (1, Some(3)));
 }
 
 #[tokio::test]

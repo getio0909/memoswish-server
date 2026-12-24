@@ -175,6 +175,25 @@ pub(crate) fn is_due(memory: &MemoryState, now: DateTime<Utc>, fsrs: &Fsrs) -> b
     memory.reps > 0 && (memory.last_review.is_none() || due_at(memory, fsrs).is_some_and(|due| due <= now))
 }
 
+/// 快速划走的新卡隔这么久再出现：白天划走的当天不再出现，晚上划走的第二天就能见到。
+const NEW_CARD_REST_HOURS: i64 = 16;
+
+/// 快速划走没学过的卡片时，返回它再次出现的时间；休息过一次之后不再推迟。
+fn postpone_new_card(memory: &MemoryState, shown_at: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if memory.reps > 0 {
+        return None;
+    }
+    match memory.due {
+        None => shown_at.checked_add_signed(Duration::hours(NEW_CARD_REST_HOURS)),
+        due => due.filter(|due| shown_at < *due),
+    }
+}
+
+/// 被快速划走、隔天才再出现的新卡。
+pub(crate) fn is_postponed(memory: Option<&MemoryState>, now: DateTime<Utc>) -> bool {
+    memory.is_some_and(|memory| memory.reps == 0 && memory.due.is_some_and(|due| due > now))
+}
+
 /// 超过这段时间后只按记忆模型的到期时间安排，避免升级后突然涌入旧的失误卡。
 const RELEARN_WINDOW_HOURS: i64 = 12;
 
@@ -248,11 +267,21 @@ fn card_assets(card: &Card) -> Vec<AssetRef> {
 
 // 一次预算覆盖 CAS、数据库可重试冲突及重新计算，不引入第二层重试或计时器。
 const TRANSACTION_ATTEMPTS: usize = 8;
-const LEGACY_ISSUED_POLICY_VERSIONS: [&str; 2] = [
+const LEGACY_ISSUED_POLICY_VERSIONS: [&str; 3] = [
     "delivery-v1-fsrs6.6.2-adapter2-signals1-chronology1-days1-feed1",
     "delivery-v1-fsrs6.6.2-adapter2-signals1-chronology1-days1-feed2",
+    "delivery-v1-fsrs6.6.2-adapter2-signals2-chronology1-days1-feed3",
 ];
-const ISSUED_POLICY_VERSION: &str = "delivery-v1-fsrs6.6.2-adapter2-signals2-chronology1-days1-feed3";
+const ISSUED_POLICY_VERSION: &str = "delivery-v1-fsrs6.6.2-adapter2-signals3-chronology1-days1-feed3";
+
+/// 投递签发时的信号规则版本；没有投递记录的曝光按现行规则解释。
+fn signal_rules(policy_version: Option<&str>) -> u8 {
+    match policy_version {
+        Some(version) if version.contains("-signals1-") => 1,
+        Some(version) if version.contains("-signals2-") => 2,
+        _ => 3,
+    }
+}
 
 async fn retry_learning<F, Fut>(mut attempt: F) -> CoreResult<LearningEventOutcome>
 where
@@ -712,7 +741,7 @@ impl FeedService {
                     .push(RejectedEvent { event_id: e.event_id.clone(), reason: "invalid swipe_velocity".into() });
                 continue;
             }
-            let mut record = FeedbackEventRecord {
+            let record = FeedbackEventRecord {
                 tenant_id: p.tenant_id.clone(),
                 user_id: p.user_id.clone(),
                 session_id: batch.session_id.clone(),
@@ -761,11 +790,8 @@ impl FeedService {
                 configuration.as_ref().map(|cfg| Fsrs::new(&cfg.fsrs_parameters, cfg.desired_retention)).transpose()?;
             let fsrs = issued_fsrs.as_ref().unwrap_or(&self.fsrs);
             // 规则随投递签发时固定，离线补传不受服务端升级影响。
-            let legacy_signals = delivery.as_ref().is_some_and(|d| {
-                LEGACY_ISSUED_POLICY_VERSIONS.iter().any(|version| d.policy.version.starts_with(&format!("{version}:")))
-            });
-            let outcome = if legacy_signals { signals.interpret_v1(e) } else { signals.interpret(e) };
-            record.rating = outcome.rating.map(|r| r as u8);
+            let rules = signal_rules(delivery.as_ref().map(|d| d.policy.version.as_str()));
+            let interpreted = if rules == 1 { signals.interpret_v1(e) } else { signals.interpret(e) };
             let applied = retry_learning(|| async {
                 let snapshot = self.repo.get_versioned_memory(&p.tenant_id, &p.user_id, &e.card_id).await?;
                 #[cfg(test)]
@@ -787,11 +813,18 @@ impl FeedService {
                     starred: false,
                     last_rating: None,
                 });
+                // 没学过的卡片被快速划走，还不能说明已经会了：不评分，隔天再出现；再次快速划走才算 Easy。
+                let mut outcome = interpreted;
+                if rules >= 3 && outcome.rating == Some(Rating::Easy) {
+                    let shown_at = crate::learning_policy::shown_at(e, clock_ahead);
+                    if let Some(until) = postpone_new_card(&state, shown_at).filter(|_| shown_at <= now) {
+                        state.due = Some(until);
+                        outcome.rating = None;
+                    }
+                }
                 let mut application =
                     crate::learning_policy::application(e, now, clock_ahead, state.last_review, outcome, signals, fsrs);
-                if legacy_signals {
-                    application.signal_version = "implicit-signals-v1".into();
-                }
+                application.signal_version = format!("implicit-signals-v{rules}");
                 if let Some(delivery) = &delivery {
                     application.attribution_source = "issued_delivery_policy".into();
                     application.issued_delivery = Some(delivery.attribution.clone());
@@ -820,6 +853,7 @@ impl FeedService {
                     state.due = Some(reviewed_at + Duration::milliseconds((ivl * 86_400_000.0) as i64));
                 }
                 let mut record = record.clone();
+                record.rating = outcome.rating.map(|r| r as u8);
                 let disposition = application.disposition;
                 record.application = Some(application);
                 let result = self.repo.try_apply_learning_event_for_principal(p, &record, expected, &state).await;
@@ -1538,19 +1572,19 @@ mod tests {
             client_id: "c1".into(),
 
             sent_at: test_now(),
-            events: vec![event("card-000", 0, 800, 0), event("card-001", 1, 5_000, 3), event("missing", 2, 1_000, 0)],
+            events: vec![event("card-000", 0, 4_000, 0), event("card-001", 1, 5_000, 3), event("missing", 2, 1_000, 0)],
         };
         let ack = feed.record_feedback(&p, &batch).await.unwrap();
         assert_eq!((ack.accepted, ack.duplicates, ack.rejected.len()), (2, 0, 1));
         let again = feed.record_feedback(&p, &batch).await.unwrap();
         assert_eq!((again.accepted, again.duplicates), (0, 2));
 
-        let easy = repo.get_memory(&p.tenant_id, &p.user_id, "card-000").await.unwrap().unwrap();
+        let good = repo.get_memory(&p.tenant_id, &p.user_id, "card-000").await.unwrap().unwrap();
         let hard = repo.get_memory(&p.tenant_id, &p.user_id, "card-001").await.unwrap().unwrap();
-        assert_eq!(easy.last_rating, Some(Rating::Easy as u8));
+        assert_eq!(good.last_rating, Some(Rating::Good as u8));
         assert!(hard.starred);
-        assert!(easy.stability > hard.stability);
-        assert_eq!(easy.exposures, 1);
+        assert!(good.stability > hard.stability);
+        assert_eq!(good.exposures, 1);
 
         let stats = feed.stats(&p).await.unwrap();
         assert_eq!((stats.total_cards, stats.seen_cards, stats.starred_cards), (5, 2, 1));
@@ -1627,8 +1661,16 @@ mod tests {
         assert_eq!(feed.learner_preferences(&p).await.unwrap().recommended_retention, None);
         let initial = FeedConfig::default().desired_retention as f32;
 
-        // 连续 6 张卡片快速划走（Easy 评分，稳定性高、难度低、无遗忘），推荐保持率应高于默认值。
-        let easy_events: Vec<_> = (0..6).map(|i| event(&format!("card-{i:03}"), i, 800, 0)).collect();
+        // 6 张卡片隔天再次快速划走（Easy 评分，稳定性高、难度低、无遗忘），推荐保持率应高于默认值。
+        let easy_events: Vec<_> = [1, 0]
+            .into_iter()
+            .flat_map(|days_ago| (0..6).map(move |i| (days_ago, i)))
+            .map(|(days_ago, i)| {
+                let mut ev = event(&format!("card-{i:03}"), i + 20 * days_ago, 800, 0);
+                ev.shown_at -= Duration::days(days_ago as i64);
+                ev
+            })
+            .collect();
         feed.record_feedback(
             &p,
             &FeedbackBatch {
@@ -1784,7 +1826,7 @@ mod tests {
     ) {
         let (feed, repo, p) = seeded_in(backend, 2).await;
         let mut a = examples::sample_feedback_batch();
-        a.events = vec![event("card-000", 0, 800, 0)];
+        a.events = vec![event("card-000", 0, 4_000, 0)];
         a.events[0].shown_at -= Duration::days(1);
         // SQLite 以毫秒保存时间，让双后端采用相同的精确事件瞬间。
         a.events[0].shown_at = DateTime::from_timestamp_millis(a.events[0].shown_at.timestamp_millis()).unwrap();

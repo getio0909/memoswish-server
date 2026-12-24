@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use crate::FeedService;
-use crate::engine::awaits_review;
+use crate::engine::{awaits_review, is_postponed};
 use memoswish_core::{CoreResult, Principal};
 use memoswish_protocol::*;
 impl FeedService {
@@ -51,7 +51,7 @@ impl FeedService {
                     Some(memory) if memory.reps > 0 => {
                         *due += u32::from(awaits_review(memory, now, learner.scheduler()))
                     }
-                    _ => *fresh += 1,
+                    memory => *fresh += u32::from(!is_postponed(memory.as_ref(), now)),
                 }
                 Ok(())
             })

@@ -110,7 +110,7 @@ impl CandidateSet {
         let mut surprise = Vec::new();
         let mut surprise_seen = 0;
         let mut distinct = 0;
-        let mut fairness: Option<(bool, FeedCardMetadata)> = None;
+        let mut fairness: Option<(u8, FeedCardMetadata)> = None;
         let mut rng = SplitMix64::from_parts(&session.id, session.next_slot);
         let epoch = DateTime::<Utc>::UNIX_EPOCH;
         repo.visit_feed_metadata(&p.tenant_id, &p.user_id, deck, &mut |metadata| {
@@ -127,7 +127,9 @@ impl CandidateSet {
             });
             let is_due = reviewed.is_some_and(|(m, _)| crate::engine::is_due(m, now, fsrs));
             // 混排页优先在完整到期集合内选最久未发的卡；旧页对所有候选沿用同一公平顺序。
-            let deferred = due_first && !is_due;
+            // 隔天才再出现的新卡排在最后，没有别的卡片时才会提前给出。
+            let postponed = crate::engine::is_postponed(metadata.memory.as_ref(), now);
+            let deferred = u8::from(due_first && !is_due) + 2 * u8::from(postponed);
             if fairness.as_ref().is_none_or(|(old_deferred, old)| {
                 (deferred, metadata.last_issued_seq, metadata.created_at, &metadata.card_id)
                     < (*old_deferred, old.last_issued_seq, old.created_at, &old.card_id)
@@ -141,6 +143,7 @@ impl CandidateSet {
                 .map_or(-1, |position| position as i64);
             fallback.offer(&metadata, last_seen as f64, epoch, cap);
             match reviewed {
+                None if postponed => {}
                 None => fresh.offer(&metadata, 0.0, epoch, cap),
                 Some((memory, r)) => {
                     if is_due {

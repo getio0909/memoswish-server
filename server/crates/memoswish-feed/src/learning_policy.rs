@@ -6,6 +6,12 @@ use memoswish_protocol::ImplicitFeedback;
 
 use crate::{Fsrs, Outcome, SignalPolicy};
 
+/// 校正手机时钟后的曝光时间，与调度使用相同的毫秒精度。
+pub(crate) fn shown_at(event: &ImplicitFeedback, clock_ahead: Duration) -> DateTime<Utc> {
+    let shown_at = event.shown_at.checked_sub_signed(clock_ahead).unwrap_or(event.shown_at);
+    DateTime::from_timestamp_millis(shown_at.timestamp_millis()).expect("valid UTC milliseconds")
+}
+
 /// 先按原始瞬间排除未来，再按共同的毫秒精度比较，保留旧投影的更细精度屏障。
 pub(crate) fn application(
     event: &ImplicitFeedback,
@@ -16,9 +22,8 @@ pub(crate) fn application(
     signals: &SignalPolicy,
     fsrs: &Fsrs,
 ) -> LearningApplication {
-    let shown_at = event.shown_at.checked_sub_signed(clock_ahead).unwrap_or(event.shown_at);
-    let effective = DateTime::from_timestamp_millis(shown_at.timestamp_millis()).expect("valid UTC milliseconds");
-    let disposition = if shown_at > received_at {
+    let effective = shown_at(event, clock_ahead);
+    let disposition = if event.shown_at.checked_sub_signed(clock_ahead).unwrap_or(event.shown_at) > received_at {
         LearningDisposition::FutureNotScheduled
     } else if outcome.rating.is_none() {
         LearningDisposition::NotRated
@@ -31,7 +36,7 @@ pub(crate) fn application(
         disposition,
         effective_at: (disposition == LearningDisposition::Scheduled).then_some(effective),
         star: outcome.star,
-        signal_version: "implicit-signals-v2".into(),
+        signal_version: "implicit-signals-v3".into(),
         signal_thresholds: SignalThresholds {
             fast_swipe_ms: signals.fast_swipe_ms,
             reinforce_loops: signals.reinforce_loops,

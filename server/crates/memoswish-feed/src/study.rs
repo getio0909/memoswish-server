@@ -9,7 +9,7 @@ use memoswish_protocol::{Card, FeedItem, FeedPage, FeedQuery, FeedReason, StudyP
 
 use crate::FeedService;
 use crate::candidates::{RankedPool, is_unseen};
-use crate::engine::{due_at, is_due, needs_relearning};
+use crate::engine::{due_at, is_due, is_postponed, needs_relearning};
 
 /// 没记住的卡片隔这么久再出现，与 FSRS 和 Anki 默认的重学步长一致。
 const RELEARN_AFTER_MINUTES: i64 = 10;
@@ -59,6 +59,11 @@ impl FeedService {
         self.repo()
             .visit_feed_metadata(&p.tenant_id, &p.user_id, deck, &mut |card| {
                 if !card.studyable(deck, now) || waiting.contains(&card.card_id) {
+                    return Ok(());
+                }
+                if is_postponed(card.memory.as_ref(), now) {
+                    let due = card.memory.as_ref().and_then(|memory| memory.due);
+                    totals.next_due_at = totals.next_due_at.into_iter().chain(due).min();
                     return Ok(());
                 }
                 let Some(memory) = card.memory.as_ref().filter(|memory| memory.reps > 0) else {
