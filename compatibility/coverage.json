@@ -181,6 +181,11 @@
     "SpeechDiagnosticState": "server/crates/memoswish-protocol/src/tts.rs",
     "StarterDeck": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "StarterInstall": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
+    "StudyDeck": "server/crates/memoswish-protocol/src/learning_controls.rs",
+    "StudyDeckCommand": "server/crates/memoswish-protocol/src/learning_controls.rs",
+    "StudyDeckControl": "server/crates/memoswish-protocol/src/learning_controls.rs",
+    "StudyList": "server/crates/memoswish-protocol/src/learning_controls.rs",
+    "StudyProgress": "server/crates/memoswish-protocol/src/feed.rs",
     "SwipeDirection": "server/crates/memoswish-protocol/src/feedback.rs",
     "TransferOwnershipRequest": "server/crates/memoswish-protocol/src/lifecycle.rs",
     "TtsAttachmentReceipt": "server/crates/memoswish-protocol/src/tts.rs",
@@ -763,6 +768,12 @@
     [
       "server/crates/memoswishd/src/learning_controls.rs",
       "GET",
+      "/v1/learning/decks",
+      "study_list"
+    ],
+    [
+      "server/crates/memoswishd/src/learning_controls.rs",
+      "GET",
       "/v1/learning/hidden",
       "hidden"
     ],
@@ -777,6 +788,12 @@
       "POST",
       "/v1/learning/cards/{id}/control",
       "set_control"
+    ],
+    [
+      "server/crates/memoswishd/src/learning_controls.rs",
+      "POST",
+      "/v1/learning/decks/{id}/control",
+      "set_study_deck"
     ],
     [
       "server/crates/memoswishd/src/learning_controls.rs",

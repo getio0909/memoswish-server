@@ -426,6 +426,9 @@ impl Services {
     ) -> CoreResult<memoswish_protocol::MixedFeedPage> {
         let mut issued = self.feed.issue_page(p, query, languages).await?;
         issued.learning = render_page(issued.learning);
+        if query.is_discover() {
+            issued.learning.mode.clone_from(&query.mode);
+        }
         Ok(memoswish_feed::community_mix::mixed_page(issued))
     }
 

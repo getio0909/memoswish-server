@@ -1,22 +1,29 @@
 //! 接受序列的时间处置与应用策略来源。
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use memoswish_core::repo::{LearningApplication, LearningDisposition, SignalThresholds};
 use memoswish_protocol::ImplicitFeedback;
 
 use crate::{Fsrs, Outcome, SignalPolicy};
 
+/// 校正手机时钟后的曝光时间，与调度使用相同的毫秒精度。
+pub(crate) fn shown_at(event: &ImplicitFeedback, clock_ahead: Duration) -> DateTime<Utc> {
+    let shown_at = event.shown_at.checked_sub_signed(clock_ahead).unwrap_or(event.shown_at);
+    DateTime::from_timestamp_millis(shown_at.timestamp_millis()).expect("valid UTC milliseconds")
+}
+
 /// 先按原始瞬间排除未来，再按共同的毫秒精度比较，保留旧投影的更细精度屏障。
 pub(crate) fn application(
     event: &ImplicitFeedback,
     received_at: DateTime<Utc>,
+    clock_ahead: Duration,
     last_review: Option<DateTime<Utc>>,
     outcome: Outcome,
     signals: &SignalPolicy,
     fsrs: &Fsrs,
 ) -> LearningApplication {
-    let effective = DateTime::from_timestamp_millis(event.shown_at.timestamp_millis()).expect("valid UTC milliseconds");
-    let disposition = if event.shown_at > received_at {
+    let effective = shown_at(event, clock_ahead);
+    let disposition = if event.shown_at.checked_sub_signed(clock_ahead).unwrap_or(event.shown_at) > received_at {
         LearningDisposition::FutureNotScheduled
     } else if outcome.rating.is_none() {
         LearningDisposition::NotRated
@@ -29,7 +36,7 @@ pub(crate) fn application(
         disposition,
         effective_at: (disposition == LearningDisposition::Scheduled).then_some(effective),
         star: outcome.star,
-        signal_version: "implicit-signals-v2".into(),
+        signal_version: "implicit-signals-v3".into(),
         signal_thresholds: SignalThresholds {
             fast_swipe_ms: signals.fast_swipe_ms,
             reinforce_loops: signals.reinforce_loops,
@@ -41,7 +48,11 @@ pub(crate) fn application(
         scheduler_adapter_version: "learntok-fsrs-v2".into(),
         scheduler_parameters: fsrs.parameters().to_vec(),
         desired_retention: fsrs.desired_retention,
-        chronology_version: "acceptance-sequence-ms-v1".into(),
+        chronology_version: if clock_ahead.is_zero() {
+            "acceptance-sequence-ms-v1".into()
+        } else {
+            "acceptance-sequence-ms-v1-clock-corrected".into()
+        },
         day_policy_version: "elapsed-utc-24h-floor-v1".into(),
         issued_delivery: None,
         attribution_source: "acceptance_time_configuration".into(),
@@ -52,7 +63,6 @@ pub(crate) fn application(
 mod tests {
     use super::*;
     use crate::Rating;
-    use chrono::Duration;
 
     #[test]
     fn precise_chronology_and_legacy_precision_barrier() {
@@ -61,7 +71,9 @@ mod tests {
         event.shown_at = base + Duration::nanoseconds(900_000);
         let now = base + Duration::days(1);
         let outcome = Outcome { rating: Some(Rating::Good), star: false };
-        let make = |last| application(&event, now, last, outcome, &SignalPolicy::default(), &Fsrs::default());
+        let make = |last| {
+            application(&event, now, Duration::zero(), last, outcome, &SignalPolicy::default(), &Fsrs::default())
+        };
         assert_eq!(make(Some(base)).effective_at, Some(base));
         assert_eq!(make(Some(base + Duration::nanoseconds(1))).disposition, LearningDisposition::LateNotScheduled);
         assert_eq!(make(None).effective_at, Some(base));

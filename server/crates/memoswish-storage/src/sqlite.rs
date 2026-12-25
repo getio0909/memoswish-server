@@ -1781,7 +1781,7 @@ impl SqliteRepository {
             if let Some(gate) = &self.learning_gate { gate.pause(crate::learning::TestPoint::AfterInsert).await; }
             let explicit_star: Option<bool> = sqlx::query_scalar("SELECT starred FROM personal_favorites WHERE tenant_id=$1 AND user_id=$2 AND card_id=$3").bind(&s.tenant_id).bind(&s.user_id).bind(&s.card_id).fetch_optional(&mut *tx).await?;
             let changed = sqlx::query("INSERT INTO memory_states(tenant_id,user_id,card_id,stability,difficulty,reps,lapses,exposures,last_review,due,starred,last_rating,projection_version) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13 WHERE ?14 IS NULL OR EXISTS(SELECT 1 FROM memory_states WHERE tenant_id=?1 AND user_id=?2 AND card_id=?3)
-                ON CONFLICT(tenant_id,user_id,card_id) DO UPDATE SET stability=CASE WHEN ?15 THEN excluded.stability ELSE memory_states.stability END,difficulty=CASE WHEN ?15 THEN excluded.difficulty ELSE memory_states.difficulty END,reps=CASE WHEN ?15 THEN excluded.reps ELSE memory_states.reps END,lapses=CASE WHEN ?15 THEN excluded.lapses ELSE memory_states.lapses END,exposures=excluded.exposures,last_review=CASE WHEN ?15 THEN excluded.last_review ELSE memory_states.last_review END,due=CASE WHEN ?15 THEN excluded.due ELSE memory_states.due END,starred=excluded.starred,last_rating=CASE WHEN ?15 THEN excluded.last_rating ELSE memory_states.last_rating END,projection_version=excluded.projection_version WHERE memory_states.projection_version=?14")
+                ON CONFLICT(tenant_id,user_id,card_id) DO UPDATE SET stability=CASE WHEN ?15 THEN excluded.stability ELSE memory_states.stability END,difficulty=CASE WHEN ?15 THEN excluded.difficulty ELSE memory_states.difficulty END,reps=CASE WHEN ?15 THEN excluded.reps ELSE memory_states.reps END,lapses=CASE WHEN ?15 THEN excluded.lapses ELSE memory_states.lapses END,exposures=excluded.exposures,last_review=CASE WHEN ?15 THEN excluded.last_review ELSE memory_states.last_review END,due=CASE WHEN ?15 OR memory_states.reps=0 THEN excluded.due ELSE memory_states.due END,starred=excluded.starred,last_rating=CASE WHEN ?15 THEN excluded.last_rating ELSE memory_states.last_rating END,projection_version=excluded.projection_version WHERE memory_states.projection_version=?14")
                 .bind(&s.tenant_id).bind(&s.user_id).bind(&s.card_id).bind(s.stability).bind(s.difficulty)
                 .bind(i64::from(s.reps)).bind(i64::from(s.lapses)).bind(i64::from(s.exposures))
                 .bind(s.last_review.as_ref().map(fmt_ts)).bind(s.due.as_ref().map(fmt_ts)).bind(explicit_star.unwrap_or(s.starred)).bind(s.last_rating.map(i64::from))
@@ -1976,7 +1976,7 @@ fn candidate_metadata_columns() -> &'static str {
      m.tenant_id,m.user_id,m.card_id,\
      CASE WHEN typeof(m.stability) IN ('real','integer') THEN printf('%!.26g',m.stability) END,\
      CASE WHEN typeof(m.difficulty) IN ('real','integer') THEN printf('%!.26g',m.difficulty) END,\
-     m.reps,m.lapses,m.exposures,m.last_review,m.due,m.starred,m.last_rating) END) AS metadata"
+     m.reps,m.lapses,m.exposures,m.last_review,m.due,m.starred,m.last_rating) END,c.deck_id,COALESCE(d.excluded,0)) AS metadata"
 }
 
 #[derive(serde::Deserialize)]
@@ -1987,6 +1987,8 @@ struct SqliteFeedMetadata {
     buried_until_ms: Option<i64>,
     last_issued_seq: i64,
     memory: Option<SqliteFeedMemory>,
+    deck_id: String,
+    deck_excluded: i64,
 }
 
 #[derive(serde::Deserialize)]
@@ -2029,6 +2031,8 @@ fn candidate_metadata(row: &sqlx::sqlite::SqliteRow) -> CoreResult<FeedCardMetad
         })
         .transpose()?;
     Ok(FeedCardMetadata {
+        deck_id: raw.deck_id,
+        deck_excluded: raw.deck_excluded != 0,
         card_id: raw.card_id,
         created_at: parse_ts(&raw.created_at)?,
         suspended: raw.suspended != 0,

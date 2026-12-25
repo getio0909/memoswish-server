@@ -23,7 +23,7 @@ The commands below verify the server tree locally. Until the single public-upstr
 
 ## Releases and verification (maintainer reference)
 
-GitHub Releases on `getio0909/memoswish-server` publish the Linux server tarballs (`x86_64` Tier 1; `aarch64` Tier 2, best effort) and document the GHCR container image (Tier 2, best effort). The current release is `v1.2.0`.
+GitHub Releases on `getio0909/memoswish-server` publish the Linux server tarballs (`x86_64` Tier 1; `aarch64` Tier 2, best effort) and document the GHCR container image (Tier 2, best effort). The current release is `v1.3.0`.
 
 ### Verifying a downloaded release
 
@@ -39,4 +39,4 @@ gh attestation verify "oci://ghcr.io/$repo@$digest" --bundle-from-oci --repo "$r
 
 ### Maintainer release workflow
 
-Each minor version has its own release branch, for example `release/1.2` for 1.2.x tags. Dispatch **Server release** from that branch with `dry_run=true` and the full public source commit to rehearse a release. Create matching version tags from the release branch in both the full and server repositories. Push the full tag before the server tag so the build can resolve the exact deployment source. Each server tag builds on Debian 12 with Rust 1.100.0, tests the daemon on `x86_64` and `aarch64`, and checks that both binaries load on Ubuntu 22.04. RC and final tags stage separate verified drafts and retain their images by digest. Dispatch **Promote server release** from the default branch with the final tag, approved release ID and SHA-256 of the original snapshot to publish the draft and tag its verified index.
+Each minor version has its own release branch, for example `release/1.3` for 1.3.x tags. Dispatch **Server release** from that branch with `dry_run=true` and the full public source commit to rehearse a release. Create matching version tags from the release branch in both the full and server repositories. Push the full tag before the server tag so the build can resolve the exact deployment source. Each server tag builds on Debian 12 with Rust 1.100.0, tests the daemon on `x86_64` and `aarch64`, and checks that both binaries load on Ubuntu 22.04. RC and final tags stage separate verified drafts and retain their images by digest. Dispatch **Promote server release** from the default branch with the final tag, approved release ID and SHA-256 of the original snapshot to publish the draft and tag its verified index.

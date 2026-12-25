@@ -17,7 +17,7 @@ pub struct Outcome {
 /// 可调阈值。默认值用于隐式反馈评分。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SignalPolicy {
-    /// 快划阈值：低于此停留时长且上滑、未翻转 → Easy。
+    /// 快划阈值：低于此停留时长且上滑、未翻转 → Easy；没学过的卡片第一次快划不评分，隔天再出现。
     pub fast_swipe_ms: u32,
     /// 循环次数达到此值 → Hard + 标星。
     pub reinforce_loops: u32,

@@ -74,3 +74,40 @@ pub struct HiddenCardsPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_after: Option<String>,
 }
+
+/// 学习清单中的一个卡组（2.38）。计数只含已发布且未被本人隐藏的卡片。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StudyDeck {
+    pub deck_id: String,
+    pub title: String,
+    /// 是否在学习清单内。移出后不再进入「全部」，记忆与复习历史保持不变。
+    pub in_study_list: bool,
+    pub revision: i64,
+    pub total_cards: u32,
+    /// 现在到期、可以复习的卡片数。
+    pub due_cards: u32,
+    /// 尚未学过的卡片数，不受每日新卡上限影响。
+    pub new_cards: u32,
+}
+
+/// `GET /v1/learning/decks` 响应，按卡组创建时间排列（2.38）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StudyList {
+    pub decks: Vec<StudyDeck>,
+}
+
+/// 把卡组加入或移出学习清单（2.38）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StudyDeckCommand {
+    pub expected_revision: i64,
+    pub in_study_list: bool,
+}
+
+/// 某个卡组当前的学习清单状态（2.38）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StudyDeckControl {
+    pub deck_id: String,
+    pub revision: i64,
+    pub in_study_list: bool,
+}

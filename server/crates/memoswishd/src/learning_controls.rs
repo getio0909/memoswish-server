@@ -9,7 +9,7 @@ use axum::{
         Path, Query, State,
         rejection::{JsonRejection, PathRejection, QueryRejection},
     },
-    routing::get,
+    routing::{get, post},
 };
 use memoswish_core::CoreError;
 use memoswish_protocol::*;
@@ -18,6 +18,8 @@ pub fn router() -> Router<AppState> {
         .route("/v1/learning/preferences", get(preferences).post(retention))
         .route("/v1/learning/cards/{id}/control", get(control).post(set_control))
         .route("/v1/learning/hidden", get(hidden))
+        .route("/v1/learning/decks", get(study_list))
+        .route("/v1/learning/decks/{id}/control", post(set_study_deck))
         .layer(axum::extract::DefaultBodyLimit::max(2048))
         .layer(axum::middleware::from_fn(no_store))
 }
@@ -55,6 +57,18 @@ async fn set_control(
 ) -> ApiResult<Json<LearnerCardControl>> {
     let Path(id) = path.map_err(|_| CoreError::invalid("invalid card control path"))?;
     Ok(Json(st.services.set_card_control(&p, &id, &body(v)?).await?))
+}
+async fn study_list(State(st): State<AppState>, Auth(p): Auth) -> ApiResult<Json<StudyList>> {
+    Ok(Json(st.services.study_list(&p).await?))
+}
+async fn set_study_deck(
+    State(st): State<AppState>,
+    Auth(p): Auth,
+    path: Result<Path<String>, PathRejection>,
+    v: Result<Json<StudyDeckCommand>, JsonRejection>,
+) -> ApiResult<Json<StudyDeckControl>> {
+    let Path(id) = path.map_err(|_| CoreError::invalid("invalid study deck path"))?;
+    Ok(Json(st.services.set_study_deck(&p, &id, &body(v)?).await?))
 }
 #[derive(serde::Deserialize)]
 struct Page {

@@ -18,6 +18,7 @@ pub use fsrs::{Fsrs, Rating};
 pub use signals::{Outcome, SignalPolicy};
 
 mod controls;
+mod study;
 
 #[cfg(test)]
 mod test_environment {

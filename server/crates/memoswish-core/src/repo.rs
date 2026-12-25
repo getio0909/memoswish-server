@@ -410,12 +410,24 @@ pub trait ReviewRepo: Send + Sync {
 /// 完整活卡域的轻量元数据，不包含卡片正文或资产。
 #[derive(Debug, Clone)]
 pub struct FeedCardMetadata {
+    pub deck_id: String,
+    /// 所属卡组已被本人移出学习清单；只影响未指定卡组的学习与到期计数。
+    pub deck_excluded: bool,
     pub suspended: bool,
     pub buried_until_ms: Option<i64>,
     pub last_issued_seq: i64,
     pub card_id: String,
     pub created_at: DateTime<Utc>,
     pub memory: Option<MemoryState>,
+}
+
+impl FeedCardMetadata {
+    /// 此刻是否可以投放：未被隐藏，且指定了卡组或所属卡组仍在学习清单内。
+    pub fn studyable(&self, deck_id: Option<&str>, now: DateTime<Utc>) -> bool {
+        !self.suspended
+            && self.buried_until_ms.is_none_or(|until| now.timestamp_millis() >= until)
+            && (deck_id.is_some() || !self.deck_excluded)
+    }
 }
 
 /// 候选读取保持在发页写事务之外，最终提交仍核验原主体和正文版本。
@@ -457,6 +469,10 @@ pub trait FeedCandidateRepo: Send + Sync {
         since: DateTime<Utc>,
         utc_offset_minutes: i32,
     ) -> CoreResult<std::collections::BTreeMap<String, u32>>;
+    /// 学习者自己设置的目标保持率；没有设置时为空。
+    async fn desired_retention(&self, tenant_id: &str, user_id: &str) -> CoreResult<Option<f64>>;
+    /// 会话最近发出、最后一次投递还没有收到反馈的卡片。
+    async fn unanswered_cards(&self, session: &FeedSession) -> CoreResult<std::collections::HashSet<String>>;
     /// 一次分组聚合返回各卡组的已发布卡数，口径与 `feed_summary().total_cards` 相同；无已发布卡的卡组不出现。
     async fn published_card_counts(&self, tenant_id: &str) -> CoreResult<std::collections::HashMap<String, u32>>;
     /// 既有响应为未分页数组，完整返回并按最近复习时间倒序排列。

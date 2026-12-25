@@ -27,6 +27,7 @@ const POLICY_KEY: &str = "/learntok/shared/deployment-v4.resource-policy.sha256"
 
 // 在测试夹具中恢复连续的 0042 边界，同时保留同一个部署标识。0043 只改数据。
 const RESTORE_PLAN_FIXTURE_SCHEMA: &str = "
+    DROP TABLE learner_deck_controls;
     DROP TABLE community_fork_updates;
     DROP INDEX community_forks_source;
     DROP TABLE community_reports;

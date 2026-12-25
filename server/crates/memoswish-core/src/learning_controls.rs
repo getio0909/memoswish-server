@@ -58,6 +58,15 @@ pub trait LearningControlsRepo: Send + Sync {
         after: Option<&str>,
         limit: u32,
     ) -> CoreResult<HiddenCardsPage>;
+    /// 本人对各卡组的学习清单设置；没有记录的卡组在清单内，修订为 0。
+    async fn study_deck_controls(&self, tenant_id: &str, p: &Principal) -> CoreResult<Vec<StudyDeckControl>>;
+    async fn set_study_deck(
+        &self,
+        tenant_id: &str,
+        p: &Principal,
+        deck: &str,
+        command: &StudyDeckCommand,
+    ) -> CoreResult<StudyDeckControl>;
 }
 
 #[cfg(test)]

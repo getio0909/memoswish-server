@@ -17,7 +17,8 @@ macro_rules! feed_candidate_repo {
                 );
                 sql.push(" FROM cards c LEFT JOIN memory_states m ON m.tenant_id=c.tenant_id AND m.card_id=c.id AND m.user_id=");
                 sql.push_bind(user_id);
-                sql.push(" LEFT JOIN learner_card_controls l ON l.tenant_id=c.tenant_id AND l.card_id=c.id AND l.user_id=").push_bind(user_id).push(" WHERE c.publication='published' AND c.tenant_id=").push_bind(tenant_id);
+                sql.push(" LEFT JOIN learner_card_controls l ON l.tenant_id=c.tenant_id AND l.card_id=c.id AND l.user_id=").push_bind(user_id)
+                    .push(" LEFT JOIN learner_deck_controls d ON d.tenant_id=c.tenant_id AND d.deck_id=c.deck_id AND d.user_id=").push_bind(user_id).push(" WHERE c.publication='published' AND c.tenant_id=").push_bind(tenant_id);
                 if let Some(deck) = deck_id {
                     sql.push(" AND c.deck_id=").push_bind(deck);
                 }
@@ -140,6 +141,56 @@ macro_rules! feed_candidate_repo {
                         Ok((day, total))
                     })
                     .collect()
+            }
+
+            async fn desired_retention(&self, tenant_id: &str, user_id: &str) -> CoreResult<Option<f64>> {
+                let retention: Option<Option<f64>> =
+                    sqlx::query_scalar("SELECT desired_retention FROM learner_preferences WHERE tenant_id=$1 AND user_id=$2")
+                        .bind(tenant_id)
+                        .bind(user_id)
+                        .fetch_optional(&self.pool)
+                        .await
+                        .map_err(crate::feed_candidates::query_error)?;
+                Ok(retention.flatten())
+            }
+
+            async fn unanswered_cards(
+                &self,
+                session: &memoswish_core::repo::FeedSession,
+            ) -> CoreResult<std::collections::HashSet<String>> {
+                let query_error = crate::feed_candidates::query_error;
+                let cards = &session.recent_card_ids;
+                if cards.is_empty() {
+                    return Ok(Default::default());
+                }
+                // 卡片编号按发出顺序保存，与末尾的投递位置一一对应。
+                let first = session.next_slot.saturating_sub(cards.len() as u64);
+                let mut sql = sqlx::QueryBuilder::<$db>::new("SELECT slot,delivery_id FROM feed_deliveries WHERE tenant_id=");
+                sql.push_bind(&session.tenant_id).push(" AND user_id=").push_bind(&session.user_id)
+                    .push(" AND session_id=").push_bind(&session.id)
+                    .push(" AND slot>=").push_bind(i64::try_from(first).map_err(CoreError::internal)?);
+                let mut deliveries = std::collections::HashMap::new();
+                for row in sql.build().fetch_all(&self.pool).await.map_err(query_error)? {
+                    let slot: i64 = row.try_get("slot").map_err(query_error)?;
+                    deliveries.insert(slot as u64, row.try_get::<String, _>("delivery_id").map_err(query_error)?);
+                }
+                let mut sql = sqlx::QueryBuilder::<$db>::new(
+                    "SELECT DISTINCT body->>'delivery_id' AS delivery_id FROM feedback_events WHERE body->>'delivery_id' IS NOT NULL AND tenant_id=",
+                );
+                sql.push_bind(&session.tenant_id).push(" AND user_id=").push_bind(&session.user_id)
+                    .push(" AND session_id=").push_bind(&session.id)
+                    .push(" AND card_id IN (").push(candidate_ids_sql())
+                    .push_bind(serde_json::json!(cards)).push("))");
+                let answered = sql.build().fetch_all(&self.pool).await.map_err(query_error)?.iter()
+                    .map(|row| row.try_get::<String, _>("delivery_id").map_err(query_error))
+                    .collect::<CoreResult<std::collections::HashSet<_>>>()?;
+                let latest: std::collections::HashMap<_, _> =
+                    cards.iter().zip(first..).collect();
+                Ok(latest
+                    .into_iter()
+                    .filter(|(_, slot)| deliveries.get(slot).is_some_and(|delivery| !answered.contains(delivery)))
+                    .map(|(card, _)| card.clone())
+                    .collect())
             }
 
             async fn published_card_counts(

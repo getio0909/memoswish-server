@@ -20,6 +20,17 @@ impl Services {
     ) -> CoreResult<LearnerCardControl> {
         self.feed.set_card_control(p, card, command).await
     }
+    pub async fn study_list(&self, p: &Principal) -> CoreResult<StudyList> {
+        self.feed.study_list(p).await
+    }
+    pub async fn set_study_deck(
+        &self,
+        p: &Principal,
+        deck: &str,
+        command: &StudyDeckCommand,
+    ) -> CoreResult<StudyDeckControl> {
+        self.feed.set_study_deck(p, deck, command).await
+    }
     pub async fn hidden_cards(&self, p: &Principal, after: Option<&str>, limit: u32) -> CoreResult<HiddenCardsPage> {
         self.feed.hidden_cards(p, after, limit).await
     }

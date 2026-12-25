@@ -656,6 +656,7 @@ macro_rules! identity_impl {
                     ),
                     ("learner_preferences", &["user_id", "desired_retention", "revision", "epoch", "issuance_seq", "new_cards_per_day", "utc_offset_minutes", "new_cards_day", "new_cards_issued"], true),
                     ("learner_card_controls", &["user_id", "card_id", "suspended", "buried_until_ms", "revision", "last_issued_seq"], true),
+                    ("learner_deck_controls", &["user_id", "deck_id", "excluded", "revision"], true),
                     ("feed_deliveries", &["user_id", "session_id", "slot", "delivery_id", "body"], true),
                     ("federated_identities", &["body"], true),
                     ("oidc_attempts", &["provider", "user_id", "expires_at"], true),

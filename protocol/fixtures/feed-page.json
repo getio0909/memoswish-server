@@ -285,5 +285,11 @@
     "window_after": 5,
     "window_before": 3
   },
+  "progress": {
+    "due": 3,
+    "new": 8,
+    "next_due_at": "2026-09-22T15:13:20Z",
+    "practice": 24
+  },
   "session_id": "sess_0192f3a0"
 }
