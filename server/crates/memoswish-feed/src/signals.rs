@@ -19,11 +19,11 @@ pub struct Outcome {
 pub struct SignalPolicy {
     /// 快划阈值：低于此停留时长且上滑、未翻转 → Easy；没学过的卡片第一次快划不评分，隔天再出现。
     pub fast_swipe_ms: u32,
-    /// 循环次数达到此值 → Hard + 标星。
+    /// 循环次数达到此值 → Hard + 标星；只用于解释 signals4 之前签发的投递。
     pub reinforce_loops: u32,
     /// 翻转且停留超过此值 → Hard。
     pub slow_flip_ms: u32,
-    /// 停留超过此值视为挂机，忽略。
+    /// 停留超过此值且没有翻面、标记或查看要点时视为挂机，忽略。
     pub idle_ms: u32,
 }
 
@@ -47,7 +47,27 @@ impl SignalPolicy {
     }
 
     /// 解释单条埋点。规则按优先级依次匹配。
+    ///
+    /// 朗读会自动循环，听了几遍不代表记得费力，也不是收藏；翻面或查看要点后读得再久也算学过。
     pub fn interpret(&self, e: &ImplicitFeedback) -> Outcome {
+        let rating = if e.recall_failed {
+            // 学习者明确表示没记住，优先于停留时长等推断。
+            Some(Rating::Again)
+        } else if e.long_pressed || (e.flipped && e.dwell_time_ms >= self.slow_flip_ms) {
+            // 查看要点，或翻面后长时间停留：记得费力。
+            Some(Rating::Hard)
+        } else if e.dwell_time_ms > self.idle_ms {
+            None
+        } else if e.dwell_time_ms < self.fast_swipe_ms && e.swipe_direction == SwipeDirection::Next && !e.flipped {
+            Some(Rating::Easy)
+        } else {
+            Some(Rating::Good)
+        };
+        Outcome { rating, star: e.double_tapped }
+    }
+
+    /// 按 signals2 和 signals3 解释升级前签发的投递：循环两遍记为 Hard 并收藏，停留过久不评分。
+    pub fn interpret_v3(&self, e: &ImplicitFeedback) -> Outcome {
         let loops = if e.muted { 0 } else { e.loop_count };
         let star = e.double_tapped || loops >= self.reinforce_loops;
         let needed_effort =
@@ -70,7 +90,7 @@ impl SignalPolicy {
 
     /// 按 signals1 解释升级前签发的投递：长按仍判为 Again。
     pub fn interpret_v1(&self, e: &ImplicitFeedback) -> Outcome {
-        let mut outcome = self.interpret(e);
+        let mut outcome = self.interpret_v3(e);
         if e.long_pressed && outcome.rating.is_some() {
             outcome.rating = Some(Rating::Again);
         }
@@ -109,15 +129,18 @@ mod tests {
 
         let mut looped = ev();
         looped.loop_count = 2;
-        assert_eq!(p.interpret(&looped), Outcome { rating: Some(Rating::Hard), star: true });
-        looped.muted = true;
         assert_eq!(p.interpret(&looped), Outcome { rating: Some(Rating::Good), star: false });
+        assert_eq!(p.interpret_v3(&looped), Outcome { rating: Some(Rating::Hard), star: true });
+        looped.muted = true;
+        assert_eq!(p.interpret_v3(&looped), Outcome { rating: Some(Rating::Good), star: false });
 
         let mut help = ev();
         help.long_pressed = true;
         assert_eq!(p.interpret(&help).rating, Some(Rating::Hard));
         assert_eq!(p.interpret_v1(&help).rating, Some(Rating::Again));
         help.dwell_time_ms = 200_000;
+        assert_eq!(p.interpret(&help).rating, Some(Rating::Hard));
+        assert_eq!(p.interpret_v3(&help).rating, None);
         assert_eq!(p.interpret_v1(&help).rating, None);
         assert_eq!(p.interpret_v1(&ev()), p.interpret(&ev()));
 
@@ -141,5 +164,9 @@ mod tests {
         slow_flip.flipped = true;
         slow_flip.dwell_time_ms = 9_000;
         assert_eq!(p.interpret(&slow_flip).rating, Some(Rating::Hard));
+        // 读完长解释仍算学过，卡片不会因此反复出现。
+        slow_flip.dwell_time_ms = 200_000;
+        assert_eq!(p.interpret(&slow_flip).rating, Some(Rating::Hard));
+        assert_eq!(p.interpret_v3(&slow_flip).rating, None);
     }
 }

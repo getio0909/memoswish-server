@@ -20,8 +20,8 @@ impl Services {
     ) -> CoreResult<LearnerCardControl> {
         self.feed.set_card_control(p, card, command).await
     }
-    pub async fn study_list(&self, p: &Principal) -> CoreResult<StudyList> {
-        self.feed.study_list(p).await
+    pub async fn study_list(&self, p: &Principal, utc_offset_minutes: Option<i32>) -> CoreResult<StudyList> {
+        self.feed.study_list(p, memoswish_feed::StudyDay::new(utc_offset_minutes)?).await
     }
     pub async fn set_study_deck(
         &self,

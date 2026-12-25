@@ -3,6 +3,7 @@ use crate::moderation::{block, blocked_authors, hidden_decks, hide, owner_card_r
 use crate::{
     api::{ApiErr, ApiResult, Auth},
     app::AppState,
+    web::{Language, Page},
 };
 use axum::{
     Json, Router,
@@ -487,6 +488,15 @@ fn block_text(b: &PublicBlock) -> String {
         }
     }
 }
+fn face_text(face: &[PublicBlock]) -> String {
+    face.iter().map(|block| escape(&block_text(block))).collect::<Vec<_>>().join("\n")
+}
+fn push_audio(html: &mut String, face: &[PublicBlock]) {
+    for asset in face.iter().filter_map(PublicBlock::pronunciation_audio) {
+        let url = escape(&format!("..{}", asset.url));
+        html.push_str(&format!("<audio controls preload=\"none\" src=\"{url}\"></audio>"));
+    }
+}
 async fn share(State(s): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
     let account = if headers.contains_key(header::AUTHORIZATION) {
         Some(s.services.community_account(session_bearer(&headers)?).await?)
@@ -496,23 +506,15 @@ async fn share(State(s): State<AppState>, headers: HeaderMap, Path(id): Path<Str
     let viewer = account.as_ref().map_or(CatalogViewer::Anonymous, |a| CatalogViewer::Account { user_id: &a.user_id });
     let d = s.services.community().detail(viewer, &id, None).await?.ok_or_else(missing)?;
     let snap = d.snapshot;
+    let lang = Language::from_request(None, &headers);
     let mut cards = String::new();
     for card in &snap.cards {
-        for face in [&card.front, &card.back] {
-            cards.push_str("<pre>");
-            for block in face {
-                cards.push_str(&escape(&block_text(block)));
-                cards.push('\n');
-                if let Some(asset) = block.pronunciation_audio() {
-                    cards.push_str(&format!(
-                        "<audio controls preload=\"none\" src=\"{}\"></audio>\n",
-                        escape(&format!("..{}", asset.url))
-                    ));
-                }
-            }
-            cards.push_str("</pre>");
-        }
-        cards.push_str("<hr>");
+        // 先看问题，点开再看答案。
+        cards.push_str(&format!("<details><summary>{}</summary>", face_text(&card.front)));
+        push_audio(&mut cards, &card.front);
+        cards.push_str(&format!("<div class=\"answer\">{}</div>", face_text(&card.back)));
+        push_audio(&mut cards, &card.back);
+        cards.push_str("</details>");
     }
     let attr = &snap.attribution;
     let mut uri = url::Url::parse("com.memoswish.app:/community/deck").expect("static app URI");
@@ -520,42 +522,55 @@ async fn share(State(s): State<AppState>, headers: HeaderMap, Path(id): Path<Str
     if let Some(base) = &s.config.community.public_base_url {
         uri.query_pairs_mut().append_pair("base_url", base);
     }
-    let html = format!(
-        "<!doctype html><html lang=\"{}\"><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>{}</title><h1>{}</h1><p>{}</p><p>{} · CC BY-SA 4.0 · v{}</p><p>{}</p><p>{}</p><p>{}</p><p>{}</p><a href=\"{}\">在 App 中打开</a><hr>{cards}</html>",
-        escape(&snap.language),
-        escape(&snap.title),
-        escape(&snap.title),
-        escape(&snap.description),
-        escape(&attr.author.pseudonym),
-        d.public_version,
-        escape(&attr.credits),
-        escape(&attr.sources.join(", ")),
-        escape(&attr.rights_statement),
-        escape(&attr.modification_note),
-        escape(uri.as_str())
+    let title = escape(&snap.title);
+    let description = escape(&snap.description);
+    let about: String = [
+        (lang.text("作者", "Author"), attr.author.pseudonym.clone()),
+        (lang.text("版本", "Version"), d.public_version.to_string()),
+        (lang.text("许可", "License"), "CC BY-SA 4.0".into()),
+        (lang.text("致谢", "Credits"), attr.credits.clone()),
+        (lang.text("来源", "Sources"), attr.sources.join(", ")),
+        (lang.text("权利声明", "Rights"), attr.rights_statement.clone()),
+        (lang.text("改动说明", "Changes"), attr.modification_note.clone()),
+    ]
+    .iter()
+    .filter(|(_, value)| !value.trim().is_empty())
+    .map(|(name, value)| format!("<dt>{name}</dt><dd>{}</dd>", escape(value)))
+    .collect();
+    let count = match lang {
+        Language::Zh => format!("{} 张卡片 · {}", snap.cards.len(), escape(&attr.author.pseudonym)),
+        Language::En => format!("{} cards · {}", snap.cards.len(), escape(&attr.author.pseudonym)),
+    };
+    let body = format!(
+        "<h1 lang=\"{language}\">{title}</h1><p class=\"quiet\">{count}</p><p lang=\"{language}\">{description}</p><p><a class=\"button\" href=\"{open}\">{open_label}</a></p><p class=\"quiet\">{hint} <a href=\"{download}\">{download_label}</a></p><h2>{cards_label}</h2><div lang=\"{language}\">{cards}</div><h2>{about_label}</h2><dl>{about}</dl>",
+        language = escape(&snap.language),
+        open = escape(uri.as_str()),
+        open_label = lang.text("在 App 中打开", "Open in the app"),
+        hint =
+            lang.text("把这组卡片加入你的学习。还没有 App？", "Add these cards to your study. Don’t have the app yet?"),
+        download = escape(&crate::web::download_url()),
+        download_label = lang.text("下载 Android App", "Download it for Android"),
+        cards_label = lang.text("卡片（点开看答案）", "Cards (tap to see the answer)"),
+        about_label = lang.text("关于这个卡组", "About this deck"),
     );
+    let head = format!(
+        "<meta name=\"description\" content=\"{description}\"><meta property=\"og:type\" content=\"website\"><meta property=\"og:site_name\" content=\"{}\"><meta property=\"og:title\" content=\"{title}\"><meta property=\"og:description\" content=\"{description}\">",
+        escape(lang.brand())
+    );
+    let html = Page { lang, title: &snap.title, head: &head, nav: "", body: &body, wide: true }.render();
     Ok((
         [
-            (
-                header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; media-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
-            ),
+            (header::CONTENT_SECURITY_POLICY, crate::web::SHARE_CSP),
             (header::REFERRER_POLICY, "no-referrer"),
+            (header::VARY, "Accept-Language"),
         ],
         Html(html),
     ))
 }
 async fn confirm() -> impl IntoResponse {
-    (
-        [
-            (
-                header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-            ),
-            (header::REFERRER_POLICY, "no-referrer"),
-        ],
-        Html(include_str!("community/confirm.html")),
-    )
+    let html = include_str!("community/confirm.html")
+        .replace("<!--style-->", &format!("<style>{}</style>", crate::web::STYLE));
+    ([(header::CONTENT_SECURITY_POLICY, crate::web::CONFIRM_CSP), (header::REFERRER_POLICY, "no-referrer")], Html(html))
 }
 async fn confirm_script() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("community/confirm.js"))

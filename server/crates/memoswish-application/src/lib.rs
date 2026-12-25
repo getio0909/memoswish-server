@@ -20,7 +20,7 @@ pub use operations::{OperationControl, OperationTracker};
 use memoswish_auth::{AuthService, Metric, QuotaPolicy, UsageSnapshot};
 use memoswish_content::{CardDraft, ContentService, NewDeck, slice_material};
 use memoswish_core::{CoreError, CoreResult, Principal};
-use memoswish_feed::FeedService;
+use memoswish_feed::{FeedService, StudyDay};
 use memoswish_media::{BgmAssignment, BgmMatch, BgmQuery, MediaService, SynthesizeOptions};
 use memoswish_protocol::{
     Card, CardExplanation, Deck, DeckPack, ExplainRequest, FeedPage, FeedQuery, FeedbackAck, FeedbackBatch,
@@ -456,8 +456,13 @@ impl Services {
         self.feed.learning_activity(p, query).await
     }
 
-    pub async fn stats_for_deck(&self, p: &Principal, deck_id: Option<&str>) -> CoreResult<LearningStats> {
-        self.feed.stats_for_deck(p, deck_id).await
+    pub async fn stats_for_deck(
+        &self,
+        p: &Principal,
+        deck_id: Option<&str>,
+        utc_offset_minutes: Option<i32>,
+    ) -> CoreResult<LearningStats> {
+        self.feed.stats_for_deck(p, deck_id, StudyDay::new(utc_offset_minutes)?).await
     }
 
     pub async fn list_starred_cards(&self, p: &Principal, deck_id: Option<&str>) -> CoreResult<Vec<Card>> {

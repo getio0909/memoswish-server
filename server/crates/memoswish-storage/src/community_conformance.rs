@@ -175,6 +175,7 @@ async fn suite(
     }
     assert_eq!(first.snapshot.attribution.author, remembered);
     let filters = PublicCatalogQuery {
+        sort: None,
         q: None,
         language: Some(request.language.clone()),
         tag: Some(request.tags[0].clone()),
@@ -919,6 +920,49 @@ macro_rules! run_preview_language_suite {
         let english = repo.previews(anon, None, 2, Some("en")).await.unwrap().next_cursor.unwrap();
         assert!(matches!(repo.previews(anon, Some(&english), 2, Some("zh")).await, Err(CoreError::Invalid(_))));
         assert!(matches!(repo.previews(anon, Some(&english), 2, None).await, Err(CoreError::Invalid(_))));
+
+        for (id, added, published) in [("a-zh", 0, 30), ("b-en", 7, 10), ("c-ja", 7, 40), ("d-en", 2, 30)] {
+            for (sql, value) in [
+                ("UPDATE community_catalog SET added_by_count=$2 WHERE public_deck_id=$1", added),
+                ("UPDATE community_versions SET published_at_ms=$2 WHERE public_deck_id=$1", published),
+            ] {
+                sqlx::query(sql).bind(id).bind(value as i64).execute(&pool).await.unwrap();
+            }
+        }
+        let reader = AccountPrincipal {
+            session_id: None,
+            session_access_hash: None,
+            legacy_issued_at: None,
+            user_id: "reader".into(),
+            generation: 0,
+        };
+        let catalog = async |sort: Option<CatalogSort>, language: Option<&str>, limit: u32| {
+            let mut seen = Vec::new();
+            let mut query = PublicCatalogQuery {
+                sort,
+                language: language.map(Into::into),
+                limit: Some(limit),
+                ..Default::default()
+            };
+            loop {
+                let page = repo.list(&reader, &query).await.unwrap();
+                seen.extend(page.items.into_iter().map(|deck| deck.public_deck_id));
+                query.cursor = page.next_cursor;
+                if query.cursor.is_none() {
+                    break seen;
+                }
+            }
+        };
+        for limit in [1, 2, 3, 50] {
+            assert_eq!(catalog(None, None, limit).await, ["a-zh", "b-en", "c-ja", "d-en"]);
+            assert_eq!(catalog(Some(CatalogSort::Popular), None, limit).await, ["b-en", "c-ja", "d-en", "a-zh"]);
+            assert_eq!(catalog(Some(CatalogSort::Newest), None, limit).await, ["c-ja", "a-zh", "d-en", "b-en"]);
+        }
+        assert_eq!(catalog(Some(CatalogSort::Popular), Some("ja"), 1).await, ["c-ja"]);
+        let popular = PublicCatalogQuery { sort: Some(CatalogSort::Popular), limit: Some(1), ..Default::default() };
+        let cursor = repo.list(&reader, &popular).await.unwrap().next_cursor;
+        let mixed = PublicCatalogQuery { sort: Some(CatalogSort::Newest), cursor, ..popular };
+        assert!(matches!(repo.list(&reader, &mixed).await, Err(CoreError::Invalid(_))));
         pool.close().await;
     }};
 }

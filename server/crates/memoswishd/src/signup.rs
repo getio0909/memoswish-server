@@ -1,5 +1,9 @@
 //! 浏览器开户复用密码入口的准入及账户事务。
-use crate::{app::AppState, legal::escape_html as escape};
+use crate::{
+    app::AppState,
+    legal::escape_html as escape,
+    web::{Language, Page},
+};
 use axum::{
     Form, Router,
     extract::{RawQuery, Request, State, rejection::FormRejection},
@@ -29,71 +33,22 @@ pub(crate) fn with_headers(mut response: Response) -> Response {
     response
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Language {
-    Zh,
-    En,
-}
-
-impl Language {
-    pub(crate) fn from_request(query: Option<&str>, headers: &HeaderMap) -> Self {
-        let selection = form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-            .find_map(|(name, value)| (name == "lang").then_some(value));
-        match selection.as_deref() {
-            Some("en") => return Self::En,
-            Some("zh") => return Self::Zh,
-            _ => {}
-        }
-        headers
-            .get_all(header::ACCEPT_LANGUAGE)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .filter_map(|item| {
-                let (tag, params) = item.trim().split_once(';').unwrap_or((item.trim(), ""));
-                let quality =
-                    if params.is_empty() { 1.0 } else { params.trim().strip_prefix("q=")?.parse::<f32>().ok()? };
-                let lang = match tag.split('-').next()?.to_ascii_lowercase().as_str() {
-                    "zh" => Self::Zh,
-                    "en" => Self::En,
-                    _ => return None,
-                };
-                (quality > 0.0 && quality <= 1.0).then_some((lang, quality))
-            })
-            .fold((Self::Zh, 0.0), |best, item| if item.1 > best.1 { item } else { best })
-            .0
+fn signup_path(lang: Language, oauth: &str) -> String {
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    query.append_pair("lang", lang.text("zh", "en"));
+    if !oauth.is_empty() {
+        query.append_pair("oauth", oauth);
     }
-
-    fn text<'a>(self, zh: &'a str, en: &'a str) -> &'a str {
-        match self {
-            Self::Zh => zh,
-            Self::En => en,
-        }
-    }
-
-    fn path(self, oauth: &str) -> String {
-        let mut query = form_urlencoded::Serializer::new(String::new());
-        query.append_pair("lang", self.text("zh", "en"));
-        if !oauth.is_empty() {
-            query.append_pair("oauth", oauth);
-        }
-        escape(&format!("signup?{}", query.finish()))
-    }
+    escape(&format!("signup?{}", query.finish()))
 }
 
 fn page(lang: Language, oauth: &str, status: StatusCode, title: &str, body: String) -> Response {
-    let zh = Language::Zh.path(oauth);
-    let en = Language::En.path(oauth);
-    let language = lang.text("zh-CN", "en");
-    let title = escape(title);
-    let brand = escape(lang.text(env!("BRAND_ZH_PRODUCT"), env!("BRAND_EN_PRODUCT")));
-    (
-        status,
-        Html(format!(
-            r#"<!doctype html><html lang="{language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · {brand}</title></head><body><nav><a href="{zh}" lang="zh-CN">简体中文</a> · <a href="{en}" lang="en">English</a></nav><main><h1>{title}</h1>{body}</main></body></html>"#
-        )),
-    )
-        .into_response()
+    let nav = match lang {
+        Language::Zh => format!(r#"<a href="{}" lang="en">English</a>"#, signup_path(Language::En, oauth)),
+        Language::En => format!(r#"<a href="{}" lang="zh-CN">简体中文</a>"#, signup_path(Language::Zh, oauth)),
+    };
+    let body = format!("<h1>{}</h1>{body}", escape(title));
+    (status, Html(Page { lang, title, head: "", nav: &nav, body: &body, wide: false }.render())).into_response()
 }
 
 fn message(lang: Language, status: StatusCode, title: &str, detail: &str) -> Response {
@@ -152,7 +107,7 @@ fn oauth_id(value: &str) -> &str {
     }
 }
 
-fn legal_link(label: &str, configured: &str, builtin: Option<&str>, version: &str) -> String {
+fn legal_link(label: &str, configured: &str, builtin: Option<&str>) -> String {
     let url = builtin.or_else(|| {
         Url::parse(configured)
             .ok()
@@ -162,61 +117,109 @@ fn legal_link(label: &str, configured: &str, builtin: Option<&str>, version: &st
             .map(|_| configured)
     });
     let label = escape(label);
-    let version = if version.is_empty() { String::new() } else { format!(" ({})", escape(version)) };
-    match url {
-        Some(url) => format!("<a href=\"{}\">{label}</a>{version}", escape(url)),
-        None => format!("{label}{version}"),
-    }
+    // 在新标签页打开，读完条款后已填写的内容还在。
+    url.map_or_else(
+        || label.clone(),
+        |url| format!("<a href=\"{}\" target=\"_blank\" rel=\"noopener\">{label}</a>", escape(url)),
+    )
 }
 
-fn form_page(st: &AppState, lang: Language, oauth: &str, csrf: &str, status: StatusCode, error: &str) -> Response {
+/// 校验失败后保留已填写的内容；密码和确认必须重新输入。
+#[derive(Default, Clone, Copy)]
+struct Filled<'a> {
+    email: &'a str,
+    display_name: &'a str,
+}
+
+fn form_page(
+    st: &AppState,
+    lang: Language,
+    oauth: &str,
+    csrf: &str,
+    status: StatusCode,
+    error: &str,
+    filled: Filled<'_>,
+) -> Response {
     let policy = st.services.auth.privacy_policy();
     let legal = &st.config.legal;
     let privacy = legal_link(
-        lang.text("隐私告知", "Privacy notice"),
+        lang.text("隐私告知", "privacy notice"),
         &policy.privacy_url,
         (legal.enabled && (policy.privacy_url.is_empty() || policy.privacy_url == legal.privacy_url()))
             .then_some("legal/privacy"),
-        &policy.notice_version,
     );
     let terms = legal_link(
-        lang.text("服务条款", "Terms of service"),
+        lang.text("服务条款", "terms of service"),
         &policy.terms_url,
         (legal.enabled && (policy.terms_url.is_empty() || policy.terms_url == legal.terms_url()))
             .then_some("legal/terms"),
-        &policy.terms_version,
     );
-    let notice_choice = lang.text("我已阅读当前隐私告知", "I have read the current privacy notice");
-    let terms_choice = lang.text("我接受当前服务条款", "I accept the current terms of service");
-    let adult = lang.text("我自述已达到所选地区的成年门槛", "I declare that I meet the age of majority in my region");
+    let agree = match lang {
+        Language::Zh => format!("我已阅读{privacy}，并接受{terms}"),
+        Language::En => format!("I have read the {privacy} and accept the {terms}"),
+    };
+    let versions = if policy.notice_version.is_empty() && policy.terms_version.is_empty() {
+        String::new()
+    } else {
+        let label = lang.text("当前版本", "Current versions");
+        format!(
+            "<p class=\"quiet\">{label}{}{} · {}</p>",
+            lang.text("：", ": "),
+            escape(&policy.notice_version),
+            escape(&policy.terms_version)
+        )
+    };
     let mut region = String::new();
-    if policy.hosted {
-        let label = lang.text("所在地区", "Your region");
-        let choose = lang.text("请选择", "Select a region");
-        region.push_str(&format!(
-            r#"<p><label for="adult-region">{label}</label> <select id="adult-region" name="adult_region" required><option value="">{choose}</option>"#
-        ));
-        for entry in &policy.allowed_regions {
-            let entry = escape(entry);
-            region.push_str(&format!(r#"<option value="{entry}">{entry}</option>"#));
+    let mut adult = lang
+        .text("我自述已达到所在地区的成年年龄", "I declare that I have reached the age of majority where I live")
+        .to_string();
+    match policy.allowed_regions.as_slice() {
+        // 只开放一个地区时，直接在声明里写明，不再单独选择。
+        [only] if policy.hosted => {
+            let only = escape(only);
+            adult = match lang {
+                Language::Zh => format!("我自述居住在“{only}”，并已达到当地的成年年龄"),
+                Language::En => {
+                    format!("I declare that I live in this region and have reached the age of majority there: {only}")
+                }
+            };
+            region = format!(r#"<input type="hidden" name="adult_region" value="{only}">"#);
         }
-        region.push_str("</select></p>");
+        regions if policy.hosted => {
+            let label = lang.text("所在地区", "Your region");
+            let choose = lang.text("请选择", "Select a region");
+            region = format!(
+                r#"<label for="adult-region">{label}</label><select id="adult-region" name="adult_region" required><option value="">{choose}</option>"#
+            );
+            for entry in regions {
+                let entry = escape(entry);
+                region.push_str(&format!(r#"<option value="{entry}">{entry}</option>"#));
+            }
+            region.push_str("</select>");
+        }
+        _ => {}
     }
 
-    let email = lang.text("登录 ID（邮箱格式）", "Sign-in ID (email format)");
+    let email = lang.text("邮箱", "Email");
     let email_note = if st.services.auth.password_email_enabled() {
-        ""
+        lang.text("用来登录和找回密码。", "You sign in with it and can use it to reset your password.")
     } else {
-        lang.text("此服务器不发送密码重置邮件。", "This server does not send password reset emails.")
+        lang.text(
+            "用来登录。此服务器不发送密码重置邮件，请保存好密码。",
+            "You sign in with it. This server does not send password reset emails, so keep your password safe.",
+        )
     };
     let password = lang.text("密码", "Password");
-    let confirmation = lang.text("确认密码", "Confirm password");
-    let display = lang.text("显示名称", "Display name");
+    let password_note = lang.text("至少 8 个字符。", "At least 8 characters.");
+    let confirmation = lang.text("再输入一次密码", "Password again");
+    let display = lang.text("你的称呼", "Your name");
     let submit = lang.text("创建账户", "Create account");
-    let eligibility = lang.text("隐私、条款和资格", "Privacy, terms and eligibility");
-    let action = lang.path("");
+    let existing = lang.text("已经有账户了？直接在 App 里登录。", "Already have an account? Sign in from the app.");
+    let action = signup_path(lang, "");
     let notice_version = escape(&policy.notice_version);
     let terms_version = escape(&policy.terms_version);
+    let email_value = escape(filled.email);
+    let name_value = escape(filled.display_name);
     let error = if error.is_empty() {
         String::new()
     } else {
@@ -229,18 +232,15 @@ fn form_page(st: &AppState, lang: Language, oauth: &str, csrf: &str, status: Sta
 <input type="hidden" name="oauth" value="{oauth}">
 <input type="hidden" name="notice_version" value="{notice_version}">
 <input type="hidden" name="terms_version" value="{terms_version}">
-<fieldset><legend>{eligibility}</legend>
-<p>{privacy} · {terms}</p>
-<p><label><input type="checkbox" name="notice" value="yes" required> {notice_choice}</label></p>
-<p><label><input type="checkbox" name="terms" value="yes" required> {terms_choice}</label></p>
-{region}<p><label><input type="checkbox" name="adult" value="yes" required> {adult}</label></p>
-</fieldset>
-<p><label for="signup-email">{email}</label> <input id="signup-email" name="email" type="text" inputmode="email" maxlength="254" autocomplete="username" aria-describedby="signup-email-note" required><br><small id="signup-email-note">{email_note}</small></p>
-<p><label for="signup-password">{password}</label> <input id="signup-password" name="password" type="password" maxlength="1024" autocomplete="new-password" required></p>
-<p><label for="signup-confirm">{confirmation}</label> <input id="signup-confirm" name="confirm_password" type="password" maxlength="1024" autocomplete="new-password" required></p>
-<p><label for="signup-display">{display}</label> <input id="signup-display" name="display_name" maxlength="{max_name}" autocomplete="nickname" required></p>
+<label for="signup-display">{display}</label><input id="signup-display" name="display_name" value="{name_value}" maxlength="{max_name}" autocomplete="nickname" required>
+<label for="signup-email">{email}</label><input id="signup-email" name="email" value="{email_value}" type="text" inputmode="email" maxlength="254" autocomplete="username" autocapitalize="none" aria-describedby="signup-email-note" required><small id="signup-email-note">{email_note}</small>
+<label for="signup-password">{password}</label><input id="signup-password" name="password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" aria-describedby="signup-password-note" required><small id="signup-password-note">{password_note}</small>
+<label for="signup-confirm">{confirmation}</label><input id="signup-confirm" name="confirm_password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required>
+{region}
+<label class="check"><input type="checkbox" name="agree" value="yes" required><span>{agree}</span></label>
+<label class="check"><input type="checkbox" name="adult" value="yes" required><span>{adult}</span></label>
 <div hidden><label>Website <input name="website" tabindex="-1" autocomplete="off"></label></div>
-<button>{submit}</button></form>"#
+<button>{submit}</button></form>{versions}<p class="quiet">{existing}</p>"#
     );
     page(lang, oauth, status, lang.text("创建账户", "Create an account"), body)
 }
@@ -255,10 +255,10 @@ async fn show(State(st): State<AppState>, RawQuery(query): RawQuery, headers: He
         .unwrap_or_default();
     let oauth = oauth_id(&oauth);
     if let Some(csrf) = csrf_cookie(&headers) {
-        return with_csrf_cookie(form_page(&st, lang, oauth, csrf, StatusCode::OK, ""), csrf);
+        return with_csrf_cookie(form_page(&st, lang, oauth, csrf, StatusCode::OK, "", Filled::default()), csrf);
     }
     match memoswish_auth::random_secret("") {
-        Ok(csrf) => with_csrf_cookie(form_page(&st, lang, oauth, &csrf, StatusCode::OK, ""), &csrf),
+        Ok(csrf) => with_csrf_cookie(form_page(&st, lang, oauth, &csrf, StatusCode::OK, "", Filled::default()), &csrf),
         Err(error) => admission_error(lang, &error),
     }
 }
@@ -282,8 +282,7 @@ struct SignupForm {
     password: String,
     confirm_password: String,
     display_name: String,
-    notice: String,
-    terms: String,
+    agree: String,
     adult: String,
     notice_version: String,
     terms_version: String,
@@ -314,11 +313,13 @@ async fn submit(
             lang.text("请重新打开注册页再提交。", "Open the sign-up page again before submitting."),
         );
     };
-    let invalid = |detail| with_csrf_cookie(form_page(&st, lang, oauth, csrf, StatusCode::BAD_REQUEST, detail), csrf);
+    let filled = Filled { email: &form.email, display_name: &form.display_name };
+    let invalid =
+        |detail| with_csrf_cookie(form_page(&st, lang, oauth, csrf, StatusCode::BAD_REQUEST, detail, filled), csrf);
     if !form.website.is_empty() {
         return invalid(lang.text("无法提交注册。", "Could not submit registration."));
     }
-    if form.notice != "yes" || form.terms != "yes" || form.adult != "yes" {
+    if form.agree != "yes" || form.adult != "yes" {
         return invalid(
             lang.text(
                 "请确认隐私告知、服务条款和成年资格。",
@@ -331,9 +332,9 @@ async fn submit(
     }
 
     let request = RegisterRequest {
-        email: form.email,
+        email: form.email.clone(),
         password: form.password,
-        display_name: form.display_name,
+        display_name: form.display_name.clone(),
         tenant_name: None,
         consent: Some(RegistrationConsent {
             notice_version: form.notice_version,
@@ -350,30 +351,29 @@ async fn submit(
                     "政策已更新。请查看当前版本，重新确认后再提交。",
                     "The policy was updated. Read and confirm the current versions before submitting again.",
                 ),
-                CoreError::Conflict(_) => lang.text("该登录 ID 已被使用。", "This sign-in ID is already in use."),
+                CoreError::Conflict(_) => lang.text(
+                    "这个邮箱已经注册过，可以直接登录。",
+                    "This email is already in use. You can sign in with it.",
+                ),
                 CoreError::Invalid(_) => lang.text(
-                    "请检查登录 ID、密码、显示名称和资格声明。",
-                    "Check your sign-in ID, password, display name and eligibility declaration.",
+                    "请检查邮箱、密码、称呼和两项确认。",
+                    "Check your email, password, name and both confirmations.",
                 ),
                 _ => return admission_error(lang, &error),
             };
-            with_csrf_cookie(form_page(&st, lang, oauth, csrf, status, detail), csrf)
+            with_csrf_cookie(form_page(&st, lang, oauth, csrf, status, detail, filled), csrf)
         }
     }
 }
 
 async fn success(_st: &AppState, _headers: &HeaderMap, lang: Language, oauth: &str) -> Response {
-    // 使用项目元数据的公开源，不依赖部署主机地址。
-    let source = Url::parse(env!("CARGO_PKG_REPOSITORY")).expect("repository URL");
-    let download = escape(source.join("memoswish-app/releases").expect("relative releases path").as_str());
-    let help = escape(source.join("memoswish/blob/main/docs/mcp.md").expect("relative MCP help path").as_str());
-    let app_label = lang.text("下载 Android App", "Download the Android app");
-    let help_label = lang.text("查看 MCP 连接指南", "Read the MCP connection guide");
-    let sign_in =
-        lang.text("使用刚才的登录 ID 和密码登录。", "Sign in with the sign-in ID and password you just used.");
-    let mut body = format!(
-        r#"<p><a href="{download}">{app_label}</a></p><p>{sign_in}</p><p><a href="{help}">{help_label}</a></p>"#
+    let sign_in = lang.text(
+        "打开 App，用刚才的邮箱和密码登录，就可以开始学习。",
+        "Open the app and sign in with the email and password you just used to start studying.",
     );
+    let download = escape(&crate::web::download_url());
+    let app_label = lang.text("下载 Android App", "Download the Android app");
+    let mut body = format!(r#"<p>{sign_in}</p><p><a class="button" href="{download}">{app_label}</a></p>"#);
     if !oauth.is_empty() {
         #[cfg(feature = "mcp-oauth")]
         if let Some(service) = &_st.oauth
@@ -381,7 +381,7 @@ async fn success(_st: &AppState, _headers: &HeaderMap, lang: Language, oauth: &s
         {
             let path = escape(&path);
             let label = lang.text("返回 MCP 登录并继续授权", "Return to MCP sign-in and continue authorization");
-            body.push_str(&format!(r#"<p><a href="{path}">{label}</a></p>"#));
+            body = format!(r#"<p><a class="button" href="{path}">{label}</a></p>{body}"#);
         } else {
             body.push_str(lang.text(
                 "<p>请回到 MCP 客户端，重新开始授权。</p>",

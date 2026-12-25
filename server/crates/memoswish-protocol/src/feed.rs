@@ -120,6 +120,9 @@ pub struct FeedQuery {
     /// 仅从指定卡组取卡。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deck_id: Option<String>,
+    /// 学习者所在时区相对 UTC 的分钟数，-840–840。提供后按学习日安排到期，凌晨 4 点换日；缺省时精确到时刻（2.40）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_offset_minutes: Option<i32>,
 }
 
 impl FeedQuery {

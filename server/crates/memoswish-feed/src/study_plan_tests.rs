@@ -162,7 +162,7 @@ async fn decks_outside_the_study_list_leave_all_but_keep_progress() {
         list.decks.iter().find(|deck| deck.deck_id == id).cloned().unwrap()
     };
     // 没有设置过的卡组都在清单内，升级后队列不变。
-    let list = feed.study_list(&p).await.unwrap();
+    let list = feed.study_list(&p, crate::StudyDay::default()).await.unwrap();
     assert!(list.decks.iter().all(|deck| deck.in_study_list && deck.revision == 0));
     let counts = |deck: memoswish_protocol::StudyDeck| (deck.total_cards, deck.due_cards, deck.new_cards);
     assert_eq!(counts(deck(&list, &first)), (3, 1, 2));
@@ -183,7 +183,7 @@ async fn decks_outside_the_study_list_leave_all_but_keep_progress() {
     assert_eq!(upcoming.iter().map(|day| day.count).sum::<u32>(), 1);
     // 仍能单独学习，清单也继续显示它现在有多少可学。
     assert_eq!(page("only-other", Some(&other.id)).await.len(), 2);
-    let paused = deck(&feed.study_list(&p).await.unwrap(), &other.id);
+    let paused = deck(&feed.study_list(&p, crate::StudyDay::default()).await.unwrap(), &other.id);
     assert!(!paused.in_study_list);
     assert_eq!(counts(paused), (2, 1, 1));
 
@@ -396,7 +396,7 @@ async fn a_new_card_swiped_past_quickly_comes_back_the_next_day() {
     assert!(done.items.is_empty());
     assert_eq!(progress(&done), (0, 0, 1));
     assert_eq!(done.progress.unwrap().next_due_at, Some(due));
-    assert_eq!(study.feed.study_list(&study.p).await.unwrap().decks[0].new_cards, 0);
+    assert_eq!(study.feed.study_list(&study.p, crate::StudyDay::default()).await.unwrap().decks[0].new_cards, 0);
 
     let now = *study.time.lock().unwrap();
     study.wait(due - now);
@@ -484,7 +484,7 @@ async fn forgotten_cards_rest_while_other_cards_remain() {
     assert_eq!(progress(&second), (1, 4, 3));
     // 休息中的失误卡稍后还会出现，统计和学习清单也算上它。
     assert_eq!(study.feed.stats(&study.p).await.unwrap().due_cards, 1);
-    assert_eq!(study.feed.study_list(&study.p).await.unwrap().decks[0].due_cards, 1);
+    assert_eq!(study.feed.study_list(&study.p, crate::StudyDay::default()).await.unwrap().decks[0].due_cards, 1);
     let upcoming = study.feed.learning_activity(&study.p, &Default::default()).await.unwrap().upcoming;
     assert_eq!(upcoming[0].count, 1);
     study.wait(Duration::minutes(10));
@@ -516,7 +516,7 @@ async fn due_counts_follow_the_learners_own_target() {
     let page = study.page("study", None).await;
     assert_eq!(page.items.len(), 2);
     assert_eq!(study.feed.stats(&study.p).await.unwrap().due_cards, 2);
-    assert_eq!(study.feed.study_list(&study.p).await.unwrap().decks[0].due_cards, 2);
+    assert_eq!(study.feed.study_list(&study.p, crate::StudyDay::default()).await.unwrap().decks[0].due_cards, 2);
     let upcoming = study.feed.learning_activity(&study.p, &Default::default()).await.unwrap().upcoming;
     assert_eq!(upcoming[0].count, 2);
 }
@@ -568,4 +568,128 @@ async fn a_fast_phone_clock_no_longer_loses_reviews() {
     study.feed.record_feedback(&study.p, &batch).await.unwrap();
     let provenance = exported_provenance(study.repo.as_ref(), &study.p, &item.card.id).await;
     assert_eq!(provenance.last().unwrap().1.application.disposition, FutureNotScheduled);
+}
+
+/// 以洛杉矶时区（冬季 UTC-8）学习的查询。
+fn on_the_west_coast(mode: &str, request: &str) -> FeedQuery {
+    FeedQuery {
+        mode: Some(mode.into()),
+        request_id: Some(request.into()),
+        limit: Some(10),
+        utc_offset_minutes: Some(-480),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn cards_due_later_today_are_studied_together_and_stay_done() {
+    let west = crate::StudyDay::new(Some(-480)).unwrap();
+    let study = Study::new(3).await;
+    // 当地 11 月 7 日早上 8 点。三张卡片前天复习过，间隔两天，排定的时刻都在今天晚上。
+    study.wait(Duration::hours(4));
+    let now = *study.time.lock().unwrap();
+    for index in 0..3 {
+        let reviewed = now - Duration::days(2) + Duration::hours(12);
+        let memory = MemoryState {
+            tenant_id: study.p.tenant_id.clone(),
+            user_id: study.p.user_id.clone(),
+            card_id: format!("card-{index:03}"),
+            stability: 2.0,
+            difficulty: 5.0,
+            reps: 1,
+            lapses: 0,
+            exposures: 1,
+            last_review: Some(reviewed),
+            due: Some(reviewed + Duration::days(2)),
+            starred: false,
+            last_rating: Some(3),
+        };
+        study.repo.upsert_memory(&memory).await.unwrap();
+    }
+    // 旧 App 不提供时区，仍精确到时刻。
+    assert!(study.page("study", None).await.items.is_empty());
+    assert_eq!(study.feed.stats(&study.p).await.unwrap().due_cards, 0);
+
+    assert_eq!(study.feed.stats_for_deck(&study.p, None, west).await.unwrap().due_cards, 3);
+    assert_eq!(study.feed.study_list(&study.p, west).await.unwrap().decks[0].due_cards, 3);
+    let page = study.feed.next_page(&study.p, &on_the_west_coast("study", "morning")).await.unwrap();
+    assert_eq!(page.items.len(), 3);
+    assert!(page.items.iter().all(|item| item.reason == FeedReason::Due));
+    for index in 0..3 {
+        study.answer(&page, index, true).await;
+    }
+    // 隔了两个学习日，按两天计算，而不是不足 24 小时的 1 天。
+    let memory = study.repo.get_memory(&study.p.tenant_id, &study.p.user_id, "card-000").await.unwrap().unwrap();
+    let expected = study
+        .feed
+        .fsrs
+        .review(Some(Memory { stability: 2.0, difficulty: 5.0 }), 2.0, Rating::Good)
+        .unwrap();
+    assert!((memory.stability - expected.memory.stability).abs() < 1e-9);
+    // 当天不再冒出新的到期卡片，下次复习从某个学习日的凌晨 4 点开始。
+    for hours in [1, 6, 11] {
+        study.wait(Duration::hours(hours) - Duration::hours(if hours == 1 { 0 } else { hours - 5 }));
+        let later = study.feed.next_page(&study.p, &on_the_west_coast("study", &format!("later-{hours}"))).await.unwrap();
+        assert!(later.items.is_empty());
+        let next = later.progress.unwrap().next_due_at.unwrap();
+        assert_eq!(next.format("%H:%M:%S").to_string(), "12:00:00");
+    }
+}
+
+#[tokio::test]
+async fn a_forgotten_card_answered_again_waits_until_tomorrow() {
+    let study = Study::new(1).await;
+    let page = study.feed.next_page(&study.p, &on_the_west_coast("study", "first")).await.unwrap();
+    study.answer(&page, 0, false).await;
+    let again = study.feed.next_page(&study.p, &on_the_west_coast("study", "again")).await.unwrap();
+    assert_eq!(card_ids(&again), ["card-000"]);
+    study.answer(&again, 0, true).await;
+    // 稳定性不到一天，按时刻计算几小时后就会到期；按学习日则明天再见。
+    let done = study.feed.next_page(&study.p, &on_the_west_coast("study", "done")).await.unwrap();
+    assert!(done.items.is_empty());
+    let tomorrow = done.progress.unwrap().next_due_at.unwrap();
+    *study.time.lock().unwrap() = tomorrow;
+    let next_day = study.feed.next_page(&study.p, &on_the_west_coast("study", "tomorrow")).await.unwrap();
+    assert_eq!(card_ids(&next_day), ["card-000"]);
+}
+
+#[tokio::test]
+async fn a_new_card_swiped_past_late_at_night_returns_the_next_morning() {
+    let study = Study::new(1).await;
+    // 当地 11 月 6 日 22 点划走，第二天早上 8 点就能见到，不必等满 16 小时。
+    *study.time.lock().unwrap() = "2026-11-07T06:00:00Z".parse().unwrap();
+    let page = study.feed.next_page(&study.p, &on_the_west_coast("study", "night")).await.unwrap();
+    study.view(&page, 0, true, Duration::milliseconds(800)).await;
+    let done = study.feed.next_page(&study.p, &on_the_west_coast("study", "done")).await.unwrap();
+    assert!(done.items.is_empty());
+    assert_eq!(done.progress.unwrap().next_due_at, Some("2026-11-07T12:00:00Z".parse().unwrap()));
+    *study.time.lock().unwrap() = "2026-11-07T16:00:00Z".parse().unwrap();
+    let morning = study.feed.next_page(&study.p, &on_the_west_coast("study", "morning")).await.unwrap();
+    assert_eq!(card_ids(&morning), ["card-000"]);
+    // 第二天再次快速划走，才算已经掌握。
+    study.view(&morning, 0, true, Duration::milliseconds(800)).await;
+    let memory = study.repo.get_memory(&study.p.tenant_id, &study.p.user_id, "card-000").await.unwrap().unwrap();
+    assert_eq!((memory.reps, memory.last_rating), (1, Some(4)));
+}
+
+#[tokio::test]
+async fn a_long_read_counts_once_and_the_card_does_not_return() {
+    let study = Study::new(1).await;
+    let page = study.page("study", None).await;
+    let item = &page.items[0];
+    study.wait(Duration::seconds(200));
+    let now = *study.time.lock().unwrap();
+    let mut answer = event(&item.card.id, item.slot, 190_000, 6);
+    answer.delivery_id = item.delivery_id.clone();
+    answer.shown_at = now - Duration::seconds(191);
+    answer.flipped = true;
+    let mut batch = examples::sample_feedback_batch();
+    batch.session_id = page.session_id.clone();
+    batch.sent_at = now;
+    batch.events = vec![answer];
+    assert_eq!(study.feed.record_feedback(&study.p, &batch).await.unwrap().accepted, 1);
+    let memory = study.repo.get_memory(&study.p.tenant_id, &study.p.user_id, &item.card.id).await.unwrap().unwrap();
+    // 朗读自动循环不代表收藏。
+    assert_eq!((memory.reps, memory.last_rating, memory.starred), (1, Some(2), false));
+    assert!(study.page("study", Some(&page)).await.items.is_empty());
 }

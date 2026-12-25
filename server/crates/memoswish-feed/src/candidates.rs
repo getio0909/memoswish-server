@@ -11,6 +11,7 @@ use memoswish_protocol::Card;
 use crate::engine::{FeedConfig, days_between};
 use crate::fsrs::Fsrs;
 use crate::rng::SplitMix64;
+use crate::study_day::StudyDay;
 
 #[derive(Clone, Debug)]
 struct Priority {
@@ -96,7 +97,7 @@ impl CandidateSet {
         repo: &dyn Repository,
         p: &Principal,
         cfg: &FeedConfig,
-        fsrs: &Fsrs,
+        (fsrs, day): (&Fsrs, StudyDay),
         session: &memoswish_core::repo::FeedSession,
         request: CandidateRequest<'_>,
     ) -> CoreResult<Self> {
@@ -125,10 +126,10 @@ impl CandidateSet {
                 let r = m.last_review.map_or(0.0, |review| fsrs.retrievability(days_between(review, now), m.stability));
                 (m, r)
             });
-            let is_due = reviewed.is_some_and(|(m, _)| crate::engine::is_due(m, now, fsrs));
+            let is_due = reviewed.is_some_and(|(m, _)| crate::engine::is_due(m, now, fsrs, day));
             // 混排页优先在完整到期集合内选最久未发的卡；旧页对所有候选沿用同一公平顺序。
             // 隔天才再出现的新卡排在最后，没有别的卡片时才会提前给出。
-            let postponed = crate::engine::is_postponed(metadata.memory.as_ref(), now);
+            let postponed = crate::engine::is_postponed(metadata.memory.as_ref(), now, day);
             let deferred = u8::from(due_first && !is_due) + 2 * u8::from(postponed);
             if fairness.as_ref().is_none_or(|(old_deferred, old)| {
                 (deferred, metadata.last_issued_seq, metadata.created_at, &metadata.card_id)

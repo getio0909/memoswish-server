@@ -238,7 +238,7 @@ family_ttl_secs = 2592000
 # workers 2..16，queue 0..64，max_bytes 32..1024；来源最多一个在途任务。
 [password_work]
 workers = 2
-queue = 8
+queue = 48
 max_bytes = 1024
 
 # 默认只使用 socket IP，忽略所有客户端转发头。

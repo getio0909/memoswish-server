@@ -180,6 +180,7 @@ pub(super) fn fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 language: Some("en".into()),
                 tag: Some("geometry".into()),
                 difficulty: Some("introductory".into()),
+                sort: Some(CatalogSort::Popular),
                 cursor: None,
                 limit: Some(5),
             })

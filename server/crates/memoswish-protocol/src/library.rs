@@ -71,3 +71,47 @@ pub struct FeedbackReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disposition: Option<String>,
 }
+
+/// 一张卡片的学习进度；复习过之后才有间隔、难度和日期（2.40）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CardProgress {
+    /// 读取时是这里的卡片 ID；恢复时也可以是内容包里的 ID，导入后仍能找到同一张卡片。
+    pub card_id: String,
+    /// 读取时给出，是同一卡组不含归档卡片的可移植内容包中从 0 起的卡片序号；恢复时忽略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+    #[serde(default)]
+    pub stability: f64,
+    #[serde(default)]
+    pub difficulty: f64,
+    #[serde(default)]
+    pub reps: u32,
+    #[serde(default)]
+    pub lapses: u32,
+    #[serde(default)]
+    pub exposures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_review: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_rating: Option<u8>,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default)]
+    pub suspended: bool,
+}
+/// 本人在一个卡组中的进度，没有进度的卡片省略（2.40）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeckProgress {
+    /// 读取时给出，是同一卡组不含归档卡片的可移植内容包中的卡片数；与内容包不一致说明两次读取之间有改动。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_count: Option<u32>,
+    pub cards: Vec<CardProgress>,
+}
+/// 恢复结果；已在这里复习过或不在卡组中的卡片计入 `skipped`（2.40）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeckProgressReceipt {
+    pub restored: u32,
+    pub skipped: u32,
+}

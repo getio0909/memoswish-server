@@ -306,3 +306,6 @@ mod library_conformance;
 mod test_environment {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../scripts/test-environment.rs"));
 }
+mod progress;
+#[cfg(test)]
+mod progress_conformance;

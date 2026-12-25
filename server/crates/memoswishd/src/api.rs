@@ -108,6 +108,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::access::router())
         .merge(crate::password_routes::router())
         .merge(crate::privacy::router())
+        .merge(crate::web::router())
         .merge(crate::signup::router())
         .merge(crate::diagnostics::router())
         .merge(crate::content_lifecycle::router())
@@ -568,10 +569,11 @@ async fn feedback(
 #[derive(Deserialize, Default)]
 struct DeckFilter {
     deck_id: Option<String>,
+    utc_offset_minutes: Option<i32>,
 }
 
 async fn stats(State(st): State<AppState>, Auth(p): Auth, Query(f): Query<DeckFilter>) -> ApiResult<impl IntoResponse> {
-    Ok(Json(st.services.stats_for_deck(&p, f.deck_id.as_deref()).await?))
+    Ok(Json(st.services.stats_for_deck(&p, f.deck_id.as_deref(), f.utc_offset_minutes).await?))
 }
 
 async fn learning_activity(

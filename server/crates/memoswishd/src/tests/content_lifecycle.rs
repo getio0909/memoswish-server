@@ -247,7 +247,7 @@ async fn p31_strict_apkg_import_defaults_to_draft_and_retries_original_identity(
     let cards = st.services.content.list_cards(&p, Some(id), 50, 0).await.unwrap();
     assert!(!cards.is_empty());
     assert!(cards.iter().all(|c| !memoswish_core::content_lifecycle::published(c)));
-    assert_eq!(st.services.stats_for_deck(&p, Some(id)).await.unwrap().total_cards, 0);
+    assert_eq!(st.services.stats_for_deck(&p, Some(id), None).await.unwrap().total_cards, 0);
     st.services.operations.close();
     st.services.operations.wait().await;
     drop(app);
@@ -266,7 +266,7 @@ async fn p31_strict_portable_import_preserves_private_media_and_draft_status() {
     let deck = st.services.import_authored_content(&p, input.clone(), None).await.unwrap();
     let replay = st.services.import_authored_content(&p, input, None).await.unwrap();
     assert_eq!(deck, replay);
-    assert_eq!(st.services.stats_for_deck(&p, Some(&deck.id)).await.unwrap().total_cards, 0);
+    assert_eq!(st.services.stats_for_deck(&p, Some(&deck.id), None).await.unwrap().total_cards, 0);
     let cards = st.services.content.list_cards(&p, Some(&deck.id), 50, 0).await.unwrap();
     assert!(cards.iter().all(|c| !memoswish_core::content_lifecycle::published(c)));
     st.services.operations.close();

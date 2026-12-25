@@ -179,6 +179,7 @@ fn compatibility_all_current_fixtures_have_typed_roundtrip_and_recursive_schema(
         LibraryQuery => "library-query",
         LibraryEntry => "library-entry",
         LibraryPage => "library-page",
+        CardProgress => "card-progress", DeckProgress => "deck-progress", DeckProgressReceipt => "deck-progress-receipt",
         ReviewHistoryEntry => "review-history-entry",
         ReviewHistoryPage => "review-history-page",
         FeedbackReceipt => "feedback-receipt",

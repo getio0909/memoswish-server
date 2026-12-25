@@ -65,7 +65,8 @@ pub struct PasswordConfig {
 }
 impl Default for PasswordConfig {
     fn default() -> Self {
-        Self { workers: 2, queue: 8, max_bytes: 1024 }
+        // 每次计算只要几十毫秒，很多人同时注册或登录时排队片刻，好过让他们看到“请求过多”。
+        Self { workers: 2, queue: 48, max_bytes: 1024 }
     }
 }
 impl PasswordConfig {

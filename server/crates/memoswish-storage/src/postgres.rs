@@ -2461,3 +2461,11 @@ crate::library::library_impl!(
 );
 
 crate::learning_controls::learning_controls_impl!(PostgresRepository, sqlx::Postgres);
+
+crate::progress::progress_impl!(
+    PostgresRepository,
+    sqlx::Postgres,
+    |row: &PgRow| -> CoreResult<MemoryState> { Ok(row_to_memory(row)) },
+    |time: Option<DateTime<Utc>>| time,
+    "SELECT id,body->'content'->'provenance'->>'source_id' AS source FROM cards WHERE tenant_id=$1 AND deck_id=$2"
+);

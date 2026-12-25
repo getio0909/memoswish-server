@@ -1,4 +1,5 @@
 //! OAuth HTTP 边界：标准错误、受限输入和第一方登录/同意表单。
+use crate::web::{Language, Page};
 use axum::extract::{Request, rejection::BytesRejection};
 use axum::{
     Json, Router,
@@ -63,10 +64,7 @@ async fn guard(State(st): State<Arc<OAuthService>>, req: Request, next: Next) ->
     for (k, v) in [
         (header::CACHE_CONTROL, "no-store"),
         (header::PRAGMA, "no-cache"),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-        ),
+        (header::CONTENT_SECURITY_POLICY, crate::web::CSP),
         (header::X_FRAME_OPTIONS, "DENY"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -222,48 +220,91 @@ pub(crate) fn cookie(headers: &HeaderMap) -> &str {
         .and_then(|s| s.split(';').find_map(|p| p.trim().strip_prefix("__Host-lto_browser=")))
         .unwrap_or("")
 }
+fn scope_label(lang: Language, scope: &str) -> Option<&'static str> {
+    Some(match scope {
+        "feed:read" => lang.text("读取学习卡片和统计", "Read your study cards and statistics"),
+        "feedback:write" => lang.text("记录复习和学习设置", "Record reviews and study settings"),
+        "content:read" => lang.text("读取你的卡组和卡片", "Read your decks and cards"),
+        "content:write" => lang.text("新建、修改和删除你的卡片", "Create, change and delete your cards"),
+        "media:read" => lang.text("读取音频和图片", "Read audio and images"),
+        "media:write" => lang.text("添加音频和图片", "Add audio and images"),
+        "tts:generate" => lang.text("生成朗读", "Generate speech"),
+        "community:publish" => lang.text(
+            "提交公开卡组的提案；每一版都需要你在浏览器或 App 中确认后才会公开",
+            "Propose public decks. Each version stays private until you confirm it in a browser or the app",
+        ),
+        _ => return None,
+    })
+}
 fn page(
+    lang: Language,
     r: &AuthorizationRequest,
     csrf: &str,
     c: &OAuthClient,
     p: Option<&memoswish_protocol::UserProfile>,
 ) -> Response {
-    let product = escape(env!("BRAND_ZH_PRODUCT"));
+    let product = escape(lang.brand());
     let hidden = format!(
         "<input type=\"hidden\" name=\"request_id\" value=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">",
         escape(&r.id),
         escape(csrf)
     );
     let hostname = Url::parse(&r.redirect_uri).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
-    let mut details = format!(
-        "<p>客户端：{}（{}）</p><p>回调主机：{}</p><p>资源：{}</p><p>权限：{}</p>",
-        escape(&c.name),
+    let client = escape(&c.name);
+    let scopes: String = r
+        .scopes
+        .iter()
+        .map(|scope| {
+            let label = scope_label(lang, scope).unwrap_or_default();
+            format!("<li>{label} <small>({})</small></li>", escape(scope))
+        })
+        .collect();
+    let details = format!(
+        "<h2>{}</h2><ul>{scopes}</ul><dl><dt>{}</dt><dd>{client} <small>({})</small></dd><dt>{}</dt><dd>{}</dd><dt>{}</dt><dd>{}</dd></dl>",
+        lang.text("它将可以", "It will be able to"),
+        lang.text("客户端", "Client"),
         escape(&c.id),
+        lang.text("完成后返回", "Returns to"),
         escape(&hostname),
+        lang.text("连接的服务", "Connects to"),
         escape(&r.resource),
-        escape(&r.scopes.join(" "))
     );
-    if r.scopes.iter().any(|s| s == memoswish_core::Permission::CommunityPublish.as_scope()) {
-        details.push_str(
-            "<p>社区发布权限允许此客户端提交公开卡组提案。每一版都需要你在浏览器或 App 中确认后才会公开。</p>",
-        );
-    }
     let signup = escape(&url::form_urlencoded::Serializer::new(String::new()).append_pair("oauth", &r.id).finish());
+    let title = lang.text("连接 AI 助手", "Connect an AI assistant");
     let body = match p {
-        None => format!(
-            "<h1>登录 {product} 以授权</h1>{details}<form method=\"post\" action=\"login\">{hidden}<label>邮箱<input name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"username\"></label><label>密码<input name=\"password\" type=\"password\" required maxlength=\"1024\" autocomplete=\"current-password\"></label><label>工作区 ID（选填，留空使用默认工作区）<input name=\"tenant_id\"></label><button>登录</button></form><p><a href=\"../signup?{signup}\">还没有账户？注册 / No account? Sign up</a></p>"
-        ),
-        Some(p) => format!(
-            "<h1>授权客户端</h1><p>账户：{}（{}）</p><p>租户：{}</p>{details}<form method=\"post\" action=\"authorize\">{hidden}<button name=\"decision\" value=\"approve\">允许</button><button name=\"decision\" value=\"deny\">拒绝</button></form>",
-            escape(&p.display_name),
-            escape(&p.user_id),
-            escape(&p.tenant_id)
-        ),
+        None => {
+            let heading = match lang {
+                Language::Zh => format!("登录 {product}，连接 {client}"),
+                Language::En => format!("Sign in to {product} to connect {client}"),
+            };
+            format!(
+                "<h1>{heading}</h1><form method=\"post\" action=\"login\">{hidden}<label for=\"email\">{}</label><input id=\"email\" name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"username\"><label for=\"password\">{}</label><input id=\"password\" name=\"password\" type=\"password\" required maxlength=\"1024\" autocomplete=\"current-password\"><label for=\"tenant\">{}</label><input id=\"tenant\" name=\"tenant_id\"><button>{}</button></form><p><a href=\"../signup?{signup}\">{}</a></p>{details}",
+                lang.text("邮箱", "Email"),
+                lang.text("密码", "Password"),
+                lang.text(
+                    "工作区 ID（选填，留空使用默认工作区）",
+                    "Workspace ID (optional; leave empty for your default workspace)"
+                ),
+                lang.text("登录", "Sign in"),
+                lang.text("还没有账户？注册", "No account? Sign up"),
+            )
+        }
+        Some(p) => {
+            let heading = match lang {
+                Language::Zh => format!("允许 {client} 使用你的账户？"),
+                Language::En => format!("Let {client} use your account?"),
+            };
+            format!(
+                "<h1>{heading}</h1><p>{} <small>({}: {})</small></p>{details}<form method=\"post\" action=\"authorize\">{hidden}<button name=\"decision\" value=\"approve\">{}</button><button class=\"plain\" name=\"decision\" value=\"deny\">{}</button></form>",
+                escape(&p.display_name),
+                lang.text("工作区", "workspace"),
+                escape(&p.tenant_id),
+                lang.text("允许", "Allow"),
+                lang.text("拒绝", "Deny"),
+            )
+        }
     };
-    Html(format!(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{product} 授权</title><body>{body}</body></html>"
-    ))
-    .into_response()
+    Html(Page { lang, title, head: "", nav: "", body: &body, wide: false }.render()).into_response()
 }
 fn set_cookie(mut r: Response, value: &str) -> Response {
     r.headers_mut().insert(
@@ -274,14 +315,14 @@ fn set_cookie(mut r: Response, value: &str) -> Response {
     );
     r
 }
-async fn authorize(State(st): State<Arc<OAuthService>>, RawQuery(query): RawQuery) -> Response {
+async fn authorize(State(st): State<Arc<OAuthService>>, RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
     let p = match parse(query.as_deref().unwrap_or("")) {
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
     match st.begin(&p).await {
         Ok((r, cookie, csrf)) => match st.client(&r.client_id).await {
-            Ok(c) => set_cookie(page(&r, &csrf, &c, None), &cookie),
+            Ok(c) => set_cookie(page(Language::from_request(None, &headers), &r, &csrf, &c, None), &cookie),
             Err(e) => domain(e, "invalid_request"),
         },
         Err(e) => {
@@ -339,7 +380,10 @@ async fn login(
         .await
     {
         Ok((r, cookie, user)) => match st.client(&r.client_id).await {
-            Ok(c) => set_cookie(page(&r, get("csrf"), &c, Some(&user)), &cookie),
+            Ok(c) => {
+                let lang = Language::from_request(None, &headers);
+                set_cookie(page(lang, &r, get("csrf"), &c, Some(&user)), &cookie)
+            }
             Err(e) => domain(e, "access_denied"),
         },
         Err(e) => domain(e, "access_denied"),

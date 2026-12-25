@@ -24,10 +24,7 @@ pub fn router() -> Router<AppState> {
 }
 pub(crate) fn secure_headers(response: &mut Response, admin: bool) {
     for (key, value) in [
-        (
-            header::CONTENT_SECURITY_POLICY,
-            if admin { CSP } else { "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" },
-        ),
+        (header::CONTENT_SECURITY_POLICY, if admin { CSP } else { crate::web::CSP }),
         (header::X_FRAME_OPTIONS, "DENY"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),

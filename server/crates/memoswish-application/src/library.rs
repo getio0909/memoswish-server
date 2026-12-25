@@ -16,4 +16,15 @@ impl Services {
     pub async fn set_favorite(&self, p: &Principal, card: &str, c: &FavoriteCommand) -> CoreResult<FavoriteState> {
         self.content.explanation_repository().set_favorite(p, card, c).await
     }
+    pub async fn deck_progress(&self, p: &Principal, deck: &str) -> CoreResult<DeckProgress> {
+        self.content.explanation_repository().deck_progress(p, deck).await
+    }
+    pub async fn restore_deck_progress(
+        &self,
+        p: &Principal,
+        deck: &str,
+        progress: &DeckProgress,
+    ) -> CoreResult<DeckProgressReceipt> {
+        self.content.explanation_repository().restore_deck_progress(p, deck, progress).await
+    }
 }

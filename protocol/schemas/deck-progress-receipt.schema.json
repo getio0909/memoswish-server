@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DeckProgressReceipt",
+  "description": "恢复结果；已在这里复习过或不在卡组中的卡片计入 `skipped`（2.40）。",
+  "type": "object",
+  "properties": {
+    "restored": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "skipped": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "restored",
+    "skipped"
+  ]
+}

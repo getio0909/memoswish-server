@@ -36,7 +36,7 @@ pub(crate) fn application(
         disposition,
         effective_at: (disposition == LearningDisposition::Scheduled).then_some(effective),
         star: outcome.star,
-        signal_version: "implicit-signals-v3".into(),
+        signal_version: "implicit-signals-v4".into(),
         signal_thresholds: SignalThresholds {
             fast_swipe_ms: signals.fast_swipe_ms,
             reinforce_loops: signals.reinforce_loops,
