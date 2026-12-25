@@ -297,6 +297,20 @@ impl Config {
         }
     }
 
+    /// 任何人都能注册时，仍然没有上限的存储额度。
+    pub(crate) fn unlimited_for_strangers(&self) -> Vec<&'static str> {
+        if self.mode != DeploymentMode::MultiTenant || !self.registration_open {
+            return vec![];
+        }
+        [
+            ("tenant_asset_quota_bytes", self.tenant_asset_quota_bytes == 0),
+            ("tenant_import_quota_bytes", self.tenant_import_quota_bytes == 0),
+        ]
+        .into_iter()
+        .filter_map(|(name, unlimited)| unlimited.then_some(name))
+        .collect()
+    }
+
     /// 对象存储根目录。
     pub fn assets_dir(&self) -> PathBuf {
         self.data_dir.join("assets")
@@ -590,5 +604,18 @@ mod password_config_tests {
         config.registration_open = false;
         config.password_profile = crate::PasswordProfile::Enabled;
         config.validate().unwrap();
+    }
+
+    #[test]
+    fn open_registration_names_the_limits_that_are_missing() {
+        let mut config = Config { mode: DeploymentMode::MultiTenant, registration_open: true, ..Default::default() };
+        assert_eq!(config.unlimited_for_strangers(), ["tenant_asset_quota_bytes", "tenant_import_quota_bytes"]);
+        config.tenant_asset_quota_bytes = 1;
+        assert_eq!(config.unlimited_for_strangers(), ["tenant_import_quota_bytes"]);
+        config.tenant_import_quota_bytes = 1;
+        assert!(config.unlimited_for_strangers().is_empty());
+        config.tenant_asset_quota_bytes = 0;
+        config.registration_open = false;
+        assert!(config.unlimited_for_strangers().is_empty());
     }
 }

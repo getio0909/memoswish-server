@@ -112,7 +112,11 @@ macro_rules! library_impl {
                     if let Some(starred)=q.starred {sql.push(" AND COALESCE(m.starred,FALSE)=").push_bind(starred);}
                     if let Some(after)=&after {sql.push(" AND c.id>").push_bind(&after.id);}
                     if let Some(query)=q.query.as_ref().filter(|s|!s.is_empty()) {
-                        sql.push(" AND ").push($contains).push("(").push($visible).push(",").push_bind(query).push(")>0");
+                        // 先在整段正文里粗筛，再只对候选卡片展开可见文字；展开每张卡片在大库里要一秒以上。
+                        if let Some(raw)=crate::library::raw_needle(query) {
+                            sql.push(" AND ").push($contains).push("(lower(CAST(c.body AS TEXT)),lower(").push_bind(raw).push("))>0");
+                        }
+                        sql.push(" AND ").push($contains).push("(lower(").push($visible).push("),lower(").push_bind(query).push("))>0");
                     }
                     sql.push(" ORDER BY c.id LIMIT ").push_bind(i64::from(limit)+1);
                     let rows=sql.build().fetch_all(&mut *tx).await.map_err(db_error)?;
@@ -176,6 +180,15 @@ macro_rules! library_impl {
     };
 }
 pub(crate) use library_impl;
+
+/// 查询在 JSON 正文中的写法；含控制字符时可能跨越字段，不作粗筛。
+pub(crate) fn raw_needle(query: &str) -> Option<String> {
+    if query.chars().any(char::is_control) {
+        return None;
+    }
+    let quoted = serde_json::to_string(query).ok()?;
+    Some(quoted[1..quoted.len() - 1].to_string())
+}
 
 // 只检索可见文字，不让资产键、摘要、块类型或 JSON 结构成为命中来源。
 pub(crate) fn visible_sql(postgres: bool) -> String {

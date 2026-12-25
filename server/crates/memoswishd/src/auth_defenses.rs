@@ -257,7 +257,7 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
     let oauth = req.uri().path() == "/oauth/login";
     let signup = req.uri().path() == "/signup";
     let sign_in = matches!(req.uri().path(), "/v1/auth/login" | "/v1/auth/account-sessions" | "/v1/auth/sessions");
-    let signup_language = signup.then(|| crate::signup::Language::from_request(req.uri().query(), req.headers()));
+    let signup_language = signup.then(|| crate::web::Language::from_request(req.uri().query(), req.headers()));
     if let Some(language) = signup_language
         && !state.services.auth.password_registration_open()
     {

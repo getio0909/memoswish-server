@@ -21,6 +21,11 @@ pub fn router() -> Router<AppState> {
         .route("/v1/learning/decks", get(study_list))
         .route("/v1/learning/decks/{id}/control", post(set_study_deck))
         .layer(axum::extract::DefaultBodyLimit::max(2048))
+        .merge(
+            Router::new()
+                .route("/v1/learning/decks/{id}/progress", get(progress).post(restore_progress))
+                .layer(axum::extract::DefaultBodyLimit::max(512 * 1024)),
+        )
         .layer(axum::middleware::from_fn(no_store))
 }
 async fn no_store(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
@@ -41,6 +46,22 @@ async fn retention(
 ) -> ApiResult<Json<LearnerPreferences>> {
     Ok(Json(st.services.set_retention(&p, &body(v)?).await?))
 }
+async fn progress(
+    State(st): State<AppState>,
+    Auth(p): Auth,
+    Path(deck): Path<String>,
+) -> ApiResult<Json<DeckProgress>> {
+    Ok(Json(st.services.deck_progress(&p, &deck).await?))
+}
+async fn restore_progress(
+    State(st): State<AppState>,
+    Auth(p): Auth,
+    path: Result<Path<String>, PathRejection>,
+    v: Result<Json<DeckProgress>, JsonRejection>,
+) -> ApiResult<Json<DeckProgressReceipt>> {
+    let Path(deck) = path.map_err(|_| CoreError::invalid("invalid deck ID path"))?;
+    Ok(Json(st.services.restore_deck_progress(&p, &deck, &body(v)?).await?))
+}
 async fn control(
     State(st): State<AppState>,
     Auth(p): Auth,
@@ -58,8 +79,17 @@ async fn set_control(
     let Path(id) = path.map_err(|_| CoreError::invalid("invalid card control path"))?;
     Ok(Json(st.services.set_card_control(&p, &id, &body(v)?).await?))
 }
-async fn study_list(State(st): State<AppState>, Auth(p): Auth) -> ApiResult<Json<StudyList>> {
-    Ok(Json(st.services.study_list(&p).await?))
+#[derive(serde::Deserialize)]
+struct StudyListQuery {
+    utc_offset_minutes: Option<i32>,
+}
+async fn study_list(
+    State(st): State<AppState>,
+    Auth(p): Auth,
+    query: Result<Query<StudyListQuery>, QueryRejection>,
+) -> ApiResult<Json<StudyList>> {
+    let Query(query) = query.map_err(|e| CoreError::invalid(e.body_text()))?;
+    Ok(Json(st.services.study_list(&p, query.utc_offset_minutes).await?))
 }
 async fn set_study_deck(
     State(st): State<AppState>,

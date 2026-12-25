@@ -83,11 +83,20 @@ async fn suite(repo: &impl Repository) {
 
     let mut second = examples::sample_card();
     second.id = "zz-page".into();
-    second.front = CardFace::simple("100%_literal", "unique");
+    second.front = CardFace::simple("100%_literal", "unique \"C:\\temp\" café\nnext line");
     second.back = CardFace::default();
     second.tags.clear();
     repo.insert_card(&p.tenant_id, &second).await.unwrap();
-    for (q, count) in [("%_", 1), ("%wildcard", 0), ("SERENDIPITY", 0), ("sha256", 0), ("serendipity", 1)] {
+    for (q, count) in [
+        ("%_", 1),
+        ("%wildcard", 0),
+        ("SERENDIPITY", 1),
+        ("sha256", 0),
+        ("serendipity", 1),
+        ("\"c:\\TEMP\"", 1),
+        ("CAFé\nNext", 1),
+        ("front", 0),
+    ] {
         assert_eq!(
             repo.library_page(&p, &LibraryQuery { query: Some(q.into()), ..Default::default() })
                 .await

@@ -47,6 +47,24 @@ pub fn sample_bgm_track() -> BgmTrack {
     }
 }
 
+pub fn sample_card_progress() -> CardProgress {
+    let reviewed = sample_feedback_batch().sent_at;
+    CardProgress {
+        card_id: sample_card().id,
+        position: Some(0),
+        stability: 12.5,
+        difficulty: 5.25,
+        reps: 4,
+        lapses: 1,
+        exposures: 6,
+        last_review: Some(reviewed),
+        due: Some(reviewed + chrono::Duration::days(12)),
+        last_rating: Some(3),
+        starred: true,
+        suspended: false,
+    }
+}
+
 /// 示例卡片：语言学习卡，带逐词时间戳、BGM 与闪避参数。
 pub fn sample_card() -> Card {
     Card {
@@ -903,6 +921,7 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 request_id: Some("first-request".into()),
                 limit: Some(10),
                 deck_id: Some(sample_deck().id),
+                utc_offset_minutes: Some(480),
                 ..Default::default()
             }),
         ),
@@ -957,6 +976,9 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 next_cursor: None,
             }),
         ),
+        ("card-progress", v(sample_card_progress())),
+        ("deck-progress", v(DeckProgress { card_count: Some(1), cards: vec![sample_card_progress()] })),
+        ("deck-progress-receipt", v(DeckProgressReceipt { restored: 1, skipped: 0 })),
         (
             "review-history-entry",
             v(ReviewHistoryEntry {

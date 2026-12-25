@@ -78,8 +78,7 @@ pub async fn export(st: &AppState, p: &Principal) -> CoreResult<serde_json::Valu
     }
     data["tenant_id"] = serde_json::json!(p.tenant_id);
     data["user"] = serde_json::to_value(st.services.auth.profile(p).await?).map_err(CoreError::internal)?;
-    data["stats"] =
-        serde_json::to_value(st.services.feed.stats_for_deck(p, None).await?).map_err(CoreError::internal)?;
+    data["stats"] = serde_json::to_value(st.services.feed.stats(p).await?).map_err(CoreError::internal)?;
     data["usage"] = serde_json::to_value(st.services.quota.snapshot(p).await?).map_err(CoreError::internal)?;
     let mut packs = Vec::new();
     for deck in st.services.content.list_decks(p).await? {

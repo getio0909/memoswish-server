@@ -171,7 +171,7 @@ async fn complete_domain(repo: Arc<dyn Repository>, seed_prefix: impl AsyncFnOnc
     let feed = FeedService::new(repo.clone(), FeedConfig { scan_limit: 0, ..Default::default() }, Arc::new(fixed_now))
         .unwrap();
     for scope in [None, Some(deck.as_str())] {
-        let stats = feed.stats_for_deck_at(&p, scope, fixed_now()).await.unwrap();
+        let stats = feed.stats_for_deck_at(&p, scope, crate::StudyDay::default(), fixed_now()).await.unwrap();
         assert_eq!(
             (stats.total_cards, stats.seen_cards, stats.due_cards, stats.starred_cards, stats.total_exposures),
             (5_004, 5_003, 1, 1, 10_006)
@@ -183,7 +183,7 @@ async fn complete_domain(repo: Arc<dyn Repository>, seed_prefix: impl AsyncFnOnc
         assert!((stats.average_retrievability - oracle).abs() < 1e-6);
         assert_eq!(feed.list_starred_cards(&p, scope).await.unwrap()[0].id, starred.card_id);
     }
-    let absent = feed.stats_for_deck(&p, Some("missing")).await.unwrap();
+    let absent = feed.stats_for_deck(&p, Some("missing"), crate::StudyDay::default()).await.unwrap();
     assert_eq!((absent.total_cards, absent.total_exposures), (0, 0));
     assert!(feed.list_starred_cards(&p, Some("missing")).await.unwrap().is_empty());
     let mut peer = p.clone();
@@ -284,7 +284,7 @@ async fn classification_and_resources(repo: Arc<dyn Repository>) {
         repo.as_ref(),
         &p,
         &cfg,
-        &feed.fsrs,
+        (&feed.fsrs, crate::StudyDay::default()),
         &sess,
         crate::candidates::CandidateRequest { due_first: false, introduce_new: true, deck: Some(&deck), now, page: 1 },
     )
@@ -295,13 +295,16 @@ async fn classification_and_resources(repo: Arc<dyn Repository>) {
     assert!(!set.fresh.is_empty(), "exposure-only reps=0 rows consume the new-card budget");
     assert!(set.cards.len() <= 5 * (cfg.recent_window + 1 + 16) + 2);
     let metadata: Vec<_> = repo.list_memory(&p.tenant_id, &p.user_id).await.unwrap();
-    let stats = feed.stats_for_deck_at(&p, Some(&deck), now).await.unwrap();
+    let stats = feed.stats_for_deck_at(&p, Some(&deck), crate::StudyDay::default(), now).await.unwrap();
     let reviewed: Vec<_> = metadata.iter().filter(|m| m.reps > 0).collect();
     assert_eq!(stats.total_cards, 180);
     assert_eq!(stats.seen_cards as usize, reviewed.len());
     assert_eq!(stats.starred_cards as usize, metadata.iter().filter(|m| m.starred).count());
     assert_eq!(stats.total_exposures, metadata.iter().map(|m| u64::from(m.exposures)).sum::<u64>());
-    let awaiting = reviewed.iter().filter(|m| crate::engine::awaits_review(m, now, &feed.fsrs)).count();
+    let awaiting = reviewed
+        .iter()
+        .filter(|m| crate::engine::awaits_review(m, now, &feed.fsrs, crate::StudyDay::default()))
+        .count();
     assert_eq!(stats.due_cards as usize, awaiting);
     let oracle = (reviewed.iter().map(|m| feed.retrievability(m, now)).sum::<f64>() / reviewed.len() as f64) as f32;
     assert!((stats.average_retrievability - oracle).abs() < 1e-6);
@@ -323,7 +326,7 @@ async fn classification_and_resources(repo: Arc<dyn Repository>) {
         repo.as_ref(),
         &p,
         &cfg,
-        &feed.fsrs,
+        (&feed.fsrs, crate::StudyDay::default()),
         &sess,
         crate::candidates::CandidateRequest { due_first: false, introduce_new: true, deck: Some(&deck), now, page: 1 },
     )
@@ -348,7 +351,7 @@ async fn classification_and_resources(repo: Arc<dyn Repository>) {
             repo.as_ref(),
             &p,
             &cfg,
-            &feed.fsrs,
+            (&feed.fsrs, crate::StudyDay::default()),
             &sess,
             crate::candidates::CandidateRequest {
                 due_first: false,
@@ -386,7 +389,7 @@ async fn stats_snapshot(repo: Arc<dyn Repository>) {
                 repo.upsert_memory(&memory).await.unwrap();
             }
             let scope = deck_scoped.then_some(deck.as_str());
-            let before = writer.stats_for_deck_at(&p, scope, fixed_now()).await.unwrap();
+            let before = writer.stats_for_deck_at(&p, scope, crate::StudyDay::default(), fixed_now()).await.unwrap();
             assert_eq!(
                 (before.total_cards, before.seen_cards, before.due_cards, before.starred_cards, before.total_exposures),
                 if delete { (2, 1, 0, 1, 2) } else { (1, 0, 0, 0, 0) }
@@ -398,7 +401,10 @@ async fn stats_snapshot(repo: Arc<dyn Repository>) {
             let reader_p = p.clone();
             let reader_deck = deck_scoped.then_some(deck.clone());
             let read = tokio::spawn(async move {
-                reader.stats_for_deck_at(&reader_p, reader_deck.as_deref(), fixed_now()).await.unwrap()
+                reader
+                    .stats_for_deck_at(&reader_p, reader_deck.as_deref(), crate::StudyDay::default(), fixed_now())
+                    .await
+                    .unwrap()
             });
             // 暂停在原汇总与元数据读取的边界，提交真实反馈和删除后才放行。
             gate.wait().await;
@@ -453,15 +459,26 @@ async fn stats_snapshot(repo: Arc<dyn Repository>) {
                 }
             };
             assert_eq!(observed, expected, "deck_scoped={deck_scoped}, learn={learn}, delete={delete}");
-            assert_eq!(writer.stats_for_deck_at(&p, scope, fixed_now()).await.unwrap(), expected);
+            assert_eq!(
+                writer.stats_for_deck_at(&p, scope, crate::StudyDay::default(), fixed_now()).await.unwrap(),
+                expected
+            );
             assert!(observed.due_cards <= observed.seen_cards);
             let mut peer = p.clone();
             peer.user_id = new_id();
-            let peer_stats = writer.stats_for_deck_at(&peer, scope, fixed_now()).await.unwrap();
+            let peer_stats =
+                writer.stats_for_deck_at(&peer, scope, crate::StudyDay::default(), fixed_now()).await.unwrap();
             assert_eq!((peer_stats.seen_cards, peer_stats.starred_cards, peer_stats.total_exposures), (0, 0, 0));
             let mut foreign = p.clone();
             foreign.tenant_id = new_id();
-            assert_eq!(writer.stats_for_deck_at(&foreign, scope, fixed_now()).await.unwrap().total_cards, 0);
+            assert_eq!(
+                writer
+                    .stats_for_deck_at(&foreign, scope, crate::StudyDay::default(), fixed_now())
+                    .await
+                    .unwrap()
+                    .total_cards,
+                0
+            );
         }
     }
 }
@@ -543,7 +560,7 @@ async fn measure(repo: Arc<dyn Repository>, p: Principal, backend: &str, count: 
                 repo.as_ref(),
                 &p,
                 &feed.cfg,
-                &feed.fsrs,
+                (&feed.fsrs, crate::StudyDay::default()),
                 &session(&p, "measure"),
                 crate::candidates::CandidateRequest {
                     due_first: false,

@@ -536,6 +536,7 @@ pub trait Repository:
     + crate::maintenance::MaintenanceRepo
     + crate::observability::OperationalRepo
     + crate::library::LibraryRepo
+    + crate::progress::ProgressRepo
     + crate::privacy::PrivacyRepo
     + crate::erasure::ErasureRepo
     + crate::session::SessionRepo
@@ -568,6 +569,7 @@ impl<
         + crate::maintenance::MaintenanceRepo
         + crate::observability::OperationalRepo
         + crate::library::LibraryRepo
+        + crate::progress::ProgressRepo
         + crate::privacy::PrivacyRepo
         + crate::erasure::ErasureRepo
         + crate::session::SessionRepo

@@ -37,6 +37,17 @@
       "maxLength": 120,
       "minLength": 1
     },
+    "sort": {
+      "description": "带 `q` 搜索时忽略，结果仍按相关程度排列。",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CatalogSort"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "tag": {
       "type": [
         "string",
@@ -44,5 +55,22 @@
       ]
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "CatalogSort": {
+      "description": "目录顺序（2.40）；省略时按卡组 ID，与之前相同。",
+      "oneOf": [
+        {
+          "description": "加入学习的人多的在前。",
+          "type": "string",
+          "const": "popular"
+        },
+        {
+          "description": "最近发布或更新的在前。",
+          "type": "string",
+          "const": "newest"
+        }
+      ]
+    }
+  }
 }

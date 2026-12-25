@@ -317,8 +317,7 @@ fn web_signup(path: &str, cookie: Option<&str>, csrf: &str, changes: &[(&str, &s
         ("password", "synthetic-password"),
         ("confirm_password", "synthetic-password"),
         ("display_name", "Learner <script>"),
-        ("notice", "yes"),
-        ("terms", "yes"),
+        ("agree", "yes"),
         ("adult", "yes"),
         ("adult_region", "example-region"),
         ("notice_version", "notice-v1"),
@@ -460,7 +459,6 @@ async fn hosted_signup_contracts(database_url: Option<String>) {
     let result = std::str::from_utf8(&result).unwrap();
     assert!(result.contains("Account created"));
     assert!(result.contains("memoswish-app/releases"));
-    assert!(result.contains("docs/mcp.md"));
     assert!(!result.contains("synthetic-password"));
     assert!(!result.contains("browser@example.com"));
     let (status, _, body) = send(&app, post_json("/v1/auth/login", &signup_body("browser@example.com"), None)).await;
@@ -512,10 +510,7 @@ async fn signup_page_validation(database_url: Option<String>) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
-    assert_eq!(
-        headers[header::CONTENT_SECURITY_POLICY],
-        "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-    );
+    assert_eq!(headers[header::CONTENT_SECURITY_POLICY], crate::web::CSP);
     assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     let set_cookie = headers[header::SET_COOKIE].to_str().unwrap();
     for flag in ["__Host-lt-signup=", "Path=/", "Secure", "HttpOnly", "SameSite=Strict", "Max-Age=3600"] {
@@ -535,6 +530,7 @@ async fn signup_page_validation(database_url: Option<String>) {
         assert!(html.contains(&format!("for=\"{id}\"")));
         assert!(html.contains(&format!("id=\"{id}\"")));
     }
+    assert!(html.contains("<style>") && html.contains("至少 8 个字符"));
     let get_en =
         Request::get("/signup").header(header::ACCEPT_LANGUAGE, "zh;q=.3,en-GB;q=.9").body(Body::empty()).unwrap();
     assert!(std::str::from_utf8(&send(&app, get_en).await.2).unwrap().contains(r#"<html lang="en">"#));
@@ -549,8 +545,7 @@ async fn signup_page_validation(database_url: Option<String>) {
     }
     let changes = [
         ("website", "bot-input"),
-        ("notice", ""),
-        ("terms", ""),
+        ("agree", ""),
         ("adult", ""),
         ("adult_region", "unsupported"),
         ("confirm_password", "wrong"),
@@ -568,6 +563,9 @@ async fn signup_page_validation(database_url: Option<String>) {
         let html = std::str::from_utf8(&html).unwrap();
         assert!(html.contains("role=\"alert\""));
         assert!(!html.contains("bot-input"));
+        // 已填写的邮箱保留，密码必须重新输入。
+        assert!(html.contains(&format!("name=\"email\" value=\"{email}\"")));
+        assert!(!html.contains("synthetic-password"));
     }
     for changes in [
         [("email", "invalid-email"), ("display_name", "Learner")],
@@ -717,4 +715,50 @@ async fn session_refresh_budget_is_charged_per_client_source() {
     let (status, _, _) = send(&other, refresh()).await;
     assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "another client keeps its own refresh budget");
     crate::runtime::cleanup_test_app(&st.config.data_dir, &[&st]).await;
+}
+
+#[tokio::test]
+async fn signup_with_one_region_states_it_in_the_declaration() {
+    let mut policy = memoswish_protocol::examples::sample_privacy_policy();
+    policy.allowed_regions = vec!["example-region".into()];
+    let st = state(Config {
+        database_url: Some("sqlite::memory:".into()),
+        mode: DeploymentMode::MultiTenant,
+        registration_open: true,
+        privacy: policy,
+        ..Default::default()
+    })
+    .await;
+    let app = crate::auth_defenses::test_router(st.clone());
+    let (status, headers, html) = send(&app, get("/signup?lang=en")).await;
+    assert_eq!(status, StatusCode::OK);
+    let html = std::str::from_utf8(&html).unwrap();
+    // 只开放一个地区时不需要选择，但声明里写明并照常提交。
+    assert!(!html.contains("<select"));
+    assert_eq!(field(html, "adult_region"), "example-region");
+    assert!(html.contains("age of majority there: example-region"));
+    let request = web_signup("/signup?lang=en", Some(cookie_pair(&headers)), field(html, "csrf"), &[]);
+    assert_eq!(send(&app, request).await.0, StatusCode::CREATED);
+    crate::runtime::cleanup_test_app(&st.config.data_dir, &[&st]).await;
+}
+
+#[tokio::test]
+async fn server_home_page_says_what_to_do_next() {
+    for open in [true, false] {
+        let st = state(Config {
+            database_url: Some("sqlite::memory:".into()),
+            mode: DeploymentMode::MultiTenant,
+            registration_open: open,
+            ..Default::default()
+        })
+        .await;
+        let app = crate::auth_defenses::test_router(st.clone());
+        let (status, headers, html) = send(&app, get("/?lang=en")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_SECURITY_POLICY], crate::web::CSP);
+        let html = std::str::from_utf8(&html).unwrap();
+        assert!(html.contains("This is a Memoswish server") && html.contains("memoswish-app/releases"));
+        assert_eq!(html.contains("href=\"signup\""), open);
+        crate::runtime::cleanup_test_app(&st.config.data_dir, &[&st]).await;
+    }
 }

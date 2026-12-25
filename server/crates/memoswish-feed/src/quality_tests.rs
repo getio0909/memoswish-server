@@ -4,7 +4,7 @@ async fn quality_finite_population_fairness_survives_fresh_sessions_and_restart(
     for (mode, dwell, loops, muted, rating, star) in [
         ("no-feedback", None, 0, false, None, false),
         ("fast-swipes", Some(100), 0, false, None, false),
-        ("audible-loops", Some(8000), 3, false, Some(Rating::Hard), true),
+        ("audible-loops", Some(8000), 3, false, Some(Rating::Good), false),
         ("muted-loops", Some(8000), 3, true, Some(Rating::Good), false),
         ("idle", Some(SignalPolicy::default().idle_ms + 1), 0, false, None, false),
     ] {
@@ -314,7 +314,7 @@ async fn quality_retention_override_schedules_the_upstream_interval_and_resume_p
 async fn quality_legacy_issued_feed_policy_remains_accepted_after_guardrail_version_change() {
     legacy_policy_keeps_its_rating(LEGACY_ISSUED_POLICY_VERSIONS[0], 5000, true, Rating::Again).await;
     legacy_policy_keeps_its_rating(LEGACY_ISSUED_POLICY_VERSIONS[2], 800, false, Rating::Easy).await;
-    assert!(ISSUED_POLICY_VERSION.ends_with("signals3-chronology1-days1-feed3"));
+    assert!(ISSUED_POLICY_VERSION.ends_with("signals4-chronology1-days2-feed3"));
 }
 
 async fn legacy_policy_keeps_its_rating(version: &str, dwell: u32, long_pressed: bool, rating: Rating) {
@@ -335,7 +335,7 @@ async fn legacy_policy_keeps_its_rating(version: &str, dwell: u32, long_pressed:
     configuration.fsrs_parameters = feed.fsrs.parameters().to_vec();
     let policy = memoswish_core::repo::DeliveryPolicy::new(
         version,
-        &IssuedPolicy { require_delivery_id: false, effective_page_limit: 10, deck_id: None, configuration },
+        &IssuedPolicy { require_delivery_id: false, effective_page_limit: 10, deck_id: None, utc_offset_minutes: None, configuration },
     )
     .unwrap();
     page.mode = Some("learning".into());

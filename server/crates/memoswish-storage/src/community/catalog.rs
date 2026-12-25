@@ -92,6 +92,17 @@ impl CursorPosition for Position {
         &self.id
     }
 }
+/// 排序目录的游标：上一项的加入人数或发布时间，以及它的 ID。
+#[derive(Serialize, Deserialize)]
+struct RankedPosition {
+    id: String,
+    rank: i64,
+}
+impl CursorPosition for RankedPosition {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
 /// 访客刷流游标：在卡组位置之外记录语言分组。
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct PreviewPosition {
@@ -166,12 +177,58 @@ impl Repo {
             .map(detail)
             .transpose()
     }
+
+    async fn sorted_catalog(
+        &self,
+        account: &AccountPrincipal,
+        q: &PublicCatalogQuery,
+        sort: CatalogSort,
+    ) -> CoreResult<PublicCatalogPage> {
+        let scope = scope("catalog-sorted", (&account.user_id, &q.language, &q.difficulty, &q.tag, sort))?;
+        let after: Option<RankedPosition> = decode_cursor(q.cursor.as_deref(), &scope)?;
+        let n = limit(q.limit)?;
+        let rank = match sort {
+            CatalogSort::Popular => "c.added_by_count",
+            CatalogSort::Newest => "v.published_at_ms",
+        };
+        let filter = filters();
+        // 名次相同时按卡组 ID 排列，翻页不重复也不遗漏。
+        let sql = format!(
+            "{FIELDS},{rank} {PROJECTION} WHERE {VISIBILITY} AND v.public_version=c.current_version
+ AND (CAST($7 AS BIGINT) IS NULL OR {rank}<$7 OR ({rank}=$7 AND c.public_deck_id>$2)) {filter}
+ ORDER BY {rank} DESC,c.public_deck_id LIMIT $6"
+        );
+        let mut rows = sqlx::query_as::<_, (String, i64, i64, String, i64)>(&sql)
+            .bind(&account.user_id)
+            .bind(after.as_ref().map_or("", |p| p.id.as_str()))
+            .bind(&q.language)
+            .bind(&q.difficulty)
+            .bind(&q.tag)
+            .bind((n + 1) as i64)
+            .bind(after.as_ref().map(|p| p.rank))
+            .fetch_all(self.pool())
+            .await
+            .map_err(db)?;
+        let more = rows.len() > n;
+        rows.truncate(n);
+        let next_cursor = rows
+            .last()
+            .filter(|_| more)
+            .map(|row| encode_cursor(&RankedPosition { id: row.0.clone(), rank: row.4 }, &scope))
+            .transpose()?;
+        let items =
+            rows.into_iter().map(|(id, version, added, snapshot, _)| detail((id, version, added, snapshot)).map(summary));
+        Ok(PublicCatalogPage { items: items.collect::<CoreResult<_>>()?, next_cursor })
+    }
 }
 #[async_trait]
 impl PublicCatalogRepo for Repo {
     async fn list(&self, account: &AccountPrincipal, q: &PublicCatalogQuery) -> CoreResult<PublicCatalogPage> {
         if q.q.is_some() {
             return self.search(CatalogViewer::Account { user_id: &account.user_id }, q).await;
+        }
+        if let Some(sort) = q.sort {
+            return self.sorted_catalog(account, q, sort).await;
         }
         let scope = scope("catalog", (&account.user_id, &q.language, &q.difficulty, &q.tag))?;
         let pos = Position::decode(q.cursor.as_deref(), &scope)?;

@@ -1730,9 +1730,8 @@ async fn signup_oauth_return(database_url: Option<String>) {
                     ("password", "synthetic-password"),
                     ("confirm_password", "synthetic-password"),
                     ("display_name", "Learner"),
-                    ("notice", "yes"),
+                    ("agree", "yes"),
                     ("notice_version", "notice-v1"),
-                    ("terms", "yes"),
                     ("terms_version", "terms-v1"),
                     ("adult", "yes"),
                     ("adult_region", "example-region"),
@@ -1776,7 +1775,7 @@ async fn signup_oauth_return(database_url: Option<String>) {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(body.contains("授权客户端"));
+        assert!(body.contains("name=\"decision\" value=\"approve\""));
     }
     f.cleanup().await;
 }

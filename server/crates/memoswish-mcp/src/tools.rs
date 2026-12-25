@@ -243,6 +243,9 @@ pub struct LearningStatsArgs {
     /// 只统计此卡组；为空时统计全部卡组。
     #[serde(default)]
     pub deck_id: Option<String>,
+    /// 学习者所在时区相对 UTC 的分钟数，-840–840；提供后到期数按学习日计算，与 App 一致。
+    #[serde(default)]
+    pub utc_offset_minutes: Option<i32>,
 }
 
 pub use memoswish_protocol::{ApkgImportRequest as ApkgImportArgs, DeckImportRequest as DeckImportArgs};
@@ -781,7 +784,7 @@ pub(crate) async fn call_configured(
         }
         "learning_stats" => {
             let a: LearningStatsArgs = parse(args)?;
-            to_value(s.stats_for_deck(p, a.deck_id.as_deref()).await?)
+            to_value(s.stats_for_deck(p, a.deck_id.as_deref(), a.utc_offset_minutes).await?)
         }
         "explanation_reconcile" => {
             let a: ExplanationReconcileArgs = parse(args)?;

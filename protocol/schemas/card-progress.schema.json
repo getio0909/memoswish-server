@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CardProgress",
+  "description": "一张卡片的学习进度；复习过之后才有间隔、难度和日期（2.40）。",
+  "type": "object",
+  "properties": {
+    "card_id": {
+      "description": "读取时是这里的卡片 ID；恢复时也可以是内容包里的 ID，导入后仍能找到同一张卡片。",
+      "type": "string"
+    },
+    "difficulty": {
+      "type": "number",
+      "format": "double",
+      "default": 0.0
+    },
+    "due": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "exposures": {
+      "type": "integer",
+      "format": "uint32",
+      "default": 0,
+      "minimum": 0
+    },
+    "lapses": {
+      "type": "integer",
+      "format": "uint32",
+      "default": 0,
+      "minimum": 0
+    },
+    "last_rating": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0
+    },
+    "last_review": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "position": {
+      "description": "读取时给出，是同一卡组不含归档卡片的可移植内容包中从 0 起的卡片序号；恢复时忽略。",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "reps": {
+      "type": "integer",
+      "format": "uint32",
+      "default": 0,
+      "minimum": 0
+    },
+    "stability": {
+      "type": "number",
+      "format": "double",
+      "default": 0.0
+    },
+    "starred": {
+      "type": "boolean",
+      "default": false
+    },
+    "suspended": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "required": [
+    "card_id"
+  ]
+}

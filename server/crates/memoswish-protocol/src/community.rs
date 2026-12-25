@@ -243,6 +243,16 @@ pub struct PublicDeckDetail {
     pub snapshot: PublicDeckSnapshot,
 }
 
+/// 目录顺序（2.40）；省略时按卡组 ID，与之前相同。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CatalogSort {
+    /// 加入学习的人多的在前。
+    Popular,
+    /// 最近发布或更新的在前。
+    Newest,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PublicCatalogQuery {
@@ -255,6 +265,9 @@ pub struct PublicCatalogQuery {
     pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub difficulty: Option<String>,
+    /// 带 `q` 搜索时忽略，结果仍按相关程度排列。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<CatalogSort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

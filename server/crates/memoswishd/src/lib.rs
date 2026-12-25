@@ -115,6 +115,7 @@ mod content_lifecycle;
 mod legal;
 mod privacy;
 mod signup;
+mod web;
 
 #[cfg(test)]
 mod privacy_tests;

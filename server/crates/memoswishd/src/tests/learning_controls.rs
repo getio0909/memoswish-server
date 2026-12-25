@@ -126,3 +126,64 @@ async fn p33_learning_controls_http_replay_restart_and_negative_commands() {
     drop(state);
     tokio::fs::remove_dir_all(dir).await.unwrap();
 }
+
+/// 把一个卡组搬到另一个服务端：导出内容和进度，导入后恢复，收藏与间隔都还在。
+#[tokio::test]
+async fn deck_progress_follows_an_exported_deck() {
+    let (from, st, from_dir) = app(DeploymentMode::SingleUser).await;
+    let (_, info) = get(&from, "/v1/server-info").await;
+    assert!(info["features"].as_array().unwrap().iter().any(|f| f == "study-progress-v1"));
+    let (_, decks) = get(&from, "/v1/decks").await;
+    let deck = decks[0]["id"].as_str().unwrap().to_owned();
+    let (_, pack) = get(&from, &format!("/v1/decks/{deck}/export/portable?exclude_archived=true")).await;
+    let (_, source) = get(&from, &format!("/v1/decks/{deck}/export")).await;
+    let title = &pack["content"]["cards"][0]["front"]["title"];
+    let card = source["cards"].as_array().unwrap().iter().find(|c| &c["front"]["title"] == title).unwrap();
+    let card = card["id"].as_str().unwrap().to_owned();
+    let owner = memoswish_core::Principal::local_owner("test");
+    let now = chrono::Utc::now();
+    let state = memoswish_core::repo::MemoryState {
+        tenant_id: owner.tenant_id,
+        user_id: owner.user_id,
+        card_id: card,
+        stability: 9.5,
+        difficulty: 4.5,
+        reps: 3,
+        lapses: 1,
+        exposures: 3,
+        last_review: Some(now),
+        due: Some(now + chrono::Duration::days(9)),
+        starred: true,
+        last_rating: Some(3),
+    };
+    st.repo.upsert_memory(&state).await.unwrap();
+    let (status, mut progress) = get(&from, &format!("/v1/learning/decks/{deck}/progress")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(progress["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(progress["card_count"], pack["content"]["cards"].as_array().unwrap().len());
+    assert_eq!(progress["cards"][0]["position"], 0);
+    // 可移植内容包使用包内 ID，App 按序号换算。
+    progress["cards"][0]["card_id"] = pack["content"]["cards"][0]["id"].clone();
+    let title = title.clone();
+
+    let (to, _, to_dir) = app(DeploymentMode::SingleUser).await;
+    let (status, _, bytes) = send(&to, post_json("/v1/decks/import/portable", &pack, None)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let imported: Value = serde_json::from_slice(&bytes).unwrap();
+    let copy = format!("/v1/learning/decks/{}/progress", imported["id"].as_str().unwrap());
+    let receipt = command(&to, &copy, progress.clone(), StatusCode::OK).await;
+    assert_eq!(receipt, json!({"restored": 1, "skipped": 0}));
+    let (_, moved) = get(&to, &copy).await;
+    for field in ["stability", "difficulty", "reps", "due", "last_review", "starred"] {
+        assert_eq!(moved["cards"][0][field], progress["cards"][0][field], "{field}");
+    }
+    let (_, moved_cards) = get(&to, &format!("/v1/decks/{}/export", imported["id"].as_str().unwrap())).await;
+    let moved_card = moved_cards["cards"].as_array().unwrap().iter().find(|c| c["id"] == moved["cards"][0]["card_id"]);
+    assert_eq!(moved_card.unwrap()["front"]["title"], title);
+    let again = command(&to, &copy, progress, StatusCode::OK).await;
+    assert_eq!(again, json!({"restored": 0, "skipped": 1}));
+    assert_eq!(get(&to, "/v1/learning/decks/missing/progress").await.0, StatusCode::NOT_FOUND);
+    for dir in [from_dir, to_dir] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

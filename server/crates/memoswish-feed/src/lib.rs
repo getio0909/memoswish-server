@@ -16,9 +16,11 @@ pub mod signals;
 pub use engine::{FeedConfig, FeedService, LearningStats};
 pub use fsrs::{Fsrs, Rating};
 pub use signals::{Outcome, SignalPolicy};
+pub use study_day::StudyDay;
 
 mod controls;
 mod study;
+mod study_day;
 
 #[cfg(test)]
 mod test_environment {

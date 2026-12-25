@@ -47,7 +47,7 @@ pub struct AppState {
 
 /// 编译期启用的特性。
 pub fn compiled_features() -> Vec<String> {
-    let mut f = vec!["personal-library-v1".to_string()];
+    let mut f = vec!["personal-library-v1".to_string(), "study-progress-v1".to_string()];
     if cfg!(feature = "self-hosted") {
         f.push("self-hosted".to_string());
     }
@@ -216,6 +216,11 @@ impl AppState {
         {
             tracing::warn!(target: "memoswish::app",
                 "Legacy password profile preserves login; explicitly configure SMTP and enable password lifecycle or select OIDC-only disabled profile"
+            );
+        }
+        for setting in cfg.unlimited_for_strangers() {
+            tracing::warn!(target: "memoswish::app",
+                "Anyone can sign up and {setting} is unlimited; set it so one account cannot fill the disk"
             );
         }
         let password_mail = if cfg.mode == DeploymentMode::MultiTenant

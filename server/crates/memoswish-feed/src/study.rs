@@ -9,7 +9,7 @@ use memoswish_protocol::{Card, FeedItem, FeedPage, FeedQuery, FeedReason, StudyP
 
 use crate::FeedService;
 use crate::candidates::{RankedPool, is_unseen};
-use crate::engine::{due_at, is_due, is_postponed, needs_relearning};
+use crate::engine::{due_at, is_due, is_postponed, needs_relearning, rests_until};
 
 /// 没记住的卡片隔这么久再出现，与 FSRS 和 Anki 默认的重学步长一致。
 const RELEARN_AFTER_MINUTES: i64 = 10;
@@ -61,8 +61,8 @@ impl FeedService {
                 if !card.studyable(deck, now) || waiting.contains(&card.card_id) {
                     return Ok(());
                 }
-                if is_postponed(card.memory.as_ref(), now) {
-                    let due = card.memory.as_ref().and_then(|memory| memory.due);
+                if is_postponed(card.memory.as_ref(), now, self.day()) {
+                    let due = card.memory.as_ref().and_then(|memory| rests_until(memory, self.day()));
                     totals.next_due_at = totals.next_due_at.into_iter().chain(due).min();
                     return Ok(());
                 }
@@ -82,11 +82,12 @@ impl FeedService {
                     let ready = now - reviewed >= Duration::minutes(RELEARN_AFTER_MINUTES);
                     let pool = if ready { &mut relearn } else { &mut resting };
                     pool.offer(&card, 0.0, reviewed, limit);
-                } else if is_due(memory, now, self.scheduler()) {
+                } else if is_due(memory, now, self.scheduler(), self.day()) {
                     totals.due += 1;
                     due.offer(&card, self.retrievability(memory, now), epoch, limit);
                 } else {
-                    totals.next_due_at = totals.next_due_at.into_iter().chain(due_at(memory, self.scheduler())).min();
+                    totals.next_due_at =
+                        totals.next_due_at.into_iter().chain(due_at(memory, self.scheduler(), self.day())).min();
                     // 一次练习中每张卡只出现一遍。
                     if !practising || (reviewed < started_at && !session.recent_card_ids.contains(&card.card_id)) {
                         totals.practice += 1;

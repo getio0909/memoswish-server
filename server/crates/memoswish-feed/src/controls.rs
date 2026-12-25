@@ -1,17 +1,13 @@
-//! 学习控制查询与命令经同一仓储边界复核授权，建议保持率仅作建议。
+//! 学习控制查询与命令经同一仓储边界复核授权。
 use std::collections::HashMap;
 
-use crate::FeedService;
 use crate::engine::{awaits_review, is_postponed};
+use crate::{FeedService, StudyDay};
 use memoswish_core::{CoreResult, Principal};
 use memoswish_protocol::*;
 impl FeedService {
     pub async fn learner_preferences(&self, p: &Principal) -> CoreResult<LearnerPreferences> {
-        let mut preferences = self.repo.learner_preferences(&p.tenant_id, p, self.cfg.desired_retention).await?;
-        // 建议只供参考，取整到百分位，避免设置页出现无意义的小数。
-        preferences.recommended_retention =
-            self.recommended_retention(p).await?.map(|value| (f64::from(value) * 100.0).round() / 100.0);
-        Ok(preferences)
+        self.repo.learner_preferences(&p.tenant_id, p, self.cfg.desired_retention).await
     }
     pub async fn set_retention(&self, p: &Principal, command: &RetentionCommand) -> CoreResult<LearnerPreferences> {
         self.repo.set_retention(&p.tenant_id, p, command, self.cfg.desired_retention).await
@@ -28,7 +24,7 @@ impl FeedService {
         self.repo.set_card_control(&p.tenant_id, p, card, command).await
     }
     /// 本人的学习清单及各卡组现在可学的数量；计数口径与「全部」的投放一致。
-    pub async fn study_list(&self, p: &Principal) -> CoreResult<StudyList> {
+    pub async fn study_list(&self, p: &Principal, day: StudyDay) -> CoreResult<StudyList> {
         let controls: HashMap<_, _> = self
             .repo
             .study_deck_controls(&p.tenant_id, p)
@@ -49,9 +45,9 @@ impl FeedService {
                 *total += 1;
                 match &metadata.memory {
                     Some(memory) if memory.reps > 0 => {
-                        *due += u32::from(awaits_review(memory, now, learner.scheduler()))
+                        *due += u32::from(awaits_review(memory, now, learner.scheduler(), day))
                     }
-                    memory => *fresh += u32::from(!is_postponed(memory.as_ref(), now)),
+                    memory => *fresh += u32::from(!is_postponed(memory.as_ref(), now, day)),
                 }
                 Ok(())
             })
