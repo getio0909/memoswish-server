@@ -693,3 +693,19 @@ async fn a_long_read_counts_once_and_the_card_does_not_return() {
     assert_eq!((memory.reps, memory.last_rating, memory.starred), (1, Some(2), false));
     assert!(study.page("study", Some(&page)).await.items.is_empty());
 }
+
+#[tokio::test]
+async fn activity_without_an_offset_keeps_exact_due_times() {
+    let study = Study::new(1).await;
+    let evening = test_now().date_naive().and_hms_opt(23, 0, 0).unwrap().and_utc();
+    study.wait(evening - test_now());
+    let first = study.page("study", None).await;
+    study.answer(&first, 0, true).await;
+    // 旧客户端不提供时差，到期精确到时刻；晚上复习后，不足一天的零头落到下一天。
+    let due = study.page("study", None).await.progress.unwrap().next_due_at.unwrap();
+    let upcoming = study.feed.learning_activity(&study.p, &Default::default()).await.unwrap().upcoming;
+    let planned: Vec<_> = upcoming.iter().filter(|day| day.count == 1).map(|day| day.date.clone()).collect();
+    assert_eq!(planned, [due.date_naive().to_string()]);
+    let whole_days = (due - evening).num_hours() as f64 / 24.0;
+    assert_ne!((evening + Duration::days(whole_days.round() as i64)).date_naive(), due.date_naive());
+}

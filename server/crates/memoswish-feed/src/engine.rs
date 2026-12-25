@@ -1017,7 +1017,8 @@ impl FeedService {
             return Err(CoreError::invalid(format!("days must be within [1, {MAX_ACTIVITY_DAYS}]")));
         }
         let offset = query.utc_offset_minutes.unwrap_or(0);
-        let day = StudyDay::new(Some(offset))?;
+        // 旧客户端不提供时差：按 UTC 日期分组，到期仍精确到时刻。
+        let day = StudyDay::new(query.utc_offset_minutes)?;
         let offset_duration = Duration::minutes(i64::from(offset));
         let deck_id = query.deck_id.as_deref();
         let now = self.clock.now();

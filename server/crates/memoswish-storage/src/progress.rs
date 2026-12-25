@@ -70,18 +70,21 @@ macro_rules! progress_impl {
                         if let Some(source) = row.get::<Option<String>, _>("source") { ids.entry(source).or_insert_with(|| id.clone()); }
                         ids.insert(id.clone(), id);
                     }
+                    // 在这里已经收藏的卡片保持收藏。
+                    let favorites: std::collections::HashSet<String> = sqlx::query_scalar("SELECT card_id FROM personal_favorites WHERE tenant_id=$1 AND user_id=$2 AND starred=$3")
+                        .bind(&p.tenant_id).bind(&p.user_id).bind(true).fetch_all(&mut *tx).await.map_err(db_error)?.into_iter().collect();
                     let mut restored = 0;
                     for card in &progress.cards {
                         let Some(id) = ids.get(&card.card_id) else { continue };
                         // 投影版本递增，使同时到达的复习重新读取。
-                        let changed = sqlx::query("INSERT INTO memory_states(tenant_id,user_id,card_id,stability,difficulty,reps,lapses,exposures,last_review,due,starred,last_rating,projection_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1) ON CONFLICT(tenant_id,user_id,card_id) DO UPDATE SET stability=excluded.stability,difficulty=excluded.difficulty,reps=excluded.reps,lapses=excluded.lapses,exposures=excluded.exposures,last_review=excluded.last_review,due=excluded.due,starred=excluded.starred,last_rating=excluded.last_rating,projection_version=memory_states.projection_version+1 WHERE memory_states.reps=0")
+                        let changed = sqlx::query("INSERT INTO memory_states(tenant_id,user_id,card_id,stability,difficulty,reps,lapses,exposures,last_review,due,starred,last_rating,projection_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1) ON CONFLICT(tenant_id,user_id,card_id) DO UPDATE SET stability=excluded.stability,difficulty=excluded.difficulty,reps=excluded.reps,lapses=excluded.lapses,exposures=excluded.exposures,last_review=excluded.last_review,due=excluded.due,starred=(memory_states.starred OR excluded.starred),last_rating=excluded.last_rating,projection_version=memory_states.projection_version+1 WHERE memory_states.reps=0")
                             .bind(&p.tenant_id).bind(&p.user_id).bind(id).bind(card.stability).bind(card.difficulty)
                             .bind(i64::from(card.reps)).bind(i64::from(card.lapses)).bind(i64::from(card.exposures))
-                            .bind(($time)(card.last_review)).bind(($time)(card.due)).bind(card.starred).bind(card.last_rating.map(i64::from))
+                            .bind(($time)(card.last_review)).bind(($time)(card.due)).bind(card.starred || favorites.contains(id)).bind(card.last_rating.map(i64::from))
                             .execute(&mut *tx).await.map_err(db_error)?.rows_affected();
                         if changed == 0 { continue; }
                         restored += 1;
-                        if card.starred {
+                        if card.starred && !favorites.contains(id) {
                             sqlx::query("INSERT INTO personal_favorites(tenant_id,user_id,card_id,starred,revision) VALUES($1,$2,$3,$4,1) ON CONFLICT(tenant_id,user_id,card_id) DO UPDATE SET starred=excluded.starred,revision=personal_favorites.revision+1")
                                 .bind(&p.tenant_id).bind(&p.user_id).bind(id).bind(true).execute(&mut *tx).await.map_err(db_error)?;
                         }

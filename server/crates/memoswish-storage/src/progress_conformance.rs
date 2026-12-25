@@ -41,6 +41,19 @@ async fn suite(repo: &impl Repository) {
     let expected = CardProgress { card_id: imported.id.clone(), position, ..entry.clone() };
     assert!(saved.cards.contains(&expected));
 
+    // 旧备份里没有收藏的卡片，在这里已经收藏时保持收藏。
+    let mut favorite = examples::sample_card();
+    favorite.id = memoswish_core::ids::new_id();
+    repo.insert_card(&p.tenant_id, &favorite).await.unwrap();
+    let star = CardProgress { card_id: favorite.id.clone(), starred: true, ..Default::default() };
+    let request = DeckProgress { card_count: None, cards: vec![star] };
+    assert_eq!(repo.restore_deck_progress(&p, &deck, &request).await.unwrap().restored, 1);
+    let plain = CardProgress { card_id: favorite.id.clone(), starred: false, ..entry.clone() };
+    let request = DeckProgress { card_count: None, cards: vec![plain] };
+    assert_eq!(repo.restore_deck_progress(&p, &deck, &request).await.unwrap().restored, 1);
+    let state = repo.get_memory(&p.tenant_id, &p.user_id, &favorite.id).await.unwrap().unwrap();
+    assert_eq!((state.reps, state.starred), (4, true));
+
     // 已有复习记录的卡片不被旧备份覆盖。
     let older =
         DeckProgress { card_count: None, cards: vec![CardProgress { stability: 1.0, reps: 1, lapses: 0, ..expected }] };
