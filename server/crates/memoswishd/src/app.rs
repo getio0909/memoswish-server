@@ -388,6 +388,10 @@ impl AppState {
         {
             features.push("mcp-oauth-workspace".into());
         }
+        // 登录前的“忘记密码”据此说明能否收到邮件；这是整台服务器的配置，不透露任何账号。
+        if self.services.auth.password_email_enabled() {
+            features.push("password-email-v1".into());
+        }
         ServerInfo {
             name: "memoswishd".into(),
             version: env!("CARGO_PKG_VERSION").into(),
