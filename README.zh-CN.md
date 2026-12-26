@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml/badge.svg)](https://github.com/getio0909/memoswish-server/actions/workflows/server.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **只读镜像仓库：** 本仓库是服务端的只读镜像。完整公开源码见 [**getio0909/memoswish**](https://github.com/getio0909/memoswish)。请通过下方的 Issues 和 Discussions 链接提交反馈，漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。在完成单一公开上游切换前，代码变更经由唯一可写上游合入，公开仓库暂不接收直接的 Pull Request。本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 提供 Linux 服务端发行包和 GHCR 容器镜像说明，当前版本为 `v1.4.0`。
+> **只读镜像仓库：** 本仓库是服务端的只读镜像。完整公开源码见 [**getio0909/memoswish**](https://github.com/getio0909/memoswish)。请通过下方的 Issues 和 Discussions 链接提交反馈，漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。在完成单一公开上游切换前，代码变更经由唯一可写上游合入，公开仓库暂不接收直接的 Pull Request。本仓库的 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 提供 Linux 服务端发行包和 GHCR 容器镜像说明，当前版本为 `v1.5.0`。
 
 官网与文档：<https://getio0909.github.io/memoswish-website/zh-cn/>
 
@@ -12,14 +12,14 @@ Memoswish 是一款单一的 Apache-2.0 开源滑动闪卡微学习应用，持�
 
 ## 下载发行版
 
-服务端当前正式版本为 `1.4.0`。预构建 Linux 压缩包（`x86_64` 与 `aarch64`）、CycloneDX SBOM、`SHA256SUMS` 校验清单、Sigstore 签名包以及 GHCR 容器镜像摘要仅通过 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 和 GHCR 发布（不上架应用商店）。下载链接与校验命令见[官网下载页](https://getio0909.github.io/memoswish-website/zh-cn/download/)。
+服务端当前正式版本为 `1.5.0`。预构建 Linux 压缩包（`x86_64` 与 `aarch64`）、CycloneDX SBOM、`SHA256SUMS` 校验清单、Sigstore 签名包以及 GHCR 容器镜像摘要仅通过 [GitHub Releases](https://github.com/getio0909/memoswish-server/releases) 和 GHCR 发布（不上架应用商店）。下载链接与校验命令见[官网下载页](https://getio0909.github.io/memoswish-website/zh-cn/download/)。
 
 `x86_64` 为 Tier 1，覆盖单实例 SQLite 或 PostgreSQL 和本地磁盘。`aarch64` 压缩包和两种 OCI 架构均为 Tier 2（尽力支持），提供 CI 冒烟与尽力支持。由单维护者对最新 `1.x` 版本提供尽力维护。实际认定以对应版本说明为准。
 
 将 `tag` 设为下载的版本标签，把七个附件下载到空目录，验证后再解开对应架构的压缩包和 `memoswish-deployment-helpers.tar.gz`：
 
 ```sh
-tag=v1.4.0
+tag=v1.5.0
 gh attestation verify SHA256SUMS --bundle provenance.sigstore.json --repo getio0909/memoswish-server \
   --cert-identity "https://github.com/getio0909/memoswish-server/.github/workflows/release.yml@refs/tags/$tag" --source-ref "refs/tags/$tag"
 sha256sum --strict -c SHA256SUMS

@@ -565,6 +565,18 @@ pub struct CommunitySubscriptionsPage {
     pub next_cursor: Option<String>,
 }
 
+/// 本人从当前工作区公开的一个卡组，把工作区里的卡组对应到社区中的作品（2.41）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PublishedDeck {
+    pub source_deck_id: String,
+    pub public_deck_id: String,
+    pub public_version: u32,
+    pub title: String,
+    pub card_count: u32,
+    pub added_by_count: u64,
+    pub published_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommunityAuthorProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]

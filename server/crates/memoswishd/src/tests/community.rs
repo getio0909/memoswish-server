@@ -766,6 +766,7 @@ async fn community_rest_boundaries_require_first_party_credentials_except_guest_
         ("GET", "/v1/community/fork-overlap", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/forks/starter-grid-walk?deck_id=sample-copy", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/proposals", StatusCode::UNAUTHORIZED),
+        ("GET", "/v1/community/published", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/proposals/absent-proposal", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/community/subscriptions", StatusCode::UNAUTHORIZED),
         ("GET", "/v1/me/feed-preferences", StatusCode::UNAUTHORIZED),

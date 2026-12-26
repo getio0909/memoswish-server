@@ -169,6 +169,7 @@
     "PublicationCommand": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "PublicationTarget": "server/crates/memoswish-protocol/src/community.rs",
     "PublicationTargetPreview": "server/crates/memoswish-protocol/src/community.rs",
+    "PublishedDeck": "server/crates/memoswish-protocol/src/community.rs",
     "RegisterRequest": "server/crates/memoswish-protocol/src/server.rs",
     "RegistrationConsent": "server/crates/memoswish-protocol/src/server.rs",
     "RejectedEvent": "server/crates/memoswish-protocol/src/feedback.rs",
@@ -607,6 +608,12 @@
       "GET",
       "/v1/community/proposals/{id}",
       "proposal"
+    ],
+    [
+      "server/crates/memoswishd/src/community.rs",
+      "GET",
+      "/v1/community/published",
+      "published"
     ],
     [
       "server/crates/memoswishd/src/community.rs",

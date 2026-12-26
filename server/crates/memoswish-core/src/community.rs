@@ -339,6 +339,9 @@ pub trait CommunityPublicationRepo: Send + Sync {
         proposal_id: &str,
     ) -> CoreResult<Option<CommunityProposalPreview>>;
     async fn pending(&self, tenant_id: &str, actor: &Principal) -> CoreResult<Vec<CommunityProposalPreview>>;
+
+    /// 本人在此工作区公开、目前仍可见的卡组，最近发布的在前。
+    async fn published(&self, tenant_id: &str, actor: &Principal) -> CoreResult<Vec<PublishedDeck>>;
     /// 第一方本人确认，重查绑定、修订、许可与可见性，CAS 和消费提案同事务提交。
     async fn approve(
         &self,

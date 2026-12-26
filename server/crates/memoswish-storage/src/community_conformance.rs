@@ -239,6 +239,15 @@ async fn suite(
         approval(&repo.propose(source, &author, &request, base, DEFAULT_AGENT_PROPOSALS_PER_15_MINUTES).await.unwrap());
     let second = repo.approve(source, &author, &q1, base).await.unwrap();
     assert_eq!((second.public_version, second.added_by_count), (2, 1));
+    let published = repo.published(source, &author).await.unwrap();
+    assert_eq!(published.len(), 1);
+    assert_eq!(
+        (&published[0].source_deck_id, &published[0].public_deck_id, published[0].public_version),
+        (&request.source_deck_id, id, 2)
+    );
+    assert_eq!((&published[0].title, published[0].added_by_count), (&second.snapshot.title, 1));
+    assert_eq!(published[0].card_count as usize, second.snapshot.cards.len());
+    assert!(repo.published(&learner.tenant_id, &learner).await.unwrap().is_empty());
     let operator =
         CommunityOperator::from_pinned_session(reader.clone(), std::slice::from_ref(&reader.user_id)).unwrap();
     let report = CommunityReport {
@@ -254,6 +263,19 @@ async fn suite(
     let reports = repo.reports(&operator, None, 50).await.unwrap();
     assert_eq!(reports.len(), 3);
     assert!(reports.iter().all(|r| r.publisher_user_id.as_ref() == Some(&author.user_id)));
+    // 当前版本被下架后别人已看不到，不再列为已公开。
+    repo.moderate(
+        &operator,
+        &ModerationAction::TakeDown { public_deck_id: id.clone(), expected_version: 2 },
+        "review current version",
+    )
+    .await
+    .unwrap();
+    assert!(repo.published(source, &author).await.unwrap().is_empty());
+    repo.moderate(&operator, &ModerationAction::Restore { public_deck_id: id.clone(), expected_version: 2 }, "appeal")
+        .await
+        .unwrap();
+    assert_eq!(repo.published(source, &author).await.unwrap().len(), 1);
     repo.moderate(
         &operator,
         &ModerationAction::TakeDown { public_deck_id: id.clone(), expected_version: 1 },
@@ -284,6 +306,7 @@ async fn suite(
     repo.unpublish(source, &author, &CommunityUnpublish { public_deck_id: id.clone(), expected_version: 2 })
         .await
         .unwrap();
+    assert!(repo.published(source, &author).await.unwrap().is_empty());
     assert!(repo.detail(CatalogViewer::Anonymous, id, Some(1)).await.unwrap().is_none());
     assert!(repo.fork(&learner.tenant_id, &learner, &cmd, Some(1), None).await.is_err());
     assert!(repo.subscriptions(&reader, &list).await.unwrap().items.is_empty());

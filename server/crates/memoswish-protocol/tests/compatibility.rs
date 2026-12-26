@@ -150,6 +150,7 @@ fn compatibility_all_current_fixtures_have_typed_roundtrip_and_recursive_schema(
         CommunityListQuery => "community-list-query",
         AnonymousCommunityFeedQuery => "anonymous-community-feed-query",
         CommunitySubscriptionsPage => "community-subscriptions-page",
+        PublishedDeck => "published-deck",
         CommunityAuthorProfile => "community-author-profile",
         CommunityAuthorProfileUpdate => "community-author-profile-update",
         CommunityHiddenDecksPage => "community-hidden-decks-page",
@@ -312,6 +313,7 @@ fn all_community_responses_accept_additive_fields_in_schema_and_decoder() {
     check::<AccountFeedPreferences>(&fixtures["account-feed-preferences"]);
     check::<MixedFeedPage>(&fixtures["mixed-feed-page"]);
     check::<AnonymousCommunityFeed>(&fixtures["anonymous-community-feed"]);
+    check::<PublishedDeck>(&fixtures["published-deck"]);
     check::<CommunityAuthorProfile>(&fixtures["community-author-profile"]);
     check::<CommunitySubscriptionsPage>(&fixtures["community-subscriptions-page"]);
     check::<CommunityHiddenDecksPage>(&fixtures["community-hidden-decks-page"]);

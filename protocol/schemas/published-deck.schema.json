@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PublishedDeck",
+  "description": "本人从当前工作区公开的一个卡组，把工作区里的卡组对应到社区中的作品（2.41）。",
+  "type": "object",
+  "properties": {
+    "added_by_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "card_count": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "public_deck_id": {
+      "type": "string"
+    },
+    "public_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "published_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source_deck_id": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "source_deck_id",
+    "public_deck_id",
+    "public_version",
+    "title",
+    "card_count",
+    "added_by_count",
+    "published_at"
+  ]
+}

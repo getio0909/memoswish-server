@@ -944,6 +944,40 @@ impl CommunityPublicationRepo for Repo {
         .map_err(db)?;
         rows.iter().map(|r| preview(r.get(0), (r.get(1), r.get(2), r.get(3), r.get(4)))).collect()
     }
+    async fn published(&self, tenant: &str, p: &Principal) -> CoreResult<Vec<PublishedDeck>> {
+        let mut tx = self.community_workspace(tenant, p, Access::Publication).await?;
+        let rows: Vec<(String, String, i64, i64, String, i64)> = sqlx::query_as(
+            "SELECT s.source_deck_id,c.public_deck_id,c.current_version,c.added_by_count,v.snapshot_json,v.published_at_ms
+             FROM community_source_decks s
+             JOIN community_catalog c ON c.public_deck_id=s.public_deck_id
+             JOIN community_versions v ON v.public_deck_id=c.public_deck_id AND v.public_version=c.current_version
+             JOIN community_authors a ON a.public_author_id=c.public_author_id
+             JOIN community_author_bindings b ON b.public_author_id=c.public_author_id
+             WHERE s.tenant_id=$1 AND b.tenant_id=$1 AND b.user_id=$2
+             AND c.visibility='published' AND c.taken_down=0 AND v.taken_down=0 AND a.banned=0
+             ORDER BY v.published_at_ms DESC,c.public_deck_id",
+        )
+        .bind(tenant)
+        .bind(&p.user_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|(source_deck_id, public_deck_id, version, added, snapshot, published)| {
+                let snapshot: PublicDeckSnapshot = parse(&snapshot)?;
+                Ok(PublishedDeck {
+                    source_deck_id,
+                    public_deck_id,
+                    public_version: version.try_into().map_err(CoreError::internal)?,
+                    title: snapshot.title,
+                    card_count: snapshot.cards.len().try_into().map_err(CoreError::internal)?,
+                    added_by_count: added.try_into().map_err(CoreError::internal)?,
+                    published_at: chrono::DateTime::from_timestamp_millis(published)
+                        .ok_or_else(|| CoreError::internal("invalid publication time"))?,
+                })
+            })
+            .collect()
+    }
     async fn proposal(&self, a: &AccountPrincipal, id: &str) -> CoreResult<Option<CommunityProposalPreview>> {
         let mut tx = self.community_account(a).await?;
         let now = Self::asset_now(&mut tx).await?;
