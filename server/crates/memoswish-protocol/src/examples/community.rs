@@ -127,6 +127,19 @@ pub(super) fn fixtures() -> Vec<(&'static str, serde_json::Value)> {
             .unwrap(),
         ),
         (
+            "published-deck",
+            serde_json::to_value(PublishedDeck {
+                source_deck_id: "0192f3a0-0000-7000-8000-0000000000d1".into(),
+                public_deck_id: summary.public_deck_id.clone(),
+                public_version: 2,
+                title: summary.title.clone(),
+                card_count: 12,
+                added_by_count: 3,
+                published_at: receipt.expires_at,
+            })
+            .unwrap(),
+        ),
+        (
             "community-author-profile",
             serde_json::to_value(CommunityAuthorProfile { author: Some(author.clone()) }).unwrap(),
         ),

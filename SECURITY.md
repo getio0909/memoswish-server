@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| Latest `1.x` release (currently `1.4.0`) | Yes |
+| Latest `1.x` release (currently `1.5.0`) | Yes |
 | Older releases (no backport commitment to older minors) | No |
 
 Memoswish is maintained as one Apache-2.0 open-source product (with no separate commercial security tier) by a single maintainer (`@getio0909`), who handles security and serious data integrity issues on a best-effort basis. Support moves forward with the latest `1.x` minor release, with no guaranteed response time or support period and no staffed backup.

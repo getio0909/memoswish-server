@@ -8,10 +8,10 @@
   "name": "memoswishd",
   "oidc_providers": [],
   "opaque_sessions": true,
-  "protocol_version": "2.40.0",
+  "protocol_version": "2.41.0",
   "registration_open": false,
   "tts_engines": [
     "placeholder"
   ],
-  "version": "1.4.0"
+  "version": "1.5.0"
 }

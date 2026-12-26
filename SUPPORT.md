@@ -1,13 +1,13 @@
 # Support
 
-Memoswish is maintained as one Apache-2.0 open-source product by a single maintainer (`@getio0909`) with best-effort support for the latest `1.x` release (currently `1.4.0`). Support moves forward with the latest `1.x` minor release, with no backport commitment, no guaranteed response time or support period, and no staffed backup.
+Memoswish is maintained as one Apache-2.0 open-source product by a single maintainer (`@getio0909`) with best-effort support for the latest `1.x` release (currently `1.5.0`). Support moves forward with the latest `1.x` minor release, with no backport commitment, no guaranteed response time or support period, and no staffed backup.
 
 ## Where to get help
 
 - **Documentation and guides:** Read the [Memoswish website](https://getio0909.github.io/memoswish-website/) for installation, self-hosting, Android build, MCP, and upgrade instructions.
 - **Product bugs, feature requests, and discussions:** Open an issue at [GitHub Issues](https://github.com/getio0909/memoswish/issues) or start a topic in [GitHub Discussions](https://github.com/getio0909/memoswish/discussions) on the canonical public repository.
   - Until the single public-upstream cutover, all code changes land through the single writable upstream and are synced out; direct pull requests are not accepted on the public code repositories before cutover (website-only pull requests are welcome on [`getio0909/memoswish-website`](https://github.com/getio0909/memoswish-website)).
-  - `getio0909/memoswish-server` and `getio0909/memoswish-app` are read-only component mirrors. Do not open issues or pull requests on the mirrors. Their GitHub Releases publish the current `v1.4.0` Linux server tarballs (`x86_64` Tier 1; `aarch64` and GHCR Tier 2, best effort) and the signed Android APK (`com.memoswish.app`, Tier 1; no app-store distribution).
+  - `getio0909/memoswish-server` and `getio0909/memoswish-app` are read-only component mirrors. Do not open issues or pull requests on the mirrors. Their GitHub Releases publish the current `v1.5.0` Linux server tarballs (`x86_64` Tier 1; `aarch64` and GHCR Tier 2, best effort) and the signed Android APK (`com.memoswish.app`, Tier 1; no app-store distribution).
 - **Website and documentation site issues:** Report broken links, missing translations, or site bugs at <https://github.com/getio0909/memoswish-website/issues> (website-only pull requests are welcome there).
 - **Security vulnerabilities.** Use the private reporting options in [SECURITY.md](SECURITY.md).
 - **Code of Conduct concerns:** Report privately as described in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).

@@ -87,6 +87,7 @@ pub fn router(cfg: &CommunityConfig) -> Router<AppState> {
         )
         .route("/v1/community/proposals", get(pending).post(propose))
         .route("/v1/community/proposals/{id}", get(proposal).delete(reject))
+        .route("/v1/community/published", get(published))
         .route("/v1/community/approvals", post(approve))
         .route("/v1/community/unpublish", post(unpublish))
         .route("/v1/community/forks", post(fork))
@@ -349,6 +350,9 @@ async fn pending(State(s): State<AppState>, Auth(p): Auth) -> ApiResult<Json<Vec
             .map(|v| s.config.community.confirmation(v))
             .collect(),
     ))
+}
+async fn published(State(s): State<AppState>, Auth(p): Auth) -> ApiResult<Json<Vec<PublishedDeck>>> {
+    Ok(Json(s.services.community().published(&p.tenant_id, &p).await?))
 }
 async fn proposal(
     State(s): State<AppState>,

@@ -4,13 +4,13 @@
 
 - [`@getio0909`](https://github.com/getio0909) — solo maintainer
 
-The maintainer provides best-effort support for the latest `1.x` release (currently `1.4.0`). Support moves forward with the latest `1.x` minor release with no backport commitment to older minors, no guaranteed response time or support period, and no staffed backup. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+The maintainer provides best-effort support for the latest `1.x` release (currently `1.5.0`). Support moves forward with the latest `1.x` minor release with no backport commitment to older minors, no guaranteed response time or support period, and no staffed backup. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
 ## Repository responsibilities
 
 - **[getio0909/memoswish](https://github.com/getio0909/memoswish):** Canonical public repository for published source code, issues, discussions of changes, and product security advisories. Until the single public-upstream cutover, all code changes land through the single writable upstream and are synced out; direct pull requests on `getio0909/memoswish` will open after cutover.
-- **[getio0909/memoswish-server](https://github.com/getio0909/memoswish-server):** Read-only server mirror. Publishes Linux server release tarballs and GHCR container image release documentation (currently `v1.4.0`; `x86_64` Tier 1; `aarch64` and GHCR Tier 2, best effort).
-- **[getio0909/memoswish-app](https://github.com/getio0909/memoswish-app):** Read-only app mirror. Publishes the signed Android APK (currently `v1.4.0`; `com.memoswish.app`, Tier 1; no app-store distribution).
+- **[getio0909/memoswish-server](https://github.com/getio0909/memoswish-server):** Read-only server mirror. Publishes Linux server release tarballs and GHCR container image release documentation (currently `v1.5.0`; `x86_64` Tier 1; `aarch64` and GHCR Tier 2, best effort).
+- **[getio0909/memoswish-app](https://github.com/getio0909/memoswish-app):** Read-only app mirror. Publishes the signed Android APK (currently `v1.5.0`; `com.memoswish.app`, Tier 1; no app-store distribution).
 - **[getio0909/memoswish-website](https://github.com/getio0909/memoswish-website):** Independent repository for the English and Simplified Chinese documentation website. Website issues, pull requests, and website-only security reports stay there.
 
 ## Release-note labels
