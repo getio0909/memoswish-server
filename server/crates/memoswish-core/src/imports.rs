@@ -76,6 +76,14 @@ fn is_zero(value: &usize) -> bool {
 }
 
 pub const PORTABLE_CARD_LIMIT: i64 = 500;
+
+// Anki 导入中用户能自己处理的原因，原文写进响应，App 据此说明下一步。
+pub const ANKI_TOO_LARGE: &str = "Anki file exceeds 10 MiB";
+pub const ANKI_TOO_MANY: &str = "Anki file has more cards than one import takes";
+pub const ANKI_TOO_NEW: &str = "Anki file comes from a newer version of Anki";
+pub const ANKI_NO_CARDS: &str = "Anki file has no cards that can be imported";
+pub const ANKI_NO_PART: &str = "Anki file has no such part";
+pub const ANKI_MESSAGES: [&str; 5] = [ANKI_TOO_LARGE, ANKI_TOO_MANY, ANKI_TOO_NEW, ANKI_NO_CARDS, ANKI_NO_PART];
 pub const IMPORT_CONTENT_BYTES: usize = 8 * 1024 * 1024;
 // 每卡最多两面各 32 张图及 visual/TTS/BGM；对象键上限为 512 字节。
 // 新 UUID 最多三个，重置的两个时间戳每个最多 35 字节。

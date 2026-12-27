@@ -39,6 +39,18 @@ impl StudyDay {
         self.0.and_then(|offset| Self::start(offset, Self::number(offset, at) + 1))
     }
 
+    /// 每日名额重新开始的时刻；不知道时区时按 UTC 换日。
+    pub(crate) fn renewal(self, at: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let offset = self.0.unwrap_or(0);
+        Self::start(offset, Self::number(offset, at) + 1)
+    }
+
+    /// 两个时刻是否在同一个学习日；不知道时区时按 UTC 换日。
+    pub(crate) fn same(self, a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
+        let offset = self.0.unwrap_or(0);
+        Self::number(offset, a) == Self::number(offset, b)
+    }
+
     /// 两次复习相隔的天数；同一个学习日内为 0，按短期记忆处理。
     pub(crate) fn elapsed(self, state: &MemoryState, reviewed_at: DateTime<Utc>) -> Option<f64> {
         let last = state.last_review.filter(|_| state.reps > 0)?;

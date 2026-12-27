@@ -1,4 +1,4 @@
-//! 有界 ZIP 读取与旧版包格式选择。
+//! 有界 ZIP 读取，识别 Anki 的新旧三种包格式。
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read};
@@ -11,16 +11,28 @@ use zip::{CompressionMethod, ZipArchive};
 
 use super::{ApkgLimits, invalid};
 
-pub const MODERN: &str = "This Anki package uses an unsupported modern format. Re-export it from Anki with \"Support older Anki versions\" enabled, then import the exported .apkg file.";
-
 #[derive(Message)]
 struct Metadata {
     #[prost(int32, tag = "1")]
     version: i32,
 }
 
+/// 新版包的媒体清单；第几条就对应名为几的 ZIP 条目。
+#[derive(Message)]
+struct MediaEntries {
+    #[prost(message, repeated, tag = "1")]
+    entries: Vec<MediaEntry>,
+}
+#[derive(Message)]
+struct MediaEntry {
+    #[prost(string, tag = "1")]
+    name: String,
+}
+
 pub struct Package {
     pub database: Vec<u8>,
+    /// 笔记类型和卡组存在各自的表里，不在 `col` 的 JSON 里。
+    pub modern: bool,
     pub media: BTreeMap<String, Vec<u8>>,
 }
 
@@ -251,9 +263,6 @@ pub fn read(bytes: Vec<u8>) -> CoreResult<Package> {
         {
             return Err(CoreError::invalid("unsafe, duplicate, encrypted or unsupported ZIP entry"));
         }
-        if name == "collection.anki21b" {
-            return Err(CoreError::invalid(MODERN));
-        }
         // 显式拒绝 SQLite 旁路文件；后续仍仅在内存中读取白名单条目。
         if ["-wal", "-shm", "-journal"].iter().any(|suffix| name.to_ascii_lowercase().ends_with(suffix)) {
             return Err(CoreError::invalid("SQLite sidecar entries are unsupported"));
@@ -302,17 +311,20 @@ pub fn read(bytes: Vec<u8>) -> CoreResult<Package> {
         match Metadata::decode(meta.as_slice()).map_err(invalid)?.version {
             1 => "collection.anki2",
             2 => "collection.anki21",
-            _ => return Err(CoreError::invalid(MODERN)),
+            3 => "collection.anki21b",
+            _ => return Err(CoreError::invalid(memoswish_core::imports::ANKI_TOO_NEW)),
         }
+    } else if entries.contains_key("collection.anki21b") {
+        "collection.anki21b"
     } else if entries.contains_key("collection.anki21") {
         "collection.anki21"
     } else {
         "collection.anki2"
     };
     let database = entries.remove(selected).ok_or_else(|| CoreError::invalid("missing authoritative collection"))?;
-    let manifest = entries.remove("media").ok_or_else(|| CoreError::invalid("missing JSON media map"))?;
-    if manifest.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        return Err(CoreError::invalid(MODERN));
+    let manifest = entries.remove("media").ok_or_else(|| CoreError::invalid("missing media map"))?;
+    if selected == "collection.anki21b" {
+        return modern(&database, &manifest, entries);
     }
     let manifest: Manifest = serde_json::from_slice(&manifest).map_err(invalid)?;
     let mut media = BTreeMap::new();
@@ -321,5 +333,67 @@ pub fn read(bytes: Vec<u8>) -> CoreResult<Package> {
             entries.remove(&index).ok_or_else(|| CoreError::invalid("media map references missing ZIP entry"))?;
         media.insert(filename, bytes);
     }
-    Ok(Package { database, media })
+    Ok(Package { database, modern: false, media })
+}
+
+/// 单个 zstd 帧的解压窗口上限；Anki 写出的窗口不超过 8 MiB。
+const ZSTD_WINDOW: u64 = 32 * 1024 * 1024;
+
+/// 边解压边计数，超过 `limit` 时返回空值，不会先展开再检查。
+fn unzstd(bytes: &[u8], limit: usize) -> CoreResult<Option<Vec<u8>>> {
+    let mut decoder =
+        ruzstd::decoding::StreamingDecoder::new_with_max_window_size(bytes, ZSTD_WINDOW).map_err(invalid)?;
+    let mut output = Vec::new();
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        crate::processing::checkpoint(0)?;
+        let n = decoder.read(&mut chunk).map_err(invalid)?;
+        if n == 0 {
+            break;
+        }
+        crate::processing::checkpoint(n)?;
+        if output.len() + n > limit {
+            return Ok(None);
+        }
+        output.extend_from_slice(&chunk[..n]);
+    }
+    if decoder
+        .decoder
+        .get_checksum_from_data()
+        .is_some_and(|sum| decoder.decoder.get_calculated_checksum() != Some(sum))
+    {
+        return Err(CoreError::invalid("APKG entry failed its checksum"));
+    }
+    if !decoder.get_ref().is_empty() {
+        return Err(CoreError::invalid("unexpected data after an APKG entry"));
+    }
+    Ok(Some(output))
+}
+
+/// 新版包：集合、媒体清单和每个媒体文件各是一个 zstd 帧。
+fn modern(database: &[u8], manifest: &[u8], mut entries: BTreeMap<String, Vec<u8>>) -> CoreResult<Package> {
+    let too_large = || CoreError::invalid("APKG expanded data or entry exceeds size limit");
+    let mut database = unzstd(database, ApkgLimits::DATABASE)?.ok_or_else(too_large)?;
+    // Anki 写出的文件头标着 WAL，但包里没有旁路文件，内容完整。只读内存库不能打开 WAL，因此改回普通日志。
+    if database.len() >= 100 && database[18..20] == [2, 2] {
+        database[18..20].copy_from_slice(&[1, 1]);
+    }
+    let manifest = unzstd(manifest, ApkgLimits::MANIFEST)?.ok_or_else(too_large)?;
+    let manifest = MediaEntries::decode(manifest.as_slice()).map_err(invalid)?;
+    let mut left = ApkgLimits::EXPANDED - database.len();
+    let mut media = BTreeMap::new();
+    for (index, entry) in manifest.entries.into_iter().enumerate() {
+        crate::processing::checkpoint(1)?;
+        if entry.name.is_empty() || entry.name.len() > 1024 {
+            return Err(CoreError::invalid("invalid media name"));
+        }
+        // 缺少或过大的媒体按缺图处理，不影响卡片文字。
+        let Some(bytes) = entries.remove(&index.to_string()) else { continue };
+        let Some(bytes) = unzstd(&bytes, ApkgLimits::MEDIA)? else { continue };
+        left = left.checked_sub(bytes.len()).ok_or_else(too_large)?;
+        if media.insert(entry.name, bytes).is_some() {
+            return Err(CoreError::invalid("invalid or duplicate media mapping"));
+        }
+    }
+    Ok(Package { database, modern: true, media })
 }

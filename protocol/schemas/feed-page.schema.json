@@ -1033,6 +1033,23 @@
           "format": "uint32",
           "minimum": 0
         },
+        "last_review_at": {
+          "description": "最近一次复习的时间，从没学过时省略（2.43）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "later": {
+          "description": "超出 review_limit、留到以后的到期卡片；不为空时今天也不给新卡（2.43）。",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "new": {
           "description": "今天还能学的新卡，已按每日上限计算。",
           "type": "integer",

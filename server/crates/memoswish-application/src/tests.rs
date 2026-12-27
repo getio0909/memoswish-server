@@ -208,7 +208,7 @@ async fn apkg_validation_permissions_and_quota_precede_side_effects() {
     let valid = support::basic().await;
     for (bytes, options) in [
         (b"invalid zip".to_vec(), ApkgOptions::default()),
-        (valid.clone(), ApkgOptions { title: Some(" ".into()), language: None }),
+        (valid.clone(), ApkgOptions { title: Some(" ".into()), ..Default::default() }),
     ] {
         assert!(f.services.import_apkg(&p, bytes, options).await.is_err());
     }
@@ -2499,6 +2499,7 @@ async fn authored_import_cancellation_before_acceptance_releases_all_preparation
                                         apkg_base64: String::new(),
                                         title: None,
                                         language: None,
+                                        part: None,
                                     },
                                     publish: false,
                                 },

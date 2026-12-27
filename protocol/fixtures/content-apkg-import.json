@@ -1,6 +1,7 @@
 {
   "apkg": {
     "apkg_base64": "AA==",
+    "part": 0,
     "request_id": "apkg-example"
   },
   "publish": false

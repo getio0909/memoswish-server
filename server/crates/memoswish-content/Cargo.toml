@@ -26,6 +26,7 @@ serde_json.workspace = true
 tracing.workspace = true
 tokio.workspace = true
 sqlx = { workspace = true, features = ["sqlite"] }
+ruzstd.workspace = true
 zip.workspace = true
 scraper.workspace = true
 prost.workspace = true

@@ -6,7 +6,7 @@ async fn database() -> Vec<u8> {
     let bytes = support::database("basic", "Question\x1fAnswer", &vec![0; 500]).await;
     let mut conn = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     conn.deserialize(None, sqlx::sqlite::SqliteOwnedBuf::try_from(bytes.as_slice()).unwrap(), false).await.unwrap();
-    sqlx::query("UPDATE notes SET guid = ?").bind("g".repeat(15_909)).execute(&mut conn).await.unwrap();
+    sqlx::query("UPDATE notes SET guid = ?").bind("g".repeat(15_943)).execute(&mut conn).await.unwrap();
     conn.serialize(None).await.unwrap().to_vec()
 }
 
@@ -43,9 +43,9 @@ async fn apkg_reviewer_near_limit_survives_admission_recovery_and_publication_ch
         let mut work = prepared.work().unwrap();
         assert_eq!(prepared.card_count(), 500);
         let legacy = legacy_cards(&work.cards);
-        assert_eq!(legacy[0]["attributes"]["anki"]["guid"].as_str().unwrap().len(), 15_909);
+        assert_eq!(legacy[0]["attributes"]["anki"]["guid"].as_str().unwrap().len(), 15_943);
         let legacy_size = json_bytes(&legacy, IMPORT_CONTENT_BYTES).unwrap();
-        assert!(IMPORT_CONTENT_BYTES - legacy_size < 10_000);
+        assert!(IMPORT_CONTENT_BYTES - legacy_size < 10_000, "{}", IMPORT_CONTENT_BYTES - legacy_size);
         let expanded_size = json_bytes(&work.cards, PORTABLE_SNAPSHOT_BYTES).unwrap();
         assert!(expanded_size > IMPORT_CONTENT_BYTES);
         assert_eq!(work.provenance_expansion_bytes, expanded_size - legacy_size);

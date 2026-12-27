@@ -12,6 +12,15 @@
         "null"
       ]
     },
+    "part": {
+      "description": "从 0 起的第几部分，每部分 500 张卡片，各成一个卡组；缺省时文件不能超过 500 张（2.43）。",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
     "request_id": {
       "type": [
         "string",

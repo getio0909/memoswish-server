@@ -316,10 +316,16 @@ mod runner_tests {
         assert_eq!(slots.admitted.load(std::sync::atomic::Ordering::SeqCst), 1);
         release.send(()).unwrap();
         runner.run(|| ()).await.unwrap();
+        // 被取消的请求在阻塞线程结束时依次归还各项名额，计数最后归零；先等到它，再核对其余各项。
+        let returned = async {
+            while slots.running.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), returned).await.unwrap();
         assert_eq!(runner.running.available_permits(), 1);
         assert_eq!(runner.admitted.available_permits(), 2);
         assert!(source.try_acquire_owned().is_ok());
-        assert_eq!(slots.running.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(slots.admitted.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 

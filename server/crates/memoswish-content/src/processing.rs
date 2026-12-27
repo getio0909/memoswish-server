@@ -8,6 +8,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+/// 额度或期限用完；调用方据此区分内容本身的问题。
+pub const BUDGET_EXCEEDED: &str = "processing budget exceeded";
+
 #[derive(Clone)]
 pub struct WorkBudget(Arc<Inner>);
 struct Inner {
@@ -34,7 +37,7 @@ impl WorkBudget {
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(units as u64))
                 .is_err()
         {
-            return Err(CoreError::invalid("processing budget exceeded"));
+            return Err(CoreError::invalid(BUDGET_EXCEEDED));
         }
         Ok(())
     }

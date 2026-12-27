@@ -475,8 +475,8 @@ pub fn catalog() -> Vec<ToolDef> {
         ),
         def::<ApkgImportArgs>(
             "deck_import_apkg",
-            "Import legacy Anki package",
-            "Import a legacy .apkg (base64, <= 10 MiB) into a fresh deck. Requires content:write and media:write for retained images. Audio is omitted with warnings. Re-export modern packages with Support older Anki versions enabled.",
+            "Import Anki package",
+            "Import an Anki .apkg (base64, <= 10 MiB) into a fresh deck. Requires content:write and media:write for retained images. Audio is omitted with warnings. Each import takes up to 500 cards; for a larger file, call again with part 0, 1, 2 and so on until every card in cards_total is covered. Study progress in the file carries over when the credential has feedback:write.",
             false,
             false,
         ),
@@ -630,7 +630,7 @@ pub(crate) async fn call_configured(
                 s.import_apkg_with_identity(
                     p,
                     bytes,
-                    ApkgOptions { title: a.title, language: a.language },
+                    ApkgOptions { title: a.title, language: a.language, part: a.part },
                     a.request_id,
                     token_hash,
                 )
