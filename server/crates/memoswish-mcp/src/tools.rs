@@ -475,7 +475,7 @@ pub fn catalog() -> Vec<ToolDef> {
         ),
         def::<ApkgImportArgs>(
             "deck_import_apkg",
-            "Import legacy Anki package",
+            "Import Anki package",
             "Import an Anki .apkg (base64, <= 10 MiB) into a fresh deck. Requires content:write and media:write for retained images. Audio is omitted with warnings. Each import takes up to 500 cards; for a larger file, call again with part 0, 1, 2 and so on until every card in cards_total is covered. Study progress in the file carries over when the credential has feedback:write.",
             false,
             false,

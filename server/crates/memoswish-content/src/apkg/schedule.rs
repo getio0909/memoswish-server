@@ -109,16 +109,15 @@ impl Schedule {
         }
         let extra: Extra = serde_json::from_str(&self.data).unwrap_or_default();
         let days = Duration::days(self.ivl);
+        // 到期日可能单独改过，和上次作答加间隔不一定相同。搬进较新的集合后，早就到期的卡片会得到负数。
+        let saved = (self.kind == 2 && (-100_000..=100_000).contains(&self.due))
+            .then(|| created.checked_add_signed(Duration::days(self.due)))
+            .flatten();
         let Some(last_review) = extra
             .lrt
             .and_then(|at| DateTime::from_timestamp(at, 0))
             .or(reviewed)
-            .or_else(|| {
-                // 搬进较新的集合后，早就到期的卡片会得到负数。
-                let due =
-                    (self.kind == 2 && (-100_000..=100_000).contains(&self.due)).then(|| Duration::days(self.due))?;
-                created.checked_add_signed(due)?.checked_sub_signed(days)
-            })
+            .or_else(|| saved?.checked_sub_signed(days))
             .map(|at| at.min(now))
         else {
             return fresh;
@@ -138,7 +137,7 @@ impl Schedule {
             lapses: u32::try_from(self.lapses).unwrap_or(0).min(reps),
             exposures: reps,
             last_review: Some(last_review),
-            due: last_review.checked_add_signed(days),
+            due: saved.or_else(|| last_review.checked_add_signed(days)),
             // 正在重学的卡片刚忘记过。
             last_rating: (self.kind == 3).then_some(1),
             suspended,
@@ -178,11 +177,17 @@ mod tests {
         assert!(damaged.progress(9, created, None, now).is_none());
         // 作答记录比推算的准，FSRS 自己的时间又优先于记录。
         let answered = at("2026-10-01T08:00:00Z");
-        assert_eq!(card.progress(9, created, Some(answered), now).unwrap().last_review, Some(answered));
+        let moved = card.progress(9, created, Some(answered), now).unwrap();
+        assert_eq!((moved.last_review, moved.due), (Some(answered), Some(created + Duration::days(330))));
+        // 正在重学的卡片存的是几分钟后的时刻，仍按间隔推算。
+        let relearning = Schedule { kind: 3, queue: 1, due: 1_790_000_000, ivl: 4, reps: 9, ..Default::default() };
+        let due = relearning.progress(9, created, Some(answered), now).unwrap().due;
+        assert_eq!(due, Some(answered + Duration::days(4)));
         let fsrs = Schedule { data: r#"{"pos":3,"s":41.5,"d":6.25,"dr":0.9,"lrt":1790000000}"#.into(), ..card };
         let progress = fsrs.progress(9, created, Some(answered), now).unwrap();
         assert_eq!((progress.stability, progress.difficulty), (41.5, 6.25));
         assert_eq!(progress.last_review, DateTime::from_timestamp(1_790_000_000, 0));
+        assert_eq!(progress.due, Some(created + Duration::days(330)));
         memoswish_core::progress::validate(
             &memoswish_protocol::DeckProgress { card_count: None, cards: vec![progress] },
             now,
