@@ -20,6 +20,9 @@ pub struct ApkgImportRequest {
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// 从 0 起的第几部分，每部分 500 张卡片，各成一个卡组；缺省时文件不能超过 500 张（2.43）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<u32>,
 }
 
 /// 嵌入媒体的独立封套；不具有旧 DeckPack 的顶层 deck/cards。

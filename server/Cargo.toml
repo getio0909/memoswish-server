@@ -16,7 +16,7 @@ members = [
 default-members = ["crates/memoswishd"]
 
 [workspace.package]
-version = "1.5.1"
+version = "1.6.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -48,6 +48,7 @@ quick-xml = { version = "0.41", features = ["serialize"] }
 getrandom = "0.4"
 url = "2.5.9"
 subtle = "2"
+ruzstd = { version = "=0.9.1", default-features = false, features = ["std", "hash"] }
 zip = { version = "9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 scraper = { version = "0.24", default-features = false }
 prost = "0.13"

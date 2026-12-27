@@ -318,7 +318,9 @@ mod runner_tests {
         runner.run(|| ()).await.unwrap();
         assert_eq!(runner.running.available_permits(), 1);
         assert_eq!(runner.admitted.available_permits(), 2);
-        assert!(source.try_acquire_owned().is_ok());
+        // 被取消的请求在阻塞线程结束后才归还来源名额，可能比运行名额晚一点。
+        let returned = tokio::time::timeout(std::time::Duration::from_secs(5), source.acquire_owned());
+        assert!(returned.await.is_ok_and(|permit| permit.is_ok()));
         assert_eq!(slots.running.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(slots.admitted.load(std::sync::atomic::Ordering::SeqCst), 0);
     }

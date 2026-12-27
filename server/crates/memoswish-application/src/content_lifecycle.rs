@@ -194,7 +194,11 @@ impl Services {
             .ok_or_else(|| memoswish_core::CoreError::invalid("strict APKG import requires request_id"))?;
         validate_request_id(key)?;
         let key = format!("author-apkg:{}", memoswish_core::ids::sha256_hex(key.as_bytes()));
-        let options = memoswish_content::apkg::ApkgOptions { title: input.apkg.title, language: input.apkg.language };
+        let options = memoswish_content::apkg::ApkgOptions {
+            title: input.apkg.title,
+            language: input.apkg.language,
+            part: input.apkg.part,
+        };
         let services = self.clone();
         let p = p.clone();
         self.operations
@@ -212,7 +216,7 @@ impl Services {
                 let operation = match repo.lookup_import(&authority, &key, &fingerprint).await? {
                     Some(existing) => existing,
                     None => {
-                        preparation = Some(services.content.prepare_apkg(&p, bytes, options).await?);
+                        preparation = Some(services.content.prepare_apkg(&p, bytes.clone(), options.clone()).await?);
                         let mut work = preparation.as_ref().unwrap().work()?;
                         for card in &mut work.cards {
                             if let Some(metadata) = &mut card.content {
@@ -228,8 +232,8 @@ impl Services {
                 let result = memoswish_content::imports::import_result(
                     services.content.drive_import(&p.tenant_id, &operation.id).await?,
                 )?;
-                drop(preparation);
-                serde_json::from_value(result).map_err(memoswish_core::CoreError::internal)
+                let report = serde_json::from_value(result).map_err(memoswish_core::CoreError::internal)?;
+                Ok(services.restore_apkg_progress(&p, report, preparation, bytes, options).await)
             })?
             .await
             .map_err(|_| {

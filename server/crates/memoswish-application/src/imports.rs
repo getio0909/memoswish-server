@@ -1,10 +1,10 @@
 //! 两个传输共用持久导入；进程内拥有者负责等待，SQL 负责重启恢复。
 use crate::Services;
 use memoswish_content::{
-    apkg::{ApkgOptions, ApkgReport},
+    apkg::{ApkgOptions, ApkgReport, PreparedApkg},
     imports::{fingerprint, import_result},
 };
-use memoswish_core::{CoreError, CoreResult, Principal, imports::*};
+use memoswish_core::{CoreError, CoreResult, Permission, Principal, imports::*};
 use memoswish_protocol::{Deck, DeckPack};
 
 impl Services {
@@ -50,7 +50,7 @@ impl Services {
                 let operation = match repo.lookup_import(&authority, &key, &fingerprint).await? {
                     Some(existing) => existing,
                     None => {
-                        preparation = Some(services.content.prepare_apkg(&p, bytes, options).await?);
+                        preparation = Some(services.content.prepare_apkg(&p, bytes.clone(), options.clone()).await?);
                         let work = preparation.as_ref().unwrap().work()?;
                         let limit = services.quota.card_write_limit(&p.tenant_id).await?;
                         control.begin_acceptance()?;
@@ -59,11 +59,50 @@ impl Services {
                 };
                 control.accepted();
                 let result = import_result(services.content.drive_import(&p.tenant_id, &operation.id).await?)?;
-                drop(preparation);
-                serde_json::from_value(result).map_err(CoreError::internal)
+                let report = serde_json::from_value(result).map_err(CoreError::internal)?;
+                Ok(services.restore_apkg_progress(&p, report, preparation, bytes, options).await)
             })?
             .await
             .map_err(|_| CoreError::Unavailable("import owner interrupted; retry the original identity".into()))?
+    }
+
+    /// 导入提交后恢复文件里的学习进度。已在这里学过的卡片不变，因此重试同一请求是安全的。
+    ///
+    /// 卡片已经导入，恢复失败时仍返回成功的回执，卡片按新卡学习。
+    pub(crate) async fn restore_apkg_progress(
+        &self,
+        p: &Principal,
+        mut report: ApkgReport,
+        preparation: Option<PreparedApkg>,
+        bytes: Vec<u8>,
+        options: ApkgOptions,
+    ) -> ApkgReport {
+        // 只写内容的凭据不能改变学习记录。
+        if !p.can(Permission::FeedbackWrite) {
+            return report;
+        }
+        let restored = async {
+            // 重试时导入早已提交，重新读取文件，补上可能没来得及恢复的进度。
+            let preparation = match preparation {
+                Some(preparation) => preparation,
+                None => self.content.prepare_apkg(p, bytes, options).await?,
+            };
+            let cards = preparation.progress().to_vec();
+            drop(preparation);
+            if cards.is_empty() {
+                return Ok(());
+            }
+            let known = cards.len();
+            let progress = memoswish_protocol::DeckProgress { card_count: None, cards };
+            let receipt = self.restore_deck_progress(p, &report.deck.id, &progress).await?;
+            // 重试时已经恢复过的卡片会跳过，仍算接上了进度。
+            report.progress_restored = known.min((receipt.restored + receipt.skipped) as usize);
+            CoreResult::Ok(())
+        };
+        if let Err(error) = restored.await {
+            tracing::warn!(code = error.code(), "Anki progress was not restored; cards start as new");
+        }
+        report
     }
     pub async fn import_deck_pack_with_identity(
         &self,

@@ -91,6 +91,12 @@ pub struct StudyProgress {
     /// 其余卡片中最早的到期时间。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_due_at: Option<DateTime<Utc>>,
+    /// 超出 review_limit、留到以后的到期卡片；不为空时今天也不给新卡（2.43）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<u32>,
+    /// 最近一次复习的时间，从没学过时省略（2.43）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_review_at: Option<DateTime<Utc>>,
 }
 
 /// `GET /v1/feed` 查询参数。
@@ -123,6 +129,9 @@ pub struct FeedQuery {
     /// 学习者所在时区相对 UTC 的分钟数，-840–840。提供后按学习日安排到期，凌晨 4 点换日；缺省时精确到时刻（2.40）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub utc_offset_minutes: Option<i32>,
+    /// study 模式每个学习日最多复习多少张到期的卡片，1–1000，今天已复习的计算在内。到期的更多时先给还记得比较牢的，新卡等积压清完再学（2.43）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_limit: Option<u32>,
 }
 
 impl FeedQuery {

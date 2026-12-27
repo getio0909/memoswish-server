@@ -19,6 +19,7 @@ memoswish-auth.workspace = true
 memoswish-content.workspace = true
 memoswish-media.workspace = true
 memoswish-feed.workspace = true
+tracing.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 uuid.workspace = true

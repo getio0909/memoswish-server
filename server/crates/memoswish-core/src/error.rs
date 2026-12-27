@@ -80,7 +80,9 @@ impl CoreError {
             Self::Invalid(message) if message == crate::community::FORK_UPDATE_EXPORT_LIMIT_MESSAGE => {
                 crate::community::FORK_UPDATE_EXPORT_LIMIT_MESSAGE
             }
-            Self::Invalid(_) => "invalid input",
+            Self::Invalid(message) => {
+                crate::imports::ANKI_MESSAGES.into_iter().find(|known| known == message).unwrap_or("invalid input")
+            }
             Self::CommunityDrafts(ids) => {
                 let cards = serde_json::to_string(ids).expect("string list serializes");
                 return format!(

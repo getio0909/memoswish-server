@@ -22,47 +22,163 @@ pub struct Converter {
     pub media_hashes: BTreeMap<String, usize>,
 }
 
-pub fn render(template: &str, model: &Model, note: &Note, front: &str, active: u32, back: bool) -> CoreResult<String> {
+/// 模板可用的全部内容；`answer` 为真时渲染背面。
+pub struct Rendering<'a> {
+    pub model: &'a Model,
+    pub note: &'a Note,
+    pub front: &'a str,
+    pub active: u32,
+    pub answer: bool,
+}
+
+/// Anki 自带的特殊字段；标签和卡组名另行保存，不写进卡面。
+const SPECIAL_FIELDS: [&str; 7] = ["Tags", "Type", "Deck", "Subdeck", "Card", "CardFlag", "CardID"];
+
+/// 只有空白和换行标签的字段算空，与 Anki 判断是否显示一致。
+pub fn is_blank(field: &str) -> bool {
+    let mut rest = field.trim_start();
+    while let Some(tag) = rest.strip_prefix('<') {
+        let Some(end) = tag.find('>') else { return false };
+        let name = tag[..end].trim_matches(|c: char| c == '/' || c.is_whitespace()).to_ascii_lowercase();
+        if name != "br" && name != "div" {
+            return false;
+        }
+        rest = tag[end + 1..].trim_start();
+    }
+    rest.is_empty()
+}
+
+/// 「漢字[かんじ]」里只留汉字或只留读音。
+fn ruby(field: &str, reading: bool) -> String {
+    let mut output = String::new();
+    let mut rest = field;
+    while let Some(start) = rest.find('[') {
+        let Some(end) = rest[start..].find(']').map(|end| start + end) else { break };
+        let inside = &rest[start + 1..end];
+        // [sound:…] 等标记不是读音。
+        if inside.contains(':') {
+            output.push_str(&rest[..=end]);
+        } else {
+            let base = rest[..start].rfind([' ', '>']).map_or(0, |space| space + 1);
+            output.push_str(rest[..base].trim_end_matches(' '));
+            output.push_str(if reading { inside } else { &rest[base..start] });
+        }
+        rest = &rest[end + 1..];
+    }
+    output.push_str(rest);
+    output
+}
+
+/// 去掉背面模板开头重复的正面和它后面的分隔线；开头不是正面时原样返回。
+pub fn without_front_side(template: &str) -> &str {
+    let after = template.trim_start().strip_prefix("{{").map(str::trim_start);
+    let after = after.and_then(|rest| rest.strip_prefix("FrontSide")).map(str::trim_start);
+    let Some(mut rest) = after.and_then(|rest| rest.strip_prefix("}}")).map(str::trim_start) else { return template };
+    while let Some(tag) = rest.strip_prefix("<hr").or_else(|| rest.strip_prefix("<br")) {
+        let Some(end) = tag.find('>') else { break };
+        rest = tag[end + 1..].trim_start();
+    }
+    rest
+}
+
+pub fn render(template: &str, r: &Rendering<'_>, warnings: &mut Warnings) -> CoreResult<String> {
     let mut output = String::new();
     let mut rest = template;
     let mut active_found = false;
     let mut has_cloze = false;
+    // 尚未结束的条件段和它们是否显示；外层不显示时内层也不显示。
+    let mut sections: Vec<(&str, bool)> = vec![];
+    let too_large = || CoreError::invalid("rendered Anki template exceeds 1 MiB");
     while let Some(start) = rest.find("{{") {
-        output.push_str(&rest[..start]);
+        crate::processing::checkpoint(1)?;
+        let shown = sections.last().is_none_or(|(_, shown)| *shown);
+        if shown {
+            output.push_str(&rest[..start]);
+        }
         rest = &rest[start + 2..];
         let end = rest.find("}}").ok_or_else(|| CoreError::invalid("unclosed Anki template replacement"))?;
         let token = rest[..end].trim();
-        if token == "FrontSide" {
-            output.push_str(front);
-        } else {
-            let (is_cloze, name) = token.strip_prefix("cloze:").map_or((false, token), |n| (true, n));
-            let field = model.flds.iter().find(|f| f.name == name).ok_or_else(|| {
-                CoreError::invalid(format!("unsupported template token `{token}` in note type `{}`", model.name))
-            })?;
-            let value = &note.fields[field.ord];
-            if is_cloze {
-                if model.kind != 1 {
-                    return Err(CoreError::invalid("cloze filter requires a Cloze note type"));
-                }
-                let (text, found) = cloze(value, active, back, 0)?;
-                active_found |= found;
-                has_cloze = true;
-                output.push_str(&text);
-            } else {
-                output.push_str(value);
+        rest = &rest[end + 2..];
+        let field = |name: &str| r.model.flds.iter().find(|f| f.name == name).map(|f| r.note.fields[f.ord].as_str());
+        if let Some(name) = token.strip_prefix('/') {
+            if sections.pop().is_none_or(|(open, _)| open != name.trim()) {
+                return Err(CoreError::invalid("unbalanced Anki template condition"));
             }
+            continue;
+        }
+        if let Some((sign, name)) =
+            token.strip_prefix('#').map(|n| (true, n)).or(token.strip_prefix('^').map(|n| (false, n)))
+        {
+            let name = name.trim();
+            if sections.len() >= 32 {
+                return Err(CoreError::invalid("Anki template conditions exceed 32 levels"));
+            }
+            // Cloze 模板可以按第几个挖空显示内容，例如 {{#c1}}。
+            let cloze = name.strip_prefix('c').filter(|_| r.model.kind == 1).and_then(|n| n.parse::<u32>().ok());
+            let filled = match (field(name), cloze) {
+                (Some(value), _) => !is_blank(value),
+                (None, Some(ordinal)) => ordinal == r.active,
+                (None, None) => name == "Tags" && !r.note.tags.trim().is_empty(),
+            };
+            sections.push((name, shown && filled == sign));
+            continue;
+        }
+        if !shown {
+            continue;
+        }
+        if token == "FrontSide" {
+            output.push_str(r.front);
+        } else if !token.starts_with('!') {
+            let mut parts = token.rsplit(':').map(str::trim);
+            let name = parts.next().unwrap_or_default();
+            let filters: Vec<_> = parts.collect();
+            let Some(value) = field(name) else {
+                if !SPECIAL_FIELDS.contains(&name) {
+                    warnings.push(format!("Template field `{name}` of note type `{}` is missing.", r.model.name));
+                }
+                continue;
+            };
+            let mut value = std::borrow::Cow::Borrowed(value);
+            // 靠近字段名的过滤器先生效。
+            for filter in filters {
+                match filter {
+                    "cloze" => {
+                        if r.model.kind != 1 {
+                            return Err(CoreError::invalid("cloze filter requires a Cloze note type"));
+                        }
+                        let (text, found) = cloze(&value, r.active, r.answer, 0)?;
+                        active_found |= found;
+                        has_cloze = true;
+                        value = text.into();
+                    }
+                    // 输入框和点开才看的提示不能把内容提前写在正面。
+                    "type" | "hint" if !r.answer => value = "".into(),
+                    "kanji" => value = ruby(&value, false).into(),
+                    "kana" => value = ruby(&value, true).into(),
+                    // 由系统朗读，不是文字内容。
+                    _ if filter == "tts" || filter.starts_with("tts ") => value = "".into(),
+                    // text 等只影响显示，加载项的过滤器在 Anki 缺少该加载项时同样原样输出。
+                    _ => {}
+                }
+            }
+            output.push_str(&value);
         }
         if output.len() > ApkgLimits::RENDERED_FACE {
-            return Err(CoreError::invalid("rendered Anki template exceeds 1 MiB"));
+            return Err(too_large());
         }
-        rest = &rest[end + 2..];
+    }
+    if !sections.is_empty() {
+        return Err(CoreError::invalid("unbalanced Anki template condition"));
     }
     output.push_str(rest);
     if output.len() > ApkgLimits::RENDERED_FACE {
-        return Err(CoreError::invalid("rendered Anki template exceeds 1 MiB"));
+        return Err(too_large());
     }
-    if model.kind == 1 && (!has_cloze || !active_found) {
+    if r.model.kind == 1 && (!has_cloze || !active_found) {
         return Err(CoreError::invalid("Cloze card ordinal has no matching deletion"));
+    }
+    if output.contains("image-occlusion:") {
+        return Err(CoreError::invalid("image occlusion cards are unsupported"));
     }
     Ok(output)
 }
@@ -374,6 +490,13 @@ impl Converter {
                 plain.push(if c == '\\' { chars.next().unwrap_or(c) } else { c });
             }
             let title: String = plain.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+            // 只有一行短文字的正面全部写在标题里，正文不再重复；公式和代码留在正文显示。
+            let repeated = matches!(blocks.as_slice(), [ContentBlock::Text { .. }])
+                && plain.trim() == title
+                && !plain.contains(['$', '`', '*', '_']);
+            if repeated {
+                blocks.clear();
+            }
             if title.is_empty() { fallback.to_string() } else { title }
         } else {
             String::new()

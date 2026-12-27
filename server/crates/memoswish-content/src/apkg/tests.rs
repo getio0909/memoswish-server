@@ -271,7 +271,11 @@ async fn service() -> (ContentService, Arc<dyn Repository>, Arc<MemoryStore>) {
     (ContentService::new(repo.clone()).with_import_store(store.clone()), repo, store)
 }
 
+/// 学习者看到的文字；只有标题的正面没有正文。
 fn text(face: &memoswish_protocol::CardFace) -> String {
+    if face.blocks.is_empty() {
+        return face.title.clone();
+    }
     face.blocks.iter().filter_map(ContentBlock::speakable_text).collect::<Vec<_>>().join(" ")
 }
 
@@ -296,7 +300,7 @@ async fn apkg_basic_and_reversed_roundtrip() {
         ("media", b"{}".to_vec()),
     ]);
     let prepared = svc
-        .prepare_apkg(&p, bytes, ApkgOptions { title: Some("Reverse".into()), language: Some("en".into()) })
+        .prepare_apkg(&p, bytes, ApkgOptions { title: Some("Reverse".into()), language: Some("en".into()), part: None })
         .await
         .unwrap();
     assert_eq!(prepared.card_count(), 2);
@@ -304,6 +308,171 @@ async fn apkg_basic_and_reversed_roundtrip() {
     assert_eq!(text(&prepared.cards[1].back), "Front");
     assert_eq!(prepared.report.deck.title, "Reverse");
     assert_eq!(prepared.cards[1].language, "en");
+}
+
+const ANKI_26_11: &[u8] = include_bytes!("../../tests/fixtures/anki-26.11.apkg");
+
+#[tokio::test]
+async fn apkg_reads_what_current_anki_exports_by_default() {
+    let _guard = IMPORT_TEST.lock().await;
+    let (svc, _, _) = service().await;
+    let p = Principal::local_owner("test");
+    // 样本由 Anki 官方库 26.11 按默认选项导出，勾选「包含学习进度」。
+    let prepared = svc.prepare_apkg(&p, ANKI_26_11.to_vec(), ApkgOptions::default()).await.unwrap();
+    let report = &prepared.report;
+    assert_eq!((report.cards_total, report.cards_imported, report.cards_skipped), (10, 9, 1), "{:?}", report.warnings);
+    assert_eq!((report.media_imported, report.audio_omitted), (1, 1));
+    assert_eq!(report.deck.title, "Spanish::Lesson 1");
+    assert_eq!(report.deck.card_count, 9);
+    let faces: Vec<_> = prepared.cards.iter().map(|card| (text(&card.front), text(&card.back))).collect();
+    let find = |front: &str| &faces.iter().find(|(face, _)| face == front).unwrap_or_else(|| panic!("{faces:?}")).1;
+    assert!(find("el punto").contains("the dot"));
+    // 背面顶部已有标题，正文不再重复正面。
+    assert_eq!(find("la casa"), "the house");
+    // 默认的「可选双向」笔记类型用条件段决定要不要反面卡片。
+    assert!(find("the dog").contains("el perro"));
+    assert!(!faces.iter().any(|(front, _)| front == "the cat"));
+    // 输入答案的卡片正面不能露出答案。
+    assert!(find("el pan").contains("the bread"));
+    assert!(find("El cielo es [color] y la hierba verde").contains("azul"));
+    let image = prepared.cards.iter().flat_map(|card| &card.front.blocks);
+    assert_eq!(image.filter(|block| matches!(block, ContentBlock::Image { .. })).count(), 1);
+
+    let mut progress = prepared.progress().to_vec();
+    progress.sort_by(|a, b| a.stability.total_cmp(&b.stability));
+    assert_eq!(progress.iter().map(|card| card.stability).collect::<Vec<_>>(), [0.0, 3.0, 30.0, 41.5]);
+    assert!(progress[0].suspended && progress[0].reps == 0);
+    assert_eq!((progress[1].last_rating, progress[1].lapses), (Some(1), 2));
+    assert_eq!(progress[1].last_review.unwrap().timestamp_millis(), 1_798_200_000_000);
+    assert_eq!((progress[2].reps, progress[2].difficulty), (7, 5.0));
+    assert_eq!((progress[3].difficulty, progress[3].last_review.unwrap().timestamp()), (6.25, 1_795_000_000));
+    for card in &progress {
+        let source = Some(card.card_id.as_str());
+        assert!(prepared.cards.iter().any(|c| c.content.as_ref().unwrap().provenance.source_id.as_deref() == source));
+    }
+}
+
+#[tokio::test]
+async fn apkg_modern_entries_stay_within_the_same_limits() {
+    let zstd = |bytes: &[u8]| ruzstd::encoding::compress_to_vec(bytes, ruzstd::encoding::CompressionLevel::Fastest);
+    let package = |database: &[u8], media: &[u8]| {
+        archive::read(support::zip(vec![
+            ("collection.anki21b", database.to_vec()),
+            ("media", media.to_vec()),
+            ("meta", vec![8, 3]),
+        ]))
+    };
+    let database = b"SQLite format 3\0";
+    assert_eq!(package(&zstd(database), &zstd(b"")).unwrap().database, database);
+    // 很小的压缩内容展开后超限，在展开途中就停止。
+    let bomb = zstd(&vec![0; ApkgLimits::DATABASE + 1]);
+    assert!(bomb.len() < 64 * 1024);
+    assert!(package(&bomb, &zstd(b"")).err().unwrap().to_string().contains("exceeds size limit"));
+    let bomb = zstd(&vec![0; ApkgLimits::MANIFEST + 1]);
+    assert!(package(&zstd(database), &bomb).err().unwrap().to_string().contains("exceeds size limit"));
+    let mut trailing = zstd(database);
+    trailing.push(0);
+    assert!(package(&trailing, &zstd(b"")).is_err());
+    assert!(package(&zstd(database)[..12], &zstd(b"")).is_err());
+    let mut wide = zstd(database);
+    // 声明 1 GiB 窗口的帧在分配前拒绝。
+    wide.splice(4..6, [0x00, 0xa0]);
+    assert!(package(&wide, &zstd(b"")).is_err());
+}
+
+#[tokio::test]
+async fn apkg_larger_files_import_in_parts() {
+    let _guard = IMPORT_TEST.lock().await;
+    let (svc, _, _) = service().await;
+    let p = Principal::local_owner("test");
+    let bytes = support::zip(vec![
+        ("collection.anki2", support::database("basic", "Front\x1fBack", &vec![0; 1_201]).await),
+        ("media", b"{}".to_vec()),
+    ]);
+    let part = |part| {
+        let (svc, p, bytes) = (svc.clone(), p.clone(), bytes.clone());
+        async move { svc.prepare_apkg(&p, bytes, ApkgOptions { part, ..Default::default() }).await }
+    };
+    // 不知道分次导入的旧客户端得到明确原因，不会悄悄少掉卡片。
+    let error = part(None).await.err().unwrap();
+    assert_eq!(error.public_message(), memoswish_core::imports::ANKI_TOO_MANY);
+    let mut seen = BTreeSet::new();
+    for (index, size) in [(0, 500), (1, 500), (2, 201)] {
+        let prepared = part(Some(index)).await.unwrap();
+        assert_eq!((prepared.cards.len(), prepared.report.cards_total), (size, 1_201));
+        seen.extend(prepared.cards.iter().map(|card| card.attributes["anki"]["card_id"].to_string()));
+    }
+    assert_eq!(seen.len(), 1_201);
+    assert_eq!(part(Some(3)).await.err().unwrap().public_message(), memoswish_core::imports::ANKI_NO_PART);
+}
+
+#[tokio::test]
+async fn apkg_part_without_usable_cards_can_be_passed_over() {
+    let _guard = IMPORT_TEST.lock().await;
+    let (svc, _, _) = service().await;
+    let p = Principal::local_owner("test");
+    let bytes = support::zip(vec![
+        ("collection.anki2", support::database("basic", "[sound:a.mp3]\x1fBack", &[0]).await),
+        ("media", b"{}".to_vec()),
+    ]);
+    let message = async |part| {
+        let options = ApkgOptions { part, ..Default::default() };
+        svc.prepare_apkg(&p, bytes.clone(), options).await.err().unwrap().public_message().to_string()
+    };
+    assert_eq!(message(Some(0)).await, memoswish_core::imports::ANKI_NO_CARDS);
+    assert_eq!(message(Some(1)).await, memoswish_core::imports::ANKI_NO_PART);
+    // 没有任何卡片的文件也要有尽头，逐部分导入的客户端才能停下来。
+    let bytes = support::zip(vec![
+        ("collection.anki2", support::database("basic", "Front\x1fBack", &[]).await),
+        ("media", b"{}".to_vec()),
+    ]);
+    for (part, message) in [
+        (None, memoswish_core::imports::ANKI_NO_CARDS),
+        (Some(0), memoswish_core::imports::ANKI_NO_CARDS),
+        (Some(1), memoswish_core::imports::ANKI_NO_PART),
+    ] {
+        let options = ApkgOptions { part, ..Default::default() };
+        assert_eq!(svc.prepare_apkg(&p, bytes.clone(), options).await.err().unwrap().public_message(), message);
+    }
+}
+
+#[test]
+fn apkg_templates_follow_conditions_and_filters() {
+    let field = |name: &str, ord| collection::Field { name: name.into(), ord };
+    let model = collection::Model {
+        name: "Test".into(),
+        kind: 0,
+        flds: vec![field("Word", 0), field("Extra", 1), field("Kana", 2)],
+        tmpls: vec![],
+    };
+    let note = |extra: &str| collection::Note {
+        id: 1,
+        mid: 1,
+        guid: String::new(),
+        tags: " a ".into(),
+        fields: vec!["word".into(), extra.into(), "日本[にほん]の 本[ほん]".into()],
+    };
+    let render = |template: &str, extra: &str, answer| {
+        let note = note(extra);
+        let rendering = convert::Rendering { model: &model, note: &note, front: "FRONT", active: 1, answer };
+        convert::render(template, &rendering, &mut Warnings::default())
+    };
+    for (template, extra, expected) in [
+        ("{{Word}}{{#Extra}} ({{Extra}}){{/Extra}}", "more", "word (more)"),
+        ("{{Word}}{{#Extra}} ({{Extra}}){{/Extra}}", "<div><br></div> ", "word"),
+        ("{{^Extra}}none{{/Extra}}{{#Extra}}{{^Word}}never{{Word}}{{/Word}}some{{/Extra}}", "x", "some"),
+        ("{{#Tags}}tagged{{/Tags}}{{Tags}}{{Deck}}{{! note }}", "", "tagged"),
+        ("{{text:Word}} {{custom-addon:Word}} {{tts en_US voices=Apple:Word}}", "", "word word "),
+        ("{{kanji:Kana}}|{{kana:Kana}}|{{furigana:Kana}}", "", "日本の本|にほんのほん|日本[にほん]の 本[ほん]"),
+        ("{{hint:Extra}}{{type:Word}}{{Missing}}.", "secret", "."),
+    ] {
+        assert_eq!(render(template, extra, false).unwrap(), expected, "{template}");
+    }
+    assert_eq!(render("{{FrontSide}} {{type:Word}} {{hint:Extra}}", "shown", true).unwrap(), "FRONT word shown");
+    for broken in ["{{#Extra}}open", "{{/Extra}}", "{{#Extra}}{{/Word}}", "{{Word", "{{cloze:Word}}"] {
+        assert!(render(broken, "x", false).is_err(), "{broken}");
+    }
+    assert!(render(&"{{#Word}}".repeat(33), "", false).unwrap_err().to_string().contains("32 levels"));
 }
 
 #[tokio::test]
@@ -440,7 +609,6 @@ async fn apkg_permissions_invalid_content_and_bounds() {
     assert_eq!(err.code(), "forbidden");
     for (kind, fields, ords) in [
         ("basic", "[sound:only.mp3]\x1fBack", vec![0]),
-        ("conditional", "Front\x1fBack", vec![0]),
         ("cloze", "{{c1::broken\x1fBack", vec![0]),
         ("cloze", "{{c1::answer}}\x1fBack", vec![2]),
         ("basic", "bad count", vec![0]),
@@ -536,12 +704,14 @@ async fn apkg_legacy_selection_and_modern_detection() {
     ]))
     .unwrap();
     assert_eq!(package.database, valid);
-    for extra in [vec![("collection.anki21b", vec![1])], vec![("meta", vec![8, 3])], vec![("meta", vec![8, 99])]] {
-        let mut entries = vec![("collection.anki2", valid.clone()), ("media", b"{}".to_vec())];
-        entries.extend(extra);
-        assert!(
-            archive::read(support::zip(entries)).err().unwrap().to_string().contains("Support older Anki versions")
-        );
+    for (extra, reason) in [
+        // 新版集合优先于旧版占位集合，损坏时不退回占位内容。
+        (("collection.anki21b", vec![1]), "invalid APKG"),
+        (("meta", vec![8, 3]), "missing authoritative collection"),
+        (("meta", vec![8, 99]), memoswish_core::imports::ANKI_TOO_NEW),
+    ] {
+        let entries = vec![("collection.anki2", valid.clone()), ("media", b"{}".to_vec()), extra];
+        assert!(archive::read(support::zip(entries)).err().unwrap().to_string().contains(reason));
     }
     for meta in [vec![8, 2], vec![8], vec![]] {
         assert!(

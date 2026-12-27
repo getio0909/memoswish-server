@@ -55,6 +55,15 @@
         "null"
       ]
     },
+    "review_limit": {
+      "description": "study 模式每个学习日最多复习多少张到期的卡片，1–1000，今天已复习的计算在内。到期的更多时先给还记得比较牢的，新卡等积压清完再学（2.43）。",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
     "session_id": {
       "description": "客户端会话 ID；为空时服务端新建会话。",
       "type": [

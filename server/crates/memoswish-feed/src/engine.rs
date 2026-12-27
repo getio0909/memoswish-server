@@ -437,6 +437,9 @@ impl FeedService {
             None | Some("learning" | "study" | "practice" | "discover") => {}
             Some(_) => return Err(CoreError::invalid("unknown feed mode")),
         }
+        if q.review_limit.is_some_and(|limit| !(1..=1000).contains(&limit)) {
+            return Err(CoreError::invalid("review limit must be within [1, 1000]"));
+        }
         let day = StudyDay::new(q.utc_offset_minutes)?;
         // 在借用数据库连接前排队，跨重算和提交持有同一学习者 guard。
         let _learner = self.coordinator.acquire(&p.tenant_id, &p.user_id).await?;

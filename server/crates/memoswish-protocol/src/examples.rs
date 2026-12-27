@@ -285,7 +285,14 @@ pub fn sample_feed_page() -> FeedPage {
             expires_at: None,
         },
         generated_at: ts(7_200),
-        progress: Some(StudyProgress { due: 3, new: 8, practice: 24, next_due_at: Some(ts(90_000)) }),
+        progress: Some(StudyProgress {
+            due: 3,
+            new: 8,
+            practice: 24,
+            next_due_at: Some(ts(90_000)),
+            later: None,
+            last_review_at: Some(ts(0)),
+        }),
     }
 }
 
@@ -693,6 +700,7 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                     title: None,
                     language: None,
                     request_id: Some("apkg-example".into()),
+                    part: Some(0),
                 },
                 publish: false,
             }),
@@ -910,6 +918,7 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 title: Some("导入示例".into()),
                 language: Some("zh-CN".into()),
                 request_id: Some("apkg-example".into()),
+                part: None,
             }),
         ),
         ("card-explanation", v(sample_card_explanation())),

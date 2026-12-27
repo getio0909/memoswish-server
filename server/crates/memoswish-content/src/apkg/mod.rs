@@ -1,8 +1,9 @@
-//! 旧版 Anki 包的准备、验证和事务提交。
+//! Anki 包的准备、验证和事务提交。
 
 mod archive;
 mod collection;
 mod convert;
+mod schedule;
 #[cfg(test)]
 mod tests;
 
@@ -11,9 +12,10 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use memoswish_core::ids::{new_id, sha256_hex};
+use memoswish_core::imports::{ANKI_NO_CARDS, ANKI_NO_PART, ANKI_TOO_LARGE, ANKI_TOO_MANY};
 use memoswish_core::store::{ObjectStore, validate_key};
 use memoswish_core::{CoreError, CoreResult, Permission, Principal};
-use memoswish_protocol::{AssetRef, Card, Deck};
+use memoswish_protocol::{AssetRef, Card, CardProgress, ContentBlock, Deck};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -38,7 +40,9 @@ impl ApkgLimits {
     pub const HTML_TAG_BYTES: usize = 32 * 1024;
     pub const HTML_TAG_ATTRIBUTES: usize = 64;
     pub const HTML_ATTRIBUTES: usize = 2048;
-    pub const CARDS: usize = 500;
+    /// 一次导入的卡片数；更多的卡片用 `part` 分次导入。
+    pub const CARDS: usize = memoswish_core::imports::PORTABLE_CARD_LIMIT as usize;
+    pub const FILE_CARDS: usize = 20_000;
     pub const NORMALIZED: usize = 8 * 1024 * 1024;
     pub const WARNINGS: usize = 100;
 }
@@ -49,6 +53,9 @@ static IMPORTS: Semaphore = Semaphore::const_new(2);
 pub struct ApkgOptions {
     pub title: Option<String>,
     pub language: Option<String>,
+    /// 从 0 起的第几部分，每部分 500 张，各成一个卡组；缺省时整个文件不能超过 500 张。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<u32>,
 }
 
 /// 导入结果；音频按唯一源文件计数，警告采用有界列表。
@@ -57,6 +64,15 @@ pub struct ApkgReport {
     pub deck: Deck,
     pub notes_read: usize,
     pub cards_imported: usize,
+    /// 整个文件的卡片数，据此判断是否还有下一部分；旧回执为 0。
+    #[serde(default)]
+    pub cards_total: usize,
+    /// 本部分里无法显示而跳过的卡片，例如只有录音的正面。
+    #[serde(default)]
+    pub cards_skipped: usize,
+    /// 接着 Anki 的间隔继续学的卡片数，包括保持暂停的卡片。
+    #[serde(default)]
+    pub progress_restored: usize,
     pub media_imported: usize,
     pub audio_omitted: usize,
     pub warnings: Vec<String>,
@@ -89,6 +105,7 @@ struct MediaUpload {
 pub struct PreparedApkg {
     tenant_id: String,
     cards: Vec<Card>,
+    progress: Vec<CardProgress>,
     uploads: BTreeMap<String, MediaUpload>,
     report: ApkgReport,
     provenance_expansion_bytes: usize,
@@ -113,6 +130,10 @@ impl PreparedApkg {
             provenance_expansion_bytes: self.provenance_expansion_bytes,
         })
     }
+    /// 文件里带来的学习进度，按来源标识对应到导入后的卡片。
+    pub fn progress(&self) -> &[CardProgress] {
+        &self.progress
+    }
     pub fn card_count(&self) -> u64 {
         self.cards.len() as u64
     }
@@ -130,7 +151,7 @@ impl ContentService {
     pub async fn prepare_apkg(&self, p: &Principal, bytes: Vec<u8>, options: ApkgOptions) -> CoreResult<PreparedApkg> {
         p.require(Permission::ContentWrite)?;
         if bytes.len() > ApkgLimits::ARCHIVE {
-            return Err(CoreError::invalid("APKG upload exceeds 10 MiB"));
+            return Err(CoreError::invalid(ANKI_TOO_LARGE));
         }
         use memoswish_core::observability::{AdmissionClass, AdmissionOutcome, Slot};
         let permit = IMPORTS.try_acquire().map_err(|_| {
@@ -148,9 +169,10 @@ impl ContentService {
             let package = tokio::task::spawn_blocking(move || archive_budget.scope(|| archive::read(bytes)))
                 .await
                 .map_err(CoreError::internal)??;
-            let collection = collection::read_budget(&package.database, budget.clone()).await?;
+            let now = Utc::now();
+            let collection = collection::read_budget(&package.database, package.modern, budget.clone(), now).await?;
             tokio::task::spawn_blocking(move || {
-                budget.scope(|| prepare(p, options, package.media, collection, hash, (permit, slot), Utc::now()))
+                budget.scope(|| prepare(p, options, package.media, collection, hash, (permit, slot), now))
             })
             .await
             .map_err(CoreError::internal)?
@@ -221,62 +243,34 @@ fn prepare(
     if title.is_empty() || title.chars().count() > 200 || language.is_empty() || language.len() > 64 {
         return Err(CoreError::invalid("APKG title must be 1 to 200 characters; language must be 1 to 64 bytes"));
     }
-    let deck = Deck {
-        revision: Some(1),
-        id: new_id(),
-        title: title.into(),
-        description: "Imported from Anki".into(),
-        language: language.into(),
-        tags: vec![],
-        card_count: collection.cards.len() as u32,
-        created_at: now,
-    };
+    let cards_total = collection.cards.len();
+    let part = options.part.unwrap_or(0) as usize;
+    if options.part.is_none() && cards_total > ApkgLimits::CARDS {
+        return Err(CoreError::invalid(ANKI_TOO_MANY));
+    }
+    // 整份文件没有卡片时，第一部分给出原因；之后的部分只说明没有这一部分。
+    let missing = if part == 0 { ANKI_NO_CARDS } else { ANKI_NO_PART };
+    let sources = collection.cards.chunks(ApkgLimits::CARDS).nth(part).ok_or_else(|| CoreError::invalid(missing))?;
+    let deck_id = new_id();
     let mut cards = Vec::new();
+    let mut progress = Vec::new();
     let mut normalized = 0usize;
     let mut provenance_expansion_bytes = 0;
-    let mut used_notes = BTreeSet::new();
-    for source in &collection.cards {
+    let mut skipped = None;
+    let mut cards_skipped = 0;
+    for source in sources {
         crate::processing::checkpoint(1)?;
-        let note = &collection.notes[&source.nid];
-        used_notes.insert(note.id);
-        let model = &collection.models[&note.mid.to_string()];
-        let template_ord = if model.kind == 1 { 0 } else { source.ord };
-        let template = model
-            .tmpls
-            .iter()
-            .find(|t| t.ord == template_ord)
-            .ok_or_else(|| CoreError::invalid("Anki card ordinal has no template"))?;
-        let active = source.ord.checked_add(1).ok_or_else(|| CoreError::invalid("invalid Cloze ordinal"))?;
-        let question = convert::render(&template.qfmt, model, note, "", active, false)?;
-        let answer = convert::render(&template.afmt, model, note, &question, active, true)?;
-        let front = converter.face(&question, &format!("Anki card {}", note.id), true)?;
-        let back = converter.face(&answer, "", false)?;
-        let did = if source.odid > 0 { source.odid } else { source.did };
-        let source_deck =
-            collection.decks.get(&did.to_string()).ok_or_else(|| CoreError::invalid("card references missing deck"))?;
-        let attributes = json!({"anki": {"note_id": note.id.to_string(), "guid": note.guid,
-            "notetype_id": note.mid.to_string(), "notetype_name": model.name, "card_id": source.id.to_string(),
-            "ordinal": source.ord, "deck_id": did.to_string(), "deck_name": source_deck.name,
-            "original_deck_id": source.odid.to_string(), "filtered_deck_id": source.did.to_string(), "package_sha256": hash}});
-        let mut card = Card {
-            content: None,
-            id: new_id(),
-            deck_id: deck.id.clone(),
-            template: if model.kind == 1 { "cloze" } else { "basic" }.into(),
-            language: deck.language.clone(),
-            front,
-            back,
-            tags: note.tags.split_whitespace().map(str::to_string).collect::<BTreeSet<_>>().into_iter().collect(),
-            attributes: attributes.as_object().unwrap().clone(),
-            tts: None,
-            bgm: None,
-            ducking: Default::default(),
-            visual: Default::default(),
-            revision: 1,
-            created_at: now,
-            updated_at: now,
+        let mut card = match convert_card(&mut converter, &collection, source, &hash, (&deck_id, language), now) {
+            Ok(card) => card,
+            // 一张卡片无法显示不影响其他卡片；工作额度用完则停止整个导入。
+            Err(CoreError::Invalid(reason)) if reason != crate::processing::BUDGET_EXCEEDED => {
+                cards_skipped += 1;
+                converter.warnings.push(format!("Card {} was skipped: {reason}", source.id));
+                skipped.get_or_insert(CoreError::Invalid(reason));
+                continue;
+            }
+            Err(error) => return Err(error),
         };
-        validate_card(&card)?;
         // 旧规范化预算只计调用方内容；服务端发布及来源封套另计持久额度。
         let legacy_entry = memoswish_core::imports::input_value(&card)?;
         let legacy_bytes =
@@ -288,7 +282,7 @@ fn prepare(
             publication: "published".into(),
             provenance: memoswish_protocol::ContentProvenance {
                 method: "import".into(),
-                source_id: Some(format!("anki:{}", source.id)),
+                source_id: Some(schedule::source_id(source.id)),
                 ..Default::default()
             },
         });
@@ -297,20 +291,52 @@ fn prepare(
             legacy_bytes + memoswish_core::imports::IMPORT_PROVENANCE_BYTES_PER_CARD,
         )?;
         provenance_expansion_bytes += expanded_bytes - legacy_bytes;
+        progress.extend(source.progress.clone());
         cards.push(card);
     }
-    if used_notes.len() < collection.notes.len() {
-        converter
-            .warnings
-            .push(format!("{} notes without source cards were omitted.", collection.notes.len() - used_notes.len()));
+    if cards.is_empty() {
+        // 分次导入时，调用方据此跳过这一部分，继续下一部分。
+        let whole = skipped.filter(|_| options.part.is_none());
+        return Err(whole.unwrap_or_else(|| CoreError::invalid(ANKI_NO_CARDS)));
     }
+    if part == 0 {
+        let used: BTreeSet<_> = collection.cards.iter().map(|card| card.nid).collect();
+        if used.len() < collection.notes.len() {
+            converter
+                .warnings
+                .push(format!("{} notes without source cards were omitted.", collection.notes.len() - used.len()));
+        }
+    }
+    // 跳过的卡片可能已经登记了图片，只上传留下的卡片用到的。
+    let used: BTreeSet<_> = cards
+        .iter()
+        .flat_map(|card| card.front.blocks.iter().chain(&card.back.blocks))
+        .filter_map(|block| match block {
+            ContentBlock::Image { asset, .. } => Some(asset.key.as_str()),
+            _ => None,
+        })
+        .collect();
+    converter.uploads.retain(|key, _| used.contains(key.as_str()));
     if !converter.uploads.is_empty() {
         p.require(Permission::MediaWrite)?;
     }
+    let deck = Deck {
+        revision: Some(1),
+        id: deck_id,
+        title: title.into(),
+        description: "Imported from Anki".into(),
+        language: language.into(),
+        tags: vec![],
+        card_count: cards.len() as u32,
+        created_at: now,
+    };
     let report = ApkgReport {
         deck,
         notes_read: collection.notes.len(),
         cards_imported: cards.len(),
+        cards_total,
+        cards_skipped,
+        progress_restored: 0,
         media_imported: converter.uploads.len(),
         audio_omitted: converter.audio.len(),
         warnings: converter.warnings.messages,
@@ -319,6 +345,7 @@ fn prepare(
     Ok(PreparedApkg {
         tenant_id: p.tenant_id,
         cards,
+        progress,
         uploads: converter.uploads,
         report,
         provenance_expansion_bytes,
@@ -327,11 +354,68 @@ fn prepare(
     })
 }
 
+fn convert_card(
+    converter: &mut convert::Converter,
+    collection: &collection::Collection,
+    source: &collection::SourceCard,
+    hash: &str,
+    (deck_id, language): (&str, &str),
+    now: DateTime<Utc>,
+) -> CoreResult<Card> {
+    let note = &collection.notes[&source.nid];
+    let model = &collection.models[&note.mid.to_string()];
+    let template_ord = if model.kind == 1 { 0 } else { source.ord };
+    let template = model
+        .tmpls
+        .iter()
+        .find(|t| t.ord == template_ord)
+        .ok_or_else(|| CoreError::invalid("Anki card ordinal has no template"))?;
+    let active = source.ord.checked_add(1).ok_or_else(|| CoreError::invalid("invalid Cloze ordinal"))?;
+    let rendering = convert::Rendering { model, note, front: "", active, answer: false };
+    let question = convert::render(&template.qfmt, &rendering, &mut converter.warnings)?;
+    let rendering = convert::Rendering { front: &question, answer: true, ..rendering };
+    let front = converter.face(&question, &format!("Anki card {}", note.id), true)?;
+    // 背面顶部本来就显示正面标题，正面只有标题时不再重复一遍。
+    let afmt = if front.blocks.is_empty() { convert::without_front_side(&template.afmt) } else { &template.afmt };
+    let mut answer = convert::render(afmt, &rendering, &mut converter.warnings)?;
+    if convert::is_blank(&answer) {
+        answer = convert::render(&template.afmt, &rendering, &mut converter.warnings)?;
+    }
+    let back = converter.face(&answer, "", false)?;
+    let did = if source.odid > 0 { source.odid } else { source.did };
+    let source_deck =
+        collection.decks.get(&did.to_string()).ok_or_else(|| CoreError::invalid("card references missing deck"))?;
+    let attributes = json!({"anki": {"note_id": note.id.to_string(), "guid": note.guid,
+        "notetype_id": note.mid.to_string(), "notetype_name": model.name, "card_id": source.id.to_string(),
+        "ordinal": source.ord, "deck_id": did.to_string(), "deck_name": source_deck.name,
+        "original_deck_id": source.odid.to_string(), "filtered_deck_id": source.did.to_string(), "package_sha256": hash}});
+    let card = Card {
+        content: None,
+        id: new_id(),
+        deck_id: deck_id.into(),
+        template: if model.kind == 1 { "cloze" } else { "basic" }.into(),
+        language: language.into(),
+        front,
+        back,
+        tags: note.tags.split_whitespace().map(str::to_string).collect::<BTreeSet<_>>().into_iter().collect(),
+        attributes: attributes.as_object().unwrap().clone(),
+        tts: None,
+        bgm: None,
+        ducking: Default::default(),
+        visual: Default::default(),
+        revision: 1,
+        created_at: now,
+        updated_at: now,
+    };
+    validate_card(&card)?;
+    Ok(card)
+}
+
 /// JSON 传输复用现有解码依赖，在分配前约束 base64 包络。
 pub fn decode_base64_request(encoded: &str) -> CoreResult<Vec<u8>> {
     use base64::Engine;
     if encoded.len() > ApkgLimits::ARCHIVE.div_ceil(3) * 4 {
-        return Err(CoreError::invalid("APKG exceeds 10 MiB"));
+        return Err(CoreError::invalid(ANKI_TOO_LARGE));
     }
     base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| CoreError::invalid("invalid APKG base64"))
 }
@@ -346,7 +430,7 @@ pub async fn fuzz_prepare(bytes: &[u8]) -> CoreResult<()> {
     let budget = crate::processing::WorkBudget::default();
     let hash = sha256_hex(bytes);
     let package = budget.scope(|| archive::read(bytes.to_vec()))?;
-    let collection = collection::read_budget(&package.database, budget.clone()).await?;
+    let collection = collection::read_budget(&package.database, package.modern, budget.clone(), Utc::now()).await?;
     budget.scope(|| {
         prepare(
             Principal::local_owner("fuzz"),
