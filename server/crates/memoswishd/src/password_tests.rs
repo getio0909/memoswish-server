@@ -61,6 +61,7 @@ async fn password_routes_use_first_party_root_and_preserve_generic_requests() {
         })
         .await
         .unwrap();
+    assert!(st.server_info().features.iter().any(|feature| feature == "password-email-v1"));
     for email in ["unknown@test.invalid", "user@test.invalid"] {
         let (status, body) = send(&st, "/v1/auth/password/reset", json!({"email":email}), None, 1).await;
         assert_eq!(status, StatusCode::OK);
@@ -179,5 +180,7 @@ async fn password_status_route_uses_account_authority() {
     assert!(body.password_enabled);
     assert!(!body.email_verified);
     assert!(!body.mail_available);
+    // 不能发送邮件时，服务器信息里也不声明，App 才不会让人等一封不存在的邮件。
+    assert!(!st.server_info().features.iter().any(|feature| feature == "password-email-v1"));
     crate::runtime::cleanup_test_app(directory, &[&st]).await;
 }
