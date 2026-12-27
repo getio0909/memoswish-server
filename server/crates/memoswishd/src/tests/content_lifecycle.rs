@@ -512,6 +512,10 @@ async fn a_list_can_be_added_to_an_existing_deck_and_searched() {
     );
     let again = command(&app, &path, input, "").await;
     assert_eq!((&again["added"], &again["skipped"], &again["deck"]["card_count"]), (&json!(0), &json!(2), &json!(2)));
+    // 只有副标题不同的也是另一张卡片。
+    let noun =
+        json!({"cards":[{"front":{"title":"der Apfel","subtitle":"noun"},"back":{"title":"apple"}}],"publish":true});
+    assert_eq!(command(&app, &path, noun, "").await["added"], json!(1));
     let (status, _, body) = send(&app, get(&format!("/v1/decks/{id}/cards?query=BIRNE"))).await;
     assert_eq!(status, StatusCode::OK);
     let cards: Value = serde_json::from_slice(&body).unwrap();

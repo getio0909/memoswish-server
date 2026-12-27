@@ -198,7 +198,7 @@ pub fn content_key(front: &CardFace, back: &CardFace) -> String {
                 other => serde_json::json!(other),
             })
             .collect();
-        serde_json::json!([face.title.trim(), blocks])
+        serde_json::json!([face.title.trim(), face.subtitle.as_deref().map(str::trim), blocks])
     }
     serde_json::json!([face(front), face(back)]).to_string()
 }
