@@ -1,9 +1,9 @@
 //! 有终点的学习队列：到期的先复习，再学新卡，最后回到刚才没记住的卡片。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Duration, Utc};
-use memoswish_core::repo::FeedSession;
+use memoswish_core::repo::{FeedCardMetadata, FeedSession};
 use memoswish_core::{CoreError, CoreResult, Principal};
 use memoswish_protocol::{Card, FeedItem, FeedPage, FeedQuery, FeedReason, StudyProgress};
 
@@ -15,6 +15,12 @@ use crate::engine::{due_at, is_due, is_postponed, needs_relearning, rests_until}
 const RELEARN_AFTER_MINUTES: i64 = 10;
 /// 与发页事务的限制相同。
 const NEW_PER_PAGE: usize = 4;
+/// 同时开始学的新内容最多这么多份，其余的等前面的学完。
+const NEW_SOURCES: usize = 3;
+/// 每个卡组备选的新卡数，要跳得过当天已经学过另一面的卡片。
+const NEW_POOL: usize = 64;
+/// 只和当天最近学过的这么多张比较。
+const SEEN_TODAY: usize = 300;
 
 /// 本页之后各类卡片还剩多少；已发出但还没有反馈的卡片不计入。
 #[derive(Default)]
@@ -28,6 +34,34 @@ struct Totals {
     last_review_at: Option<DateTime<Utc>>,
     /// 今天已经复习过、或已发出待作答的到期卡片，都占用当天的复习名额。
     reviewed_today: usize,
+}
+
+/// 新卡从哪里取，和当天已经学过哪些。
+#[derive(Default)]
+struct Fresh {
+    /// 按卡组分开的备选新卡。
+    decks: BTreeMap<String, RankedPool>,
+    /// 当天在各卡组已经开始学的新卡数。
+    started_today: HashMap<String, usize>,
+    /// 当天学过或已发出的卡片。
+    seen: Vec<(DateTime<Utc>, String)>,
+}
+
+/// 一份大清单分几部分导入时，各部分按顺序学，算同一份内容。
+fn source_title(title: &str) -> &str {
+    let whole = title.trim_end();
+    let Some((name, part)) = whole.strip_suffix(')').and_then(|rest| rest.rsplit_once(" (")) else { return whole };
+    let numbered =
+        !part.is_empty() && part.split('/').count() <= 2 && part.split('/').all(|n| n.parse::<u32>().is_ok());
+    if numbered { name.trim_end() } else { whole }
+}
+
+/// 同一卡组里正反面对调的两张卡片。
+fn mirrored(a: &Card, b: &Card) -> bool {
+    a.deck_id == b.deck_id
+        && a.front.title == b.back.title
+        && a.back.title == b.front.title
+        && !(a.front.title.is_empty() && a.back.title.is_empty())
 }
 
 fn count(value: usize) -> u32 {
@@ -59,7 +93,7 @@ impl FeedService {
         let mut relearn = RankedPool::default();
         let mut resting = RankedPool::default();
         let mut started = RankedPool::default();
-        let mut unseen = RankedPool::default();
+        let mut unseen = Fresh::default();
         let mut practice = RankedPool::default();
         let mut totals = Totals::default();
         self.repo()
@@ -73,6 +107,13 @@ impl FeedService {
                 let again = studied.filter(|memory| memory.reps > 1).and_then(|memory| memory.last_review);
                 let reviewed_today = again.is_some_and(|at| self.day().same(at, now));
                 let waiting = waiting.contains(&card.card_id);
+                let last = studied.and_then(|memory| memory.last_review).filter(|at| self.day().same(*at, now));
+                if last.is_some() || waiting {
+                    unseen.seen.push((last.unwrap_or(now), card.card_id.clone()));
+                    if studied.is_none_or(|memory| memory.reps == 1) {
+                        *unseen.started_today.entry(card.deck_id.clone()).or_default() += 1;
+                    }
+                }
                 let outstanding =
                     waiting && studied.is_some_and(|memory| is_due(memory, now, self.scheduler(), self.day()));
                 totals.reviewed_today += usize::from(reviewed_today || outstanding);
@@ -87,7 +128,7 @@ impl FeedService {
                 let Some(memory) = card.memory.as_ref().filter(|memory| memory.reps > 0) else {
                     if is_unseen(&card) {
                         totals.unseen += 1;
-                        unseen.offer(&card, 0.0, epoch, limit);
+                        unseen.decks.entry(card.deck_id.clone()).or_default().offer(&card, 0.0, epoch, NEW_POOL);
                     } else {
                         totals.started += 1;
                         started.offer(&card, 0.0, epoch, limit);
@@ -130,7 +171,7 @@ impl FeedService {
             totals.unseen = 0;
             due = easiest;
             started = RankedPool::default();
-            unseen = RankedPool::default();
+            unseen.decks.clear();
         }
         let mut picked = Vec::new();
         if practising {
@@ -147,8 +188,7 @@ impl FeedService {
             }
             let room = (limit - picked.len()).min(NEW_PER_PAGE);
             let started: Vec<_> = started.into_metadata().into_iter().take(room).collect();
-            let fresh: Vec<_> =
-                unseen.into_metadata().into_iter().take((room - started.len()).min(allowance)).collect();
+            let fresh = self.pick_fresh(p, deck, unseen, &started, (room - started.len()).min(allowance)).await?;
             totals.started -= started.len();
             totals.unseen -= fresh.len();
             picked.extend(started.into_iter().chain(fresh).map(|card| (FeedReason::New, card)));
@@ -199,5 +239,95 @@ impl FeedService {
             last_review_at: totals.last_review_at,
         });
         Ok((page, session))
+    }
+
+    /// 几份内容轮流开始，正反两面对调的两张尽量不在同一天第一次出现；没有别的可学时才照样给出。
+    async fn pick_fresh(
+        &self,
+        p: &Principal,
+        deck: Option<&str>,
+        mut fresh: Fresh,
+        started: &[FeedCardMetadata],
+        room: usize,
+    ) -> CoreResult<Vec<FeedCardMetadata>> {
+        if room == 0 || fresh.decks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let titles = self.repo().deck_titles(&p.tenant_id).await?;
+        let source =
+            |deck: &str| titles.get(deck).map_or_else(|| deck.to_owned(), |title| source_title(title).to_owned());
+        let order = |card: &FeedCardMetadata| (card.created_at, card.card_id.clone());
+        let mut sources: HashMap<String, Vec<FeedCardMetadata>> = HashMap::new();
+        for (deck, pool) in std::mem::take(&mut fresh.decks) {
+            sources.entry(source(&deck)).or_default().extend(pool.into_metadata());
+        }
+        let mut sources: Vec<_> = sources.into_iter().collect();
+        for (_, cards) in &mut sources {
+            cards.sort_by_key(order);
+            cards.truncate(NEW_POOL);
+        }
+        sources.sort_by_key(|(_, cards)| cards.first().map(order));
+        sources.truncate(NEW_SOURCES);
+
+        fresh.seen.sort_unstable_by(|a, b| b.cmp(a));
+        fresh.seen.truncate(SEEN_TODAY);
+        let ids: Vec<_> =
+            fresh.seen.into_iter().map(|(_, id)| id).chain(started.iter().map(|card| card.card_id.clone())).collect();
+        let mut seen = self.repo().hydrate_feed_cards(&p.tenant_id, deck, &ids).await?;
+        let ids: Vec<_> = sources.iter().flat_map(|(_, cards)| cards.iter().map(|card| card.card_id.clone())).collect();
+        let mut faces: HashMap<String, Card> = self
+            .repo()
+            .hydrate_feed_cards(&p.tenant_id, deck, &ids)
+            .await?
+            .into_iter()
+            .map(|card| (card.id.clone(), card))
+            .collect();
+
+        let mut taken: Vec<usize> = sources
+            .iter()
+            .map(|(name, _)| {
+                fresh.started_today.iter().filter(|(deck, _)| source(deck) == *name).map(|(_, count)| count).sum()
+            })
+            .collect();
+        let mut queues: Vec<_> =
+            sources.into_iter().map(|(_, cards)| std::collections::VecDeque::from(cards)).collect();
+        let mut picked = Vec::new();
+        let mut later = Vec::new();
+        while picked.len() < room {
+            let Some(next) = (0..queues.len()).filter(|i| !queues[*i].is_empty()).min_by_key(|i| taken[*i]) else {
+                break;
+            };
+            let Some(card) = queues[next].pop_front() else { break };
+            let Some(face) = faces.remove(&card.card_id) else { continue };
+            if seen.iter().any(|other| mirrored(&face, other)) {
+                later.push(card);
+                continue;
+            }
+            taken[next] += 1;
+            seen.push(face);
+            picked.push(card);
+        }
+        let missing = room - picked.len();
+        picked.extend(later.into_iter().take(missing));
+        Ok(picked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_title;
+
+    #[test]
+    fn numbered_parts_share_a_source() {
+        for (title, source) in [
+            ("Spanish (2/20)", "Spanish"),
+            ("Spanish (3)", "Spanish"),
+            ("Spanish", "Spanish"),
+            ("Spanish (verbs)", "Spanish (verbs)"),
+            ("Spanish (1/2/3)", "Spanish (1/2/3)"),
+            ("()", "()"),
+        ] {
+            assert_eq!(source_title(title), source);
+        }
     }
 }

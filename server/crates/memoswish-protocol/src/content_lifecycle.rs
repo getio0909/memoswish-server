@@ -107,6 +107,31 @@ pub struct StarterDeck {
     pub rights: String,
 }
 
+/// 要添加的一张新卡片，语言跟随卡组。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NewCard {
+    pub front: crate::CardFace,
+    pub back: crate::CardFace,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+/// 往已有卡组里一次添加 1–200 张卡片；正反面都与组内已有卡片相同的跳过，因此原样重试不会重复（2.44）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeckCardsAdd {
+    pub cards: Vec<NewCard>,
+    #[serde(default)]
+    pub publish: bool,
+}
+
+/// `added` 为新添加的张数，`skipped` 为组内已有而跳过的张数。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeckCardsAdded {
+    pub added: u32,
+    pub skipped: u32,
+    pub deck: crate::Deck,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StarterInstall {
     pub idempotency_key: String,

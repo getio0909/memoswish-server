@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use memoswish_core::ids::new_id;
+use memoswish_core::learning_controls::DAY_STARTS_AT_MINUTES;
 use memoswish_core::repo::{
     FeedIssuanceCandidate, FeedIssuanceOutcome, FeedIssuanceRequest, FeedSession, FeedbackEventRecord, IssuedFeed,
     LearningEventOutcome, MemoryState, Repository,
@@ -1019,7 +1020,8 @@ impl FeedService {
         if !(1..=MAX_ACTIVITY_DAYS).contains(&days) {
             return Err(CoreError::invalid(format!("days must be within [1, {MAX_ACTIVITY_DAYS}]")));
         }
-        let offset = query.utc_offset_minutes.unwrap_or(0);
+        // 与到期相同，凌晨 4 点换日：熬夜学到零点以后仍算当天，连续天数不会断。
+        let offset = query.utc_offset_minutes.unwrap_or(0) - DAY_STARTS_AT_MINUTES;
         // 旧客户端不提供时差：按 UTC 日期分组，到期仍精确到时刻。
         let day = StudyDay::new(query.utc_offset_minutes)?;
         let offset_duration = Duration::minutes(i64::from(offset));

@@ -1,6 +1,6 @@
 //! 两个后端共享严格内容事务、历史和报告；无外部调用或新租约。
 macro_rules! content_lifecycle_impl {
-    ($repo:ty, $db:ty) => {
+    ($repo:ty, $db:ty, $visible:expr, $contains:literal) => {
         const _: () = {
             use memoswish_core::{CoreError, CoreResult, Permission, Principal};
             use memoswish_core::content::CardMutation;
@@ -91,6 +91,34 @@ macro_rules! content_lifecycle_impl {
                     tx.commit().await.map_err(db_error)?;
                     Ok(card)
                 }
+                async fn add_deck_cards(&self, tenant: &str, p: &Principal, deck_id: &str, saves: Vec<CardSave>) -> CoreResult<(u32, Deck)> {
+                    if saves.is_empty() || saves.len() > 200 { return Err(CoreError::invalid("add 1..=200 cards at a time")); }
+                    let mut tx = self.lifecycle_tx(&[tenant.into()]).await?;
+                    Self::author_authorize(&mut tx, tenant, p, &[Permission::ContentWrite]).await?;
+                    let row = sqlx::query("SELECT title,description,language,CAST(tags AS TEXT) AS tags,revision,created_at FROM decks WHERE tenant_id=$1 AND id=$2")
+                        .bind(tenant).bind(deck_id).fetch_optional(&mut *tx).await.map_err(db_error)?
+                        .ok_or_else(|| CoreError::NotFound("deck".into()))?;
+                    let faces: Vec<(String, String)> = sqlx::query_as("SELECT CAST(body->'front' AS TEXT),CAST(body->'back' AS TEXT) FROM cards WHERE tenant_id=$1 AND deck_id=$2")
+                        .bind(tenant).bind(deck_id).fetch_all(&mut *tx).await.map_err(db_error)?;
+                    let mut card_count = u32::try_from(faces.len()).map_err(CoreError::internal)?;
+                    let mut known = std::collections::HashSet::with_capacity(faces.len() + saves.len());
+                    for (front, back) in &faces {
+                        let front: CardFace = serde_json::from_str(front).map_err(CoreError::internal)?;
+                        let back: CardFace = serde_json::from_str(back).map_err(CoreError::internal)?;
+                        known.insert(memoswish_core::content::content_key(&front, &back));
+                    }
+                    let mut added = 0;
+                    for save in saves {
+                        if !known.insert(memoswish_core::content::content_key(&save.card.front, &save.card.back)) { continue; }
+                        let change = CardMutation::Author { id: memoswish_core::ids::new_id(), save: Box::new(save), observed_generation: None };
+                        Self::author_mutation_tx(&mut tx, tenant, &change, None).await?;
+                        added += 1;
+                    }
+                    card_count += added;
+                    let deck = Deck { id: deck_id.into(), revision: Some(row.get::<i64,_>("revision") as u32), title: row.get("title"), description: row.get("description"), language: row.get("language"), tags: serde_json::from_str(&row.get::<String,_>("tags")).map_err(CoreError::internal)?, created_at: row.get("created_at"), card_count };
+                    tx.commit().await.map_err(db_error)?;
+                    Ok((added, deck))
+                }
                 async fn edit_deck(&self, tenant: &str, p: &Principal, id: &str, edit: &DeckEdit) -> CoreResult<Deck> {
                     if edit.title.trim().is_empty() || edit.title.chars().count()>200 || edit.description.len()>16384 || edit.language.trim().is_empty() || edit.language.len()>64 {
                         return Err(CoreError::invalid("invalid deck metadata"));
@@ -143,10 +171,21 @@ macro_rules! content_lifecycle_impl {
                         .bind(tenant).bind(card).bind(if editor {""}else{&p.user_id}).bind(i64::from(limit.clamp(1,100))).bind(i64::from(offset)).fetch_all(&mut *tx).await.map_err(db_error)?;
                     rows.into_iter().map(|b|serde_json::from_str(&b).map_err(CoreError::internal)).collect()
                 }
-                async fn visible_cards(&self, tenant: &str, deck: Option<&str>, drafts: bool, limit: u32, offset: u32) -> CoreResult<Vec<Card>> {
-                    let rows:Vec<String> = sqlx::query_scalar("SELECT CAST(body AS TEXT) FROM cards WHERE tenant_id=$1 AND ($2='' OR deck_id=$2) AND ($3 OR publication='published') ORDER BY created_at,id LIMIT $4 OFFSET $5")
-                        .bind(tenant).bind(deck.unwrap_or("")).bind(drafts).bind(i64::from(limit.clamp(1,5000))).bind(i64::from(offset)).fetch_all(&self.pool).await.map_err(db_error)?;
-                    rows.into_iter().map(|b|serde_json::from_str(&b).map_err(CoreError::internal)).collect()
+                async fn visible_cards(&self, tenant: &str, deck: Option<&str>, drafts: bool, query: Option<&str>, limit: u32, offset: u32) -> CoreResult<Vec<Card>> {
+                    let mut sql = sqlx::QueryBuilder::<$db>::new("SELECT CAST(c.body AS TEXT) FROM cards c WHERE c.tenant_id=");
+                    sql.push_bind(tenant);
+                    if let Some(deck) = deck { sql.push(" AND c.deck_id=").push_bind(deck); }
+                    if !drafts { sql.push(" AND c.publication='published'"); }
+                    if let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) {
+                        // 与资料库搜索相同：先粗筛整段正文，再只比对看得见的文字。
+                        if let Some(raw) = crate::library::raw_needle(query) {
+                            sql.push(concat!(" AND ", $contains, "(lower(CAST(c.body AS TEXT)),lower(")).push_bind(raw).push("))>0");
+                        }
+                        sql.push(concat!(" AND ", $contains, "(lower(")).push($visible).push("),lower(").push_bind(query).push("))>0");
+                    }
+                    sql.push(" ORDER BY c.created_at,c.id LIMIT ").push_bind(i64::from(limit.clamp(1, 5000))).push(" OFFSET ").push_bind(i64::from(offset));
+                    let rows: Vec<String> = sql.build_query_scalar().fetch_all(&self.pool).await.map_err(db_error)?;
+                    rows.into_iter().map(|b| serde_json::from_str(&b).map_err(CoreError::internal)).collect()
                 }
             }
         };

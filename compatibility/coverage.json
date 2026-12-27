@@ -7,8 +7,8 @@
     "server/crates/memoswish-content/src/service.rs::NewDeck": "{ # [doc = \" 卡组标题。\"] pub title : String , # [doc = \" 描述。\"] # [serde (default)] pub description : String , # [doc = \" BCP-47 语言标签，例如 `en-US`。\"] pub language : String , # [serde (default)] pub tags : Vec < String > , }",
     "server/crates/memoswishd/src/access.rs::PageQuery": "{ after : Option < String > , limit : Option < u32 > , tenant_id : Option < String > , }",
     "server/crates/memoswishd/src/api.rs::AssetQuery": "{ # [doc = \" 只在 deprecated bridge 接受历史 query token。\"] access_token : Option < String > , delivery : Option < u8 > , surface : Option < String > , owner : Option < String > , }",
+    "server/crates/memoswishd/src/api.rs::DeckCardsQuery": "{ limit : Option < u32 > , offset : Option < u32 > , # [doc = \" 只列出文字里含有它的卡片（2.44）。\"] query : Option < String > , }",
     "server/crates/memoswishd/src/api.rs::DeckFilter": "{ deck_id : Option < String > , utc_offset_minutes : Option < i32 > , }",
-    "server/crates/memoswishd/src/api.rs::Page": "{ limit : Option < u32 > , offset : Option < u32 > , }",
     "server/crates/memoswishd/src/api.rs::PortableExportQuery": "{ # [serde (default)] exclude_archived : bool , }",
     "server/crates/memoswishd/src/learning_controls.rs::Page": "{ after : Option < String > , limit : Option < u32 > , }",
     "server/crates/memoswishd/src/learning_controls.rs::StudyListQuery": "{ utc_offset_minutes : Option < i32 > , }"
@@ -91,6 +91,8 @@
     "ContentReport": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "DailyCount": "server/crates/memoswish-protocol/src/feed.rs",
     "Deck": "server/crates/memoswish-protocol/src/card.rs",
+    "DeckCardsAdd": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
+    "DeckCardsAdded": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "DeckEdit": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "DeckImportRequest": "server/crates/memoswish-protocol/src/imports.rs",
     "DeckPack": "server/crates/memoswish-protocol/src/card.rs",
@@ -132,6 +134,7 @@
     "MembershipSummary": "server/crates/memoswish-protocol/src/server.rs",
     "MixedFeedItem": "server/crates/memoswish-protocol/src/feed.rs",
     "MixedFeedPage": "server/crates/memoswish-protocol/src/feed.rs",
+    "NewCard": "server/crates/memoswish-protocol/src/content_lifecycle.rs",
     "OidcCompleteRequest": "server/crates/memoswish-protocol/src/server.rs",
     "OidcExchangeRequest": "server/crates/memoswish-protocol/src/server.rs",
     "OidcProviderInfo": "server/crates/memoswish-protocol/src/server.rs",
@@ -746,6 +749,12 @@
       "POST",
       "/v1/content/decks/{id}",
       "edit_deck"
+    ],
+    [
+      "server/crates/memoswishd/src/content_lifecycle.rs",
+      "POST",
+      "/v1/content/decks/{id}/cards",
+      "add_cards"
     ],
     [
       "server/crates/memoswishd/src/content_lifecycle.rs",

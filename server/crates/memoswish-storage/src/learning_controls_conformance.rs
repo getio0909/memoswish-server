@@ -309,6 +309,19 @@ async fn daily_new_cards(repo: &impl Repository) {
         (cleared.new_cards_per_day, cleared.new_cards_today, cleared.desired_retention),
         (None, Some(1), Some(0.8))
     );
+    // 换了时区，当天的计数按手机这次报告的时差归日，随后读取偏好也用它。
+    let mut req = first();
+    req.query.utc_offset_minutes = Some(-840);
+    let page = candidate(repo, &p, &req, false).await;
+    committed(repo.feed_issuance(&p, &req, Some(&page)).await.unwrap());
+    let here = repo.learner_preferences(tenant, &p, 0.9).await.unwrap().new_cards_today;
+    let mut req = first();
+    req.query.utc_offset_minutes = Some(840);
+    let page = candidate(repo, &p, &req, false).await;
+    committed(repo.feed_issuance(&p, &req, Some(&page)).await.unwrap());
+    let there = repo.learner_preferences(tenant, &p, 0.9).await.unwrap().new_cards_today;
+    // 两地相差 28 小时，不可能是同一天；已经投放过的卡片换了日期也不再计数。
+    assert!(here == Some(0) || there == Some(0), "{here:?} {there:?}");
 }
 
 /// 两种数据库按同一时区偏移分日，离线补传归入学习当天。

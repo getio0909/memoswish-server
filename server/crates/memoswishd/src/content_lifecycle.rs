@@ -31,6 +31,7 @@ pub fn router() -> Router<AppState> {
         .route("/v1/content/cards/{id}/reports", get(reports).post(report))
         .route("/v1/content/cards/{id}/revisions", get(revisions))
         .route("/v1/content/decks/{id}", post(edit_deck))
+        .route("/v1/content/decks/{id}/cards", post(add_cards))
         .route("/v1/content/starters", get(starters))
         .route("/v1/content/starters/{id}/install", post(install))
         // 复用正文预算，额外只容纳来源元数据与命令包络，不缩小富卡编辑范围。
@@ -63,6 +64,14 @@ async fn edit_deck(
     v: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> ApiResult<Json<Deck>> {
     Ok(Json(st.services.edit_deck(&p, &id, &body(v)?).await?))
+}
+async fn add_cards(
+    State(st): State<AppState>,
+    Auth(p): Auth,
+    Path(id): Path<String>,
+    v: Result<Json<serde_json::Value>, JsonRejection>,
+) -> ApiResult<Json<DeckCardsAdded>> {
+    Ok(Json(st.services.add_deck_cards(&p, &id, body(v)?).await?))
 }
 async fn report(
     State(st): State<AppState>,

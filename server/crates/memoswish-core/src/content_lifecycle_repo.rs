@@ -11,6 +11,14 @@ pub trait ContentLifecycleRepo: Send + Sync {
         principal: &Principal,
         mutations: &[CardMutation],
     ) -> CoreResult<Vec<Card>>;
+    /// 在同一事务里跳过组内已有的卡片，写入其余的；返回写入张数和更新后的卡组。
+    async fn add_deck_cards(
+        &self,
+        tenant_id: &str,
+        principal: &Principal,
+        deck_id: &str,
+        saves: Vec<CardSave>,
+    ) -> CoreResult<(u32, Deck)>;
     async fn author_card(
         &self,
         tenant_id: &str,
@@ -48,11 +56,13 @@ pub trait ContentLifecycleRepo: Send + Sync {
         offset: u32,
         limit: u32,
     ) -> CoreResult<Vec<ContentReport>>;
+    /// `query` 只比对卡片上看得见的文字，不区分大小写。
     async fn visible_cards(
         &self,
         tenant_id: &str,
         deck_id: Option<&str>,
         drafts: bool,
+        query: Option<&str>,
         limit: u32,
         offset: u32,
     ) -> CoreResult<Vec<Card>>;

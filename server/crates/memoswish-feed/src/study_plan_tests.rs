@@ -101,8 +101,11 @@ async fn activity_groups_reviews_by_the_learners_calendar_day() {
     assert_eq!(counts(&utc), [0, 1, 1, 0]);
     assert_eq!(utc.streak_days, 2);
     assert_eq!(utc.upcoming.iter().map(|day| day.count).sum::<u32>(), 2);
-    // 往东一小时，23:30 的复习落在当地的今天，中间空出一天。
-    let east = activity(4, 60, None).await.unwrap();
+    // 往东一小时已经过了零点，仍是同一个学习日：熬夜学习不会断开连续天数。
+    let late = activity(4, 60, None).await.unwrap();
+    assert_eq!((counts(&late), late.streak_days), (counts(&utc), 2));
+    // 往东五小时，23:30 的复习落在当地的今天，中间空出一天。
+    let east = activity(4, 300, None).await.unwrap();
     assert_eq!(counts(&east), [0, 1, 0, 1]);
     assert_eq!(east.streak_days, 1);
 
@@ -832,4 +835,72 @@ async fn relearning_a_card_does_not_open_another_place_in_the_daily_portion() {
     let more = study.feed.next_page(&study.p, &query).await.unwrap();
     assert!(more.items.is_empty(), "{:?}", card_ids(&more));
     assert_eq!(more.progress.unwrap().later, Some(4));
+}
+
+/// 往指定卡组加卡片，正反面各一行；`minute` 决定先后。
+async fn add_cards(study: &Study, deck: &str, title: &str, minute: i64, faces: &[(String, String)]) {
+    let deck = Deck { id: deck.into(), title: title.into(), card_count: 0, ..examples::sample_deck() };
+    study.repo.insert_deck(&study.p.tenant_id, &deck).await.unwrap();
+    for (i, (front, back)) in faces.iter().enumerate() {
+        let mut card = examples::sample_card();
+        card.id = format!("{}-{i:03}", deck.id);
+        card.deck_id = deck.id.clone();
+        card.front = CardFace { title: front.clone(), ..Default::default() };
+        card.back = CardFace { title: back.clone(), ..Default::default() };
+        card.created_at = test_now() + Duration::minutes(minute) + Duration::seconds(i as i64);
+        study.repo.insert_card(&study.p.tenant_id, &card).await.unwrap();
+    }
+}
+
+/// 一直学到没有卡片为止，按出现顺序返回标识。
+async fn study_through(study: &Study) -> Vec<String> {
+    let mut order: Vec<String> = Vec::new();
+    let mut page = study.page("study", None).await;
+    while !page.items.is_empty() {
+        order.extend(card_ids(&page).into_iter().map(str::to_owned));
+        for index in 0..page.items.len() {
+            study.answer(&page, index, true).await;
+        }
+        page = study.page("study", Some(&page)).await;
+    }
+    order
+}
+
+#[tokio::test]
+async fn both_directions_of_a_card_start_far_apart() {
+    let study = Study::new(0).await;
+    let faces: Vec<_> = (0..12)
+        .flat_map(|i| [(format!("es{i}"), format!("en{i}")), (format!("en{i}"), format!("es{i}"))])
+        .collect();
+    add_cards(&study, "pairs", "Spanish", 0, &faces).await;
+    set_daily_limit(&study.feed, &study.p, Some(8)).await;
+    // 当天名额之内只学其中一个方向。
+    let first = study_through(&study).await;
+    assert_eq!(first, (0..8).map(|i| format!("pairs-{:03}", i * 2)).collect::<Vec<_>>());
+
+    // 没有上限时全部都能学完，另一个方向排在所有正向之后。
+    set_daily_limit(&study.feed, &study.p, None).await;
+    let rest = study_through(&study).await;
+    assert_eq!(rest.len(), 16);
+    assert_eq!(rest[..4], ["pairs-016", "pairs-018", "pairs-020", "pairs-022"]);
+    assert_eq!(rest.iter().collect::<HashSet<_>>().len(), 16);
+}
+
+#[tokio::test]
+async fn new_cards_take_turns_between_a_few_decks_but_parts_stay_in_order() {
+    let study = Study::new(0).await;
+    let faces = |name: &str| (0..4).map(|i| (format!("{name} {i}"), format!("back {name} {i}"))).collect::<Vec<_>>();
+    add_cards(&study, "a1", "Words (1/2)", 0, &faces("a1")).await;
+    add_cards(&study, "a2", "Words (2/2)", 1, &faces("a2")).await;
+    for (minute, deck) in [(2, "b"), (3, "c"), (4, "d")] {
+        add_cards(&study, deck, deck, minute, &faces(deck)).await;
+    }
+    let order = study_through(&study).await;
+    let decks: Vec<_> = order.iter().map(|id| id.split_once('-').unwrap().0).collect();
+    // 三份内容轮流，第四份等前面的学完；分成两部分的清单先学完第一部分。
+    assert_eq!(decks[..9], ["a1", "b", "c", "a1", "b", "c", "a1", "b", "c"]);
+    let position = |deck: &str| decks.iter().position(|d| *d == deck).unwrap();
+    assert!(position("d") >= 12, "{decks:?}");
+    assert!(decks.iter().rposition(|d| *d == "a1").unwrap() < position("a2"));
+    assert_eq!(order.iter().collect::<HashSet<_>>().len(), 20);
 }

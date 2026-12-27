@@ -1,0 +1,358 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DeckCardsAdd",
+  "description": "往已有卡组里一次添加 1–200 张卡片；正反面都与组内已有卡片相同的跳过，因此原样重试不会重复（2.44）。",
+  "type": "object",
+  "properties": {
+    "cards": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/NewCard"
+      }
+    },
+    "publish": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "required": [
+    "cards"
+  ],
+  "$defs": {
+    "AssetRef": {
+      "description": "二进制资产引用（音频、图片等）。`sha256` 同时作为客户端磁盘缓存键。",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "字节数。",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "key": {
+          "description": "对象存储内部键，例如 `tenants/<tid>/tts/<sha>.wav`。",
+          "type": "string"
+        },
+        "mime": {
+          "description": "MIME 类型，例如 `audio/wav`。",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "内容 SHA-256（小写十六进制）。",
+          "type": "string"
+        },
+        "url": {
+          "description": "可直接下载的 URL；以 `/` 开头时表示相对于服务端 base URL。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "url",
+        "mime",
+        "bytes",
+        "sha256"
+      ]
+    },
+    "CardFace": {
+      "description": "卡片的某一面。",
+      "type": "object",
+      "properties": {
+        "blocks": {
+          "description": "内容块，按顺序渲染。",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ContentBlock"
+          }
+        },
+        "subtitle": {
+          "description": "副标题：发音 / 拼音 / 年代 / 化学式 / 作者等任意短注释。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "主标题（正面通常是要记住的对象或问题；背面可为空）。",
+          "type": "string",
+          "default": ""
+        },
+        "title_lang": {
+          "description": "主标题的独立发音语言。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "title_pronunciation_audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ContentBlock": {
+      "description": "卡面内容块。以 `type` 字段区分；客户端必须容忍未知的 `type`（跳过或降级为纯文本）。",
+      "oneOf": [
+        {
+          "description": "文本，支持轻量 Markdown（粗体、斜体、行内代码、链接）。",
+          "type": "object",
+          "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "description": "代码片段。",
+          "type": "object",
+          "properties": {
+            "highlight_lines": {
+              "description": "需要高亮的行号（从 1 开始）。",
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "language": {
+              "description": "语言标识，例如 `rust`、`python`、`sql`。",
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "code"
+            }
+          },
+          "required": [
+            "type",
+            "language",
+            "source"
+          ]
+        },
+        {
+          "description": "数学 / 化学公式（LaTeX）。",
+          "type": "object",
+          "properties": {
+            "display": {
+              "description": "是否独立成行展示。",
+              "type": "boolean",
+              "default": false
+            },
+            "latex": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "math"
+            }
+          },
+          "required": [
+            "type",
+            "latex"
+          ]
+        },
+        {
+          "description": "图片。",
+          "type": "object",
+          "properties": {
+            "alt": {
+              "description": "替代文本（无障碍 + 图片加载失败时显示）。",
+              "type": "string",
+              "default": ""
+            },
+            "asset": {
+              "$ref": "#/$defs/AssetRef"
+            },
+            "type": {
+              "type": "string",
+              "const": "image"
+            }
+          },
+          "required": [
+            "type",
+            "asset"
+          ]
+        },
+        {
+          "description": "引用 / 名言。",
+          "type": "object",
+          "properties": {
+            "lang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "pronunciation_audio": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "quote"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "description": "列表。",
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "ordered": {
+              "type": "boolean",
+              "default": false
+            },
+            "type": {
+              "type": "string",
+              "const": "list"
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "description": "表格。",
+          "type": "object",
+          "properties": {
+            "header": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "table"
+            }
+          },
+          "required": [
+            "type",
+            "rows"
+          ]
+        },
+        {
+          "description": "外部链接。",
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "link"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "url"
+          ]
+        }
+      ]
+    },
+    "NewCard": {
+      "description": "要添加的一张新卡片，语言跟随卡组。",
+      "type": "object",
+      "properties": {
+        "back": {
+          "$ref": "#/$defs/CardFace"
+        },
+        "front": {
+          "$ref": "#/$defs/CardFace"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "front",
+        "back"
+      ]
+    }
+  }
+}

@@ -2415,7 +2415,12 @@ crate::privacy::privacy_impl!(PostgresRepository, sqlx::Postgres);
 crate::explanations::explanations_impl!(PostgresRepository, sqlx::Postgres, sqlx::postgres::PgRow);
 crate::password_lifecycle::password_lifecycle_impl!(PostgresRepository, sqlx::Postgres);
 crate::diagnostics::diagnostics_impl!(PostgresRepository, sqlx::Postgres);
-crate::content_lifecycle::content_lifecycle_impl!(PostgresRepository, sqlx::Postgres);
+crate::content_lifecycle::content_lifecycle_impl!(
+    PostgresRepository,
+    sqlx::Postgres,
+    crate::library::visible_sql(true),
+    "strpos"
+);
 crate::maintenance::maintenance_impl!(PostgresRepository, sqlx::Postgres);
 
 crate::operational_metrics::operational_impl!(

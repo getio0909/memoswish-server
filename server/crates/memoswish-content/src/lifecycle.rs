@@ -37,6 +37,11 @@ impl ContentService {
         };
         self.repo.author_card(&p.tenant_id, p, &change, report.as_deref()).await
     }
+    /// 返回新添加的张数和更新后的卡组。
+    pub async fn add_cards(&self, p: &Principal, deck: &str, saves: Vec<CardSave>) -> CoreResult<(u32, Deck)> {
+        p.require(Permission::ContentWrite)?;
+        self.repo.add_deck_cards(&p.tenant_id, p, deck, saves).await
+    }
     pub async fn publish_card(&self, p: &Principal, id: &str, command: PublicationCommand) -> CoreResult<Card> {
         p.require(Permission::ContentWrite)?;
         self.repo.author_card(&p.tenant_id, p, &CardMutation::Publication { id: id.into(), command }, None).await
