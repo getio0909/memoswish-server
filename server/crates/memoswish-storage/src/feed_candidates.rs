@@ -168,8 +168,8 @@ macro_rules! feed_candidate_repo {
                 let shift = i32::try_from(offset).map_err(CoreError::internal)? - memoswish_core::learning_controls::DAY_STARTS_AT_MINUTES;
                 let shifted = now + chrono::Duration::minutes(shift.into());
                 let since = shifted.date_naive().and_time(chrono::NaiveTime::MIN).and_utc() - chrono::Duration::minutes(shift.into());
-                // 今天评分的次数不少于总复习次数，说明第一次就在今天；迟到的旧事件不算复习。
-                let mut sql = sqlx::QueryBuilder::<$db>::new("SELECT COUNT(*) FROM (SELECT h.card_id, COUNT(*) AS ratings FROM feedback_events h WHERE h.rating IS NOT NULL AND h.tenant_id=");
+                // 今天评分的次数不少于总复习次数，说明第一次就在今天；迟到的旧事件有评分但不算复习，要排除。
+                let mut sql = sqlx::QueryBuilder::<$db>::new("SELECT COUNT(*) FROM (SELECT h.card_id, COUNT(*) AS ratings FROM feedback_events h WHERE h.rating IS NOT NULL AND COALESCE(CAST(h.application_provenance AS TEXT),'') NOT LIKE '%_not_scheduled%' AND h.tenant_id=");
                 sql.push_bind(tenant_id).push(" AND h.user_id=").push_bind(user_id)
                     .push(" AND h.received_at>=").push_bind(review_since(since)).push(" AND ");
                 review_day_sql(&mut sql, shift);

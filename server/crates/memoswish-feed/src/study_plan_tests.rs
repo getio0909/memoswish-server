@@ -432,6 +432,35 @@ async fn cards_handed_out_from_one_deck_do_not_use_up_the_limit_of_another() {
 }
 
 #[tokio::test]
+async fn late_answers_do_not_make_an_old_card_new_today() {
+    let study = Study::new(2).await;
+    study.overdue(1, *study.time.lock().unwrap() - Duration::days(9)).await;
+    let page = study.page("study", None).await;
+    let index = page.items.iter().position(|item| item.card.id == "card-000").unwrap();
+    study.wait(Duration::minutes(1));
+    study.answer(&page, index, true).await;
+    // 另一台手机后来才传来的三次浏览，都早于刚才的复习，不再计入安排。
+    let now = *study.time.lock().unwrap();
+    let mut batch = examples::sample_feedback_batch();
+    batch.session_id = page.session_id.clone();
+    batch.sent_at = now;
+    batch.events = (0..3)
+        .map(|i| {
+            let mut late = event("card-000", page.items[index].slot, 1_000, 1);
+            late.event_id = format!("late-{i}");
+            late.delivery_id = page.items[index].delivery_id.clone();
+            late.shown_at = now - Duration::seconds(40 - i);
+            late
+        })
+        .collect();
+    let result = study.feed.record_feedback(&study.p, &batch).await.unwrap();
+    assert_eq!(result.accepted, 3, "{result:?}");
+    let memory = study.repo.get_memory(&study.p.tenant_id, &study.p.user_id, "card-000").await.unwrap().unwrap();
+    assert_eq!(memory.reps, 4);
+    assert_eq!(study.feed.learner_preferences(&study.p).await.unwrap().new_cards_today, Some(0));
+}
+
+#[tokio::test]
 async fn new_cards_held_back_by_the_daily_limit_are_next_tomorrow() {
     let study = Study::new(5).await;
     set_daily_limit(&study.feed, &study.p, Some(2)).await;
