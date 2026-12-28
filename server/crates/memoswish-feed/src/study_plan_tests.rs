@@ -434,7 +434,8 @@ async fn cards_handed_out_from_one_deck_do_not_use_up_the_limit_of_another() {
 #[tokio::test]
 async fn late_answers_do_not_make_an_old_card_new_today() {
     let study = Study::new(2).await;
-    study.overdue(1, *study.time.lock().unwrap() - Duration::days(9)).await;
+    let away = *study.time.lock().unwrap() - Duration::days(9);
+    study.overdue(1, away).await;
     let page = study.page("study", None).await;
     let index = page.items.iter().position(|item| item.card.id == "card-000").unwrap();
     study.wait(Duration::minutes(1));
