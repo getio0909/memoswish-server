@@ -44,7 +44,7 @@
       "ecosystem": "cargo",
       "component": {
         "name": "chrono",
-        "version": "0.4.45",
+        "version": "0.4.46",
         "source": "registry+https://github.com/rust-lang/crates.io-index"
       },
       "profiles": [
@@ -73,7 +73,7 @@
       "review": {
         "at": "2026-12-24T10:00:00Z",
         "by": "Dependency maintainer",
-        "evidence": "Rechecked 2026-12-24. RustSec still marks all chrono versions unmaintained (informational) with no patched release and no vulnerable function; chrono 0.4.46 (2026-12-10) does not change this and upstream still marks chrono deprecated. Locked chrono 0.4.45 keeps its 12 direct parents per Cargo metadata (the memoswish crates, schemars and the four SQLx crates); SQLx and schemars pull chrono transitively, so first-party removal alone cannot drop it. Deferred pending an SQLx/schemars path off chrono. The existing 31-day exclusive deadline applies."
+        "evidence": "Rechecked 2026-12-24. RustSec still marks all chrono versions unmaintained (informational) with no patched release and no vulnerable function; chrono 0.4.46 (2026-12-10) does not change this and upstream still marks chrono deprecated. The lock moved from 0.4.45 to 0.4.46 on 2026-12-28 and keeps its 12 direct parents per Cargo metadata (the memoswish crates, schemars and the four SQLx crates); SQLx and schemars pull chrono transitively, so first-party removal alone cannot drop it. Deferred pending an SQLx/schemars path off chrono. The existing 31-day exclusive deadline applies."
       },
       "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0543.html",
       "removal": "Remove Chrono from the all-features/all-targets graph after preserving timestamp contracts and storage compatibility, or remove the exception if RustSec withdraws the advisory.",
@@ -99,14 +99,14 @@
         "BSL-1.0"
       ],
       "owner": "release-maintainers",
-      "reason": "Redis 1.8.3 uses the 0.8 release line of xxhash-rust. The exact locked 0.8.19 and newer releases 0.8.20 and 0.8.21 retain BSL-1.0. Reviewed Boost text is included in the exact inventory; version changes require review.",
+      "reason": "Redis 1.8.5 uses the 0.8 release line of xxhash-rust. The exact locked 0.8.19 and newer releases 0.8.20 and 0.8.21 retain BSL-1.0. Reviewed Boost text is included in the exact inventory; version changes require review.",
       "created_at": "2026-11-11T00:00:00Z",
       "review_by": "2027-01-24",
       "expires_at": "2027-01-24T00:00:00Z",
       "review": {
         "at": "2026-12-24T10:00:00Z",
         "by": "Dependency maintainer",
-        "evidence": "Rechecked 2026-12-24. redis 1.8.3 is still the sole locked parent and keeps a non-optional xxhash-rust ^0.8 edge; 0.8.20/0.8.21 and redis 1.8.4/1.8.5 retain BSL-1.0, so no license change exists on the 0.8 line. Locked xxhash-rust stays 0.8.19 with its reviewed BSL-1.0 LICENSE (SHA-256 c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566). redis_limiter.rs uses Redis Lua Script and SHA-256 keys and never calls redis' XXH3 value digest. The allowlist still excludes BSL-1.0."
+        "evidence": "Rechecked 2026-12-24. redis is still the sole locked parent (1.8.5 since 2026-12-28) and keeps a non-optional xxhash-rust ^0.8 edge; 0.8.20/0.8.21 and redis 1.8.4/1.8.5 retain BSL-1.0, so no license change exists on the 0.8 line. Locked xxhash-rust stays 0.8.19 with its reviewed BSL-1.0 LICENSE (SHA-256 c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566). redis_limiter.rs uses Redis Lua Script and SHA-256 keys and never calls redis' XXH3 value digest. The allowlist still excludes BSL-1.0."
       },
       "upstream": "https://github.com/DoumanAsh/xxhash-rust",
       "removal": "Remove dependency or approve license globally after review",
