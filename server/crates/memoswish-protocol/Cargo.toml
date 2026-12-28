@@ -20,4 +20,4 @@ workspace = true
 
 [dev-dependencies]
 # 仅用于离线递归契约验证，关闭网络及文件解析默认特性。
-jsonschema = { version = "=0.60.2", default-features = false }
+jsonschema = { version = "=0.67.0", default-features = false }

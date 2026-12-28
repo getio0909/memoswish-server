@@ -236,6 +236,7 @@
         }
       },
       "delivery_id": "dlv_example_1",
+      "lapses": 2,
       "reason": "due",
       "retrievability": 0.8199999928474426,
       "slot": 1

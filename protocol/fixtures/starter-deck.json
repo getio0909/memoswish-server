@@ -1,6 +1,8 @@
 {
   "attribution": "Memoswish contributors",
+  "card_count": 3,
   "description": "学习方法",
+  "explained_in": "zh-CN",
   "id": "learning-basics-v1",
   "rights": "Apache-2.0",
   "title": "从三张卡开始"

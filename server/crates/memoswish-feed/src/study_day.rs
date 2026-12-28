@@ -6,6 +6,24 @@ use memoswish_core::{CoreResult, repo::MemoryState};
 
 const DAY_MS: i64 = 86_400_000;
 
+/// 间隔（天）在前后浮动的范围内按 `key` 选一天。范围与 Anki 相同：间隔越长，浮动的天数越多，比例越小。
+///
+/// 两天的间隔只会推后一天，否则第一次学的一整批总在同一天回来；一天的间隔不变。
+fn spread(interval: f64, key: u64) -> i64 {
+    let days = interval.round().max(1.0);
+    let (first, last) = if days < 2.0 {
+        (days, days)
+    } else if days < 3.0 {
+        (days, days + 1.0)
+    } else {
+        let part = |from: f64, to: f64, share: f64| (interval.min(to) - from).max(0.0) * share;
+        let delta = 1.0 + part(2.5, 7.0, 0.15) + part(7.0, 20.0, 0.1) + part(20.0, f64::INFINITY, 0.05);
+        ((interval - delta).round().max(2.0), (interval + delta).round())
+    };
+    let choices = (last - first) as u64 + 1;
+    first as i64 + (key % choices) as i64
+}
+
 /// 学习者相对 UTC 的分钟数；旧客户端不提供时，到期精确到时刻。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StudyDay(Option<i64>);
@@ -26,10 +44,12 @@ impl StudyDay {
     }
 
     /// 间隔取整到天且至少一天；不论几点复习，都从到期那天的开始算起。
-    pub(crate) fn due(self, last_review: Option<DateTime<Utc>>, exact: DateTime<Utc>) -> DateTime<Utc> {
+    ///
+    /// 同一天学的卡片按 `key` 错开几天到期，不会一直挤在同一天。
+    pub(crate) fn due(self, last_review: Option<DateTime<Utc>>, exact: DateTime<Utc>, key: u64) -> DateTime<Utc> {
         let (Some(offset), Some(last)) = (self.0, last_review) else { return exact };
-        let days = ((exact - last).num_milliseconds() as f64 / DAY_MS as f64).round().max(1.0);
-        Self::start(offset, Self::number(offset, last).saturating_add(days as i64)).unwrap_or(exact)
+        let days = spread((exact - last).num_milliseconds() as f64 / DAY_MS as f64, key);
+        Self::start(offset, Self::number(offset, last).saturating_add(days)).unwrap_or(exact)
     }
 
     /// 下一个学习日的开始。
@@ -79,14 +99,33 @@ mod tests {
             ("2026-12-01T16:00:00Z", "2026-12-01T21:00:00Z", "2026-12-02T12:00:00Z"),
             ("2026-12-02T09:00:00Z", "2026-12-02T14:00:00Z", "2026-12-02T12:00:00Z"),
         ] {
-            assert_eq!(day.due(Some(at(reviewed)), at(exact)), at(due), "reviewed {reviewed}");
+            assert_eq!(day.due(Some(at(reviewed)), at(exact), 0), at(due), "reviewed {reviewed}");
         }
         let exact = at("2026-12-03T23:12:00Z");
-        assert_eq!(StudyDay::default().due(Some(at("2026-12-01T16:00:00Z")), exact), exact);
-        assert_eq!(day.due(None, exact), exact);
+        assert_eq!(StudyDay::default().due(Some(at("2026-12-01T16:00:00Z")), exact, 1), exact);
+        assert_eq!(day.due(None, exact, 1), exact);
         assert_eq!(day.next(at("2026-12-01T16:00:00Z")), Some(at("2026-12-02T12:00:00Z")));
         assert_eq!(StudyDay::default().next(exact), None);
         assert!(StudyDay::new(Some(841)).is_err());
+    }
+
+    #[test]
+    fn longer_intervals_spread_over_more_days() {
+        for (interval, first, last) in [
+            (0.3, 1, 1),
+            (1.4, 1, 1),
+            (1.6, 2, 3),
+            (2.3, 2, 3),
+            (3.0, 2, 4),
+            (11.0, 9, 13),
+            (46.0, 42, 50),
+            (163.0, 153, 173),
+        ] {
+            let days: std::collections::BTreeSet<_> = (0..1000).map(|key| spread(interval, key)).collect();
+            assert_eq!(days, (first..=last).collect(), "interval {interval}");
+        }
+        // 异常长的间隔也不会溢出。
+        assert!(spread(36_500.0, u64::MAX) > 30_000);
     }
 
     #[test]

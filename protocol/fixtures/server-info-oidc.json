@@ -22,10 +22,10 @@
     }
   ],
   "opaque_sessions": true,
-  "protocol_version": "2.44.0",
+  "protocol_version": "2.45.0",
   "registration_open": true,
   "tts_engines": [
     "placeholder"
   ],
-  "version": "1.8.0"
+  "version": "1.9.0"
 }

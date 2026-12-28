@@ -173,7 +173,12 @@ pub(crate) fn due_at(memory: &MemoryState, fsrs: &Fsrs, day: StudyDay) -> Option
         .last_review
         .zip(Duration::try_milliseconds((days * 86_400_000.0).ceil() as i64))
         .and_then(|(last, rest)| last.checked_add_signed(rest));
-    memory.due.into_iter().chain(faded).min().map(|exact| day.due(memory.last_review, exact))
+    memory.due.into_iter().chain(faded).min().map(|exact| day.due(memory.last_review, exact, spread_key(memory)))
+}
+
+/// 同一次复习的结果固定，下一次复习换一个位置。
+fn spread_key(memory: &MemoryState) -> u64 {
+    SplitMix64::from_parts(&memory.card_id, memory.reps.into()).next_u64()
 }
 
 /// 按记忆模型判断是否到期。学习者提高目标保持率后，低于新目标的卡片也算到期。
@@ -280,13 +285,14 @@ fn card_assets(card: &Card) -> Vec<AssetRef> {
 
 // 一次预算覆盖 CAS、数据库可重试冲突及重新计算，不引入第二层重试或计时器。
 const TRANSACTION_ATTEMPTS: usize = 8;
-const LEGACY_ISSUED_POLICY_VERSIONS: [&str; 4] = [
+const LEGACY_ISSUED_POLICY_VERSIONS: [&str; 5] = [
     "delivery-v1-fsrs6.6.2-adapter2-signals1-chronology1-days1-feed1",
     "delivery-v1-fsrs6.6.2-adapter2-signals1-chronology1-days1-feed2",
     "delivery-v1-fsrs6.6.2-adapter2-signals2-chronology1-days1-feed3",
     "delivery-v1-fsrs6.6.2-adapter2-signals3-chronology1-days1-feed3",
+    "delivery-v1-fsrs6.6.2-adapter2-signals4-chronology1-days2-feed3",
 ];
-const ISSUED_POLICY_VERSION: &str = "delivery-v1-fsrs6.6.2-adapter2-signals4-chronology1-days2-feed3";
+const ISSUED_POLICY_VERSION: &str = "delivery-v1-fsrs6.6.2-adapter2-signals5-chronology1-days2-feed3";
 
 /// 投递签发时的信号规则版本；没有投递记录的曝光按现行规则解释。
 fn signal_rules(policy_version: Option<&str>) -> u8 {
@@ -294,7 +300,8 @@ fn signal_rules(policy_version: Option<&str>) -> u8 {
         Some(version) if version.contains("-signals1-") => 1,
         Some(version) if version.contains("-signals2-") => 2,
         Some(version) if version.contains("-signals3-") => 3,
-        _ => 4,
+        Some(version) if version.contains("-signals4-") => 4,
+        _ => 5,
     }
 }
 
@@ -491,8 +498,7 @@ impl FeedService {
                 session.updated_at = now;
                 (self.feed_page(&session, vec![], now), session, 0)
             } else if q.is_study() {
-                let (page, session) =
-                    effective.study_page(p, q, state.session.clone(), state.new_card_allowance, now).await?;
+                let (page, session) = effective.study_page(p, q, &state, now).await?;
                 let issued = page.items.len();
                 (page, session, issued)
             } else {
@@ -671,6 +677,7 @@ impl FeedService {
                 card: card.clone(),
                 community_report_target: None,
                 retrievability: memory.get(&card.id).map(|m| self.retrievability(m, now) as f32),
+                lapses: memory.get(&card.id).map(|m| m.lapses).filter(|lapses| *lapses > 0),
             });
             session.next_slot += 1;
             session.recent_card_ids.push(card.id.clone());
@@ -827,6 +834,7 @@ impl FeedService {
             let interpreted = match rules {
                 1 => signals.interpret_v1(e),
                 2 | 3 => signals.interpret_v3(e),
+                4 => signals.interpret_v4(e),
                 _ => signals.interpret(e),
             };
             let applied = retry_learning(|| async {

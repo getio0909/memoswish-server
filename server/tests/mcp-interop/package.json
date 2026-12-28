@@ -6,9 +6,9 @@
     "test": "node run-tests.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/client": "2.4.0"
+    "@modelcontextprotocol/client": "2.6.0"
   },
   "devDependencies": {
-    "@modelcontextprotocol/inspector": "2.17.0"
+    "@modelcontextprotocol/inspector": "2.20.0"
   }
 }

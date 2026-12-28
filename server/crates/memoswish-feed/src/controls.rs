@@ -7,10 +7,17 @@ use memoswish_core::{CoreResult, Principal};
 use memoswish_protocol::*;
 impl FeedService {
     pub async fn learner_preferences(&self, p: &Principal) -> CoreResult<LearnerPreferences> {
-        self.repo.learner_preferences(&p.tenant_id, p, self.cfg.desired_retention).await
+        let preferences = self.repo.learner_preferences(&p.tenant_id, p, self.cfg.desired_retention).await?;
+        self.with_studied_today(p, preferences).await
     }
     pub async fn set_retention(&self, p: &Principal, command: &RetentionCommand) -> CoreResult<LearnerPreferences> {
-        self.repo.set_retention(&p.tenant_id, p, command, self.cfg.desired_retention).await
+        let preferences = self.repo.set_retention(&p.tenant_id, p, command, self.cfg.desired_retention).await?;
+        self.with_studied_today(p, preferences).await
+    }
+    /// 存储层只知道今天发出了多少新卡；学习者关心的是今天学了多少。
+    async fn with_studied_today(&self, p: &Principal, saved: LearnerPreferences) -> CoreResult<LearnerPreferences> {
+        let studied = self.repo.new_cards_studied(&p.tenant_id, &p.user_id, self.now(), None).await?;
+        Ok(LearnerPreferences { new_cards_today: Some(studied), ..saved })
     }
     pub async fn card_control(&self, p: &Principal, card: &str) -> CoreResult<LearnerCardControl> {
         self.repo.card_control(&p.tenant_id, p, card).await

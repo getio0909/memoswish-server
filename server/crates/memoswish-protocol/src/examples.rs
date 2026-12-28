@@ -259,6 +259,7 @@ pub fn sample_feed_page() -> FeedPage {
                 card: card.clone(),
                 community_report_target: None,
                 retrievability: None,
+                lapses: None,
             },
             FeedItem {
                 delivery_id: Some("dlv_example_1".into()),
@@ -267,6 +268,7 @@ pub fn sample_feed_page() -> FeedPage {
                 card: code.clone(),
                 community_report_target: None,
                 retrievability: Some(0.82),
+                lapses: Some(2),
             },
         ],
         next_cursor: "s:2".into(),
@@ -681,6 +683,8 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 description: "学习方法".into(),
                 attribution: "Memoswish contributors".into(),
                 rights: "Apache-2.0".into(),
+                explained_in: Some("zh-CN".into()),
+                card_count: Some(3),
             }),
         ),
         (

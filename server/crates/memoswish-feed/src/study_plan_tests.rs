@@ -34,12 +34,12 @@ async fn daily_limit_caps_cards_that_were_never_shown() {
     set_daily_limit(&feed, &p, Some(3)).await;
     let first = page("three").await;
     assert_eq!(first.len(), 3);
-    assert_eq!(feed.learner_preferences(&p).await.unwrap().new_cards_today, Some(3));
+    // 只发出、还没学过的不算今天学的新卡。
+    assert_eq!(feed.learner_preferences(&p).await.unwrap().new_cards_today, Some(0));
     // 名额用完后仍可继续学已经出现过的新卡，但不再引入其他新卡。
     let second = page("again").await;
     assert!(!second.is_empty());
     assert!(second.is_subset(&first));
-    assert_eq!(feed.learner_preferences(&p).await.unwrap().new_cards_today, Some(3));
     // 预览展示完整候选，不受上限影响，也不占用名额。
     let preview = feed.preview(&p, &FeedQuery { limit: Some(10), ..Default::default() }).await.unwrap();
     assert_eq!(preview.items.len(), 4);
@@ -49,12 +49,13 @@ async fn daily_limit_caps_cards_that_were_never_shown() {
     let mut batch = examples::sample_feedback_batch();
     batch.events = first.iter().enumerate().map(|(slot, id)| event(id, slot as u64, 4_000, 1)).collect();
     assert_eq!(feed.record_feedback(&p, &batch).await.unwrap().accepted, 3);
-    set_daily_limit(&feed, &p, Some(5)).await;
+    let raised = set_daily_limit(&feed, &p, Some(5)).await;
+    assert_eq!(raised.new_cards_today, Some(3));
     let raised = page("raised").await;
     assert_eq!(raised.difference(&first).count(), 2);
 
     let unlimited = set_daily_limit(&feed, &p, None).await;
-    assert_eq!((unlimited.new_cards_per_day, unlimited.new_cards_today), (None, Some(5)));
+    assert_eq!((unlimited.new_cards_per_day, unlimited.new_cards_today), (None, Some(3)));
     assert!(page("unlimited").await.difference(&first).count() > 2);
 }
 
@@ -402,6 +403,55 @@ async fn a_study_session_ends_and_brings_back_what_was_forgotten() {
 }
 
 #[tokio::test]
+async fn cards_handed_out_from_one_deck_do_not_use_up_the_limit_of_another() {
+    let study = Study::new(6).await;
+    let other = Deck { id: "other-deck".into(), card_count: 0, ..examples::sample_deck() };
+    study.repo.insert_deck(&study.p.tenant_id, &other).await.unwrap();
+    for i in 0..6 {
+        let mut card = examples::sample_card();
+        card.id = format!("other-{i}");
+        card.deck_id = other.id.clone();
+        study.repo.insert_card(&study.p.tenant_id, &card).await.unwrap();
+    }
+    set_daily_limit(&study.feed, &study.p, Some(4)).await;
+    // 打开后没学就换到另一个卡组：今天仍能学满四张，一张不多。
+    assert_eq!(study.page("study", None).await.items.len(), 4);
+    let query = FeedQuery {
+        mode: Some("study".into()),
+        deck_id: Some(other.id.clone()),
+        limit: Some(10),
+        ..Default::default()
+    };
+    let page = study.feed.next_page(&study.p, &query).await.unwrap();
+    assert_eq!(page.items.len(), 4);
+    for index in 0..4 {
+        study.answer(&page, index, true).await;
+    }
+    assert!(study.page("study", None).await.items.is_empty());
+    assert_eq!(study.feed.learner_preferences(&study.p).await.unwrap().new_cards_today, Some(4));
+}
+
+#[tokio::test]
+async fn new_cards_held_back_by_the_daily_limit_are_next_tomorrow() {
+    let study = Study::new(5).await;
+    set_daily_limit(&study.feed, &study.p, Some(2)).await;
+    let first = study.page("study", None).await;
+    assert_eq!(first.items.len(), 2);
+    study.answer(&first, 0, true).await;
+    study.answer(&first, 1, true).await;
+    let done = study.page("study", None).await;
+    assert!(done.items.is_empty());
+    // 学过的两张几天后才到期，剩下的新卡明天就能学。
+    let next = done.progress.unwrap().next_due_at.unwrap();
+    let now = *study.time.lock().unwrap();
+    assert!(next > now && next <= now + Duration::days(1), "{next}");
+    // 选了不学新卡时，不说明天有新卡。
+    set_daily_limit(&study.feed, &study.p, Some(0)).await;
+    let none = study.page("study", None).await.progress.unwrap().next_due_at.unwrap();
+    assert!(none > next);
+}
+
+#[tokio::test]
 async fn a_new_card_swiped_past_quickly_comes_back_the_next_day() {
     let study = Study::new(2).await;
     let quick = Duration::milliseconds(800);
@@ -609,22 +659,22 @@ fn on_the_west_coast(mode: &str, request: &str) -> FeedQuery {
 async fn cards_due_later_today_are_studied_together_and_stay_done() {
     let west = crate::StudyDay::new(Some(-480)).unwrap();
     let study = Study::new(3).await;
-    // 当地 11 月 7 日早上 8 点。三张卡片前天复习过，间隔两天，排定的时刻都在今天晚上。
+    // 当地 11 月 7 日早上 8 点。三张卡片昨天复习过，间隔一天，排定的时刻都在今天晚上。
     study.wait(Duration::hours(4));
     let now = *study.time.lock().unwrap();
     for index in 0..3 {
-        let reviewed = now - Duration::days(2) + Duration::hours(12);
+        let reviewed = now - Duration::hours(12);
         let memory = MemoryState {
             tenant_id: study.p.tenant_id.clone(),
             user_id: study.p.user_id.clone(),
             card_id: format!("card-{index:03}"),
-            stability: 2.0,
+            stability: 1.0,
             difficulty: 5.0,
             reps: 1,
             lapses: 0,
             exposures: 1,
             last_review: Some(reviewed),
-            due: Some(reviewed + Duration::days(2)),
+            due: Some(reviewed + Duration::days(1)),
             starred: false,
             last_rating: Some(3),
         };
@@ -642,12 +692,12 @@ async fn cards_due_later_today_are_studied_together_and_stay_done() {
     for index in 0..3 {
         study.answer(&page, index, true).await;
     }
-    // 隔了两个学习日，按两天计算，而不是不足 24 小时的 1 天。
+    // 隔了一个学习日，按一天计算，而不是不足 24 小时的 0 天。
     let memory = study.repo.get_memory(&study.p.tenant_id, &study.p.user_id, "card-000").await.unwrap().unwrap();
     let expected = study
         .feed
         .fsrs
-        .review(Some(Memory { stability: 2.0, difficulty: 5.0 }), 2.0, Rating::Good)
+        .review(Some(Memory { stability: 1.0, difficulty: 5.0 }), 1.0, Rating::Good)
         .unwrap();
     assert!((memory.stability - expected.memory.stability).abs() < 1e-9);
     // 当天不再冒出新的到期卡片，下次复习从某个学习日的凌晨 4 点开始。
@@ -714,7 +764,7 @@ async fn a_long_read_counts_once_and_the_card_does_not_return() {
     assert_eq!(study.feed.record_feedback(&study.p, &batch).await.unwrap().accepted, 1);
     let memory = study.repo.get_memory(&study.p.tenant_id, &study.p.user_id, &item.card.id).await.unwrap().unwrap();
     // 朗读自动循环不代表收藏。
-    assert_eq!((memory.reps, memory.last_rating, memory.starred), (1, Some(2), false));
+    assert_eq!((memory.reps, memory.last_rating, memory.starred), (1, Some(3), false));
     assert!(study.page("study", Some(&page)).await.items.is_empty());
 }
 
@@ -903,4 +953,80 @@ async fn new_cards_take_turns_between_a_few_decks_but_parts_stay_in_order() {
     assert!(position("d") >= 12, "{decks:?}");
     assert!(decks.iter().rposition(|d| *d == "a1").unwrap() < position("a2"));
     assert_eq!(order.iter().collect::<HashSet<_>>().len(), 20);
+}
+
+#[tokio::test]
+async fn cards_left_over_from_yesterday_are_part_of_todays_new_cards() {
+    let study = Study::new(10).await;
+    set_daily_limit(&study.feed, &study.p, Some(3)).await;
+    let today = async || study.feed.learner_preferences(&study.p).await.unwrap().new_cards_today;
+    let page = study.page("study", None).await;
+    assert_eq!((page.items.len(), progress(&page).1), (3, 0));
+    study.answer(&page, 0, true).await;
+    assert_eq!(today().await, Some(1));
+    // 另开一次学习：已经发出还没学的两张仍能学，不再多给。
+    let rest = study.page("study", None).await;
+    assert_eq!(card_ids(&rest), card_ids(&page)[1..]);
+
+    // 第二天只想学一张：昨天剩下的也占名额，不会叠加上去。
+    study.wait(Duration::days(1));
+    assert_eq!(set_daily_limit(&study.feed, &study.p, Some(1)).await.new_cards_today, Some(0));
+    let next_day = study.page("study", None).await;
+    assert_eq!((card_ids(&next_day), progress(&next_day).1), (card_ids(&page)[1..2].to_vec(), 0));
+    study.answer(&next_day, 0, true).await;
+    assert_eq!(today().await, Some(1));
+    assert!(study.page("study", None).await.items.is_empty());
+}
+
+#[tokio::test]
+async fn cards_learned_together_come_back_on_different_days() {
+    let study = Study::new(24).await;
+    let through = async |day: usize| {
+        let mut studied = 0;
+        for page in 0.. {
+            let query = on_the_west_coast("study", &format!("{day}-{page}"));
+            let page = study.feed.next_page(&study.p, &query).await.unwrap();
+            if page.items.is_empty() {
+                break;
+            }
+            for index in 0..page.items.len() {
+                study.answer(&page, index, true).await;
+            }
+            studied += page.items.len();
+        }
+        studied
+    };
+    let mut days = Vec::new();
+    for day in 0..24 {
+        *study.time.lock().unwrap() = test_now() + Duration::days(day as i64);
+        // 预告的数量与当天实际出现的一致，学完当天不再冒出新的到期卡片。
+        let ask = LearningActivityQuery { days: Some(1), utc_offset_minutes: Some(-480), deck_id: None };
+        let expected = study.feed.learning_activity(&study.p, &ask).await.unwrap().upcoming[0].count as usize;
+        let studied = through(day).await;
+        assert!(day == 0 || studied == expected, "day {day}: {studied} studied, {expected} expected");
+        days.push(studied);
+    }
+    // 第一次复习分在两天，第二次分在更多天；以前每次都是 24 张一起回来。
+    assert_eq!((days[0], days[1], days[2] + days[3]), (24, 0, 24), "{days:?}");
+    assert!(days[2].max(days[3]) <= 18, "{days:?}");
+    let second = &days[4..];
+    assert_eq!(second.iter().sum::<usize>(), 24, "{days:?}");
+    assert!(second.iter().filter(|count| **count > 0).count() >= 5, "{days:?}");
+    assert!(second.iter().all(|count| *count <= 10), "{days:?}");
+}
+
+#[tokio::test]
+async fn cards_forgotten_before_say_how_often() {
+    let study = Study::new(1).await;
+    let page = study.page("study", None).await;
+    assert_eq!(page.items[0].lapses, None);
+    study.answer(&page, 0, true).await;
+    for times in 1..=2 {
+        study.wait(Duration::days(30));
+        let page = study.page("study", None).await;
+        study.answer(&page, 0, false).await;
+        let again = study.page("study", None).await;
+        assert_eq!(again.items[0].lapses, Some(times));
+        study.answer(&again, 0, true).await;
+    }
 }
