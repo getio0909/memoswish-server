@@ -2194,7 +2194,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "memoswish-application"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2218,7 +2218,7 @@ dependencies = [
 
 [[package]]
 name = "memoswish-auth"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2245,7 +2245,7 @@ dependencies = [
 
 [[package]]
 name = "memoswish-content"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2270,7 +2270,7 @@ dependencies = [
 
 [[package]]
 name = "memoswish-core"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2289,7 +2289,7 @@ dependencies = [
 
 [[package]]
 name = "memoswish-feed"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "chrono",
  "fsrs",
@@ -2316,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "memoswish-mcp"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2346,7 +2346,7 @@ dependencies = [
 
 [[package]]
 name = "memoswish-media"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2368,7 +2368,7 @@ dependencies = [
 
 [[package]]
 name = "memoswish-protocol"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "chrono",
  "jsonschema",
@@ -2379,7 +2379,7 @@ dependencies = [
 
 [[package]]
 name = "memoswish-storage"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "aho-corasick",
  "async-trait",
@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "memoswishd"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
