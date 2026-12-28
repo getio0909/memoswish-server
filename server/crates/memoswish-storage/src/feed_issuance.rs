@@ -251,8 +251,9 @@ macro_rules! feed_issuance_impl {
                 let sequence = preferences.as_ref().map_or(0, |r| r.get::<i64,_>("issuance_seq"));
                 state.controls_epoch = preferences.as_ref().map_or(0, |r| r.get("epoch"));
                 state.desired_retention = preferences.as_ref().and_then(|r| r.get("desired_retention"));
-                // 计数按学习者本地日期重置；没有上限时也持续计数，当天中途设置上限立即生效。
-                let today = memoswish_core::learning_controls::local_day(now, preferences.as_ref().map_or(0, |r| r.get("utc_offset_minutes")));
+                // 计数按学习者本地学习日重置；没有上限时也持续计数，当天中途设置上限立即生效。时区以手机这次报告的为准，旅行和夏令时随之更新。
+                let offset = q.utc_offset_minutes.map(i64::from).or_else(|| preferences.as_ref().map(|r| r.get("utc_offset_minutes"))).unwrap_or(0);
+                let today = memoswish_core::learning_controls::study_day(now, offset);
                 let issued_today = preferences.as_ref().filter(|r| r.get::<i64,_>("new_cards_day") == today).map_or(0, |r| r.get::<i64,_>("new_cards_issued"));
                 state.new_card_allowance = preferences.as_ref().and_then(|r| r.get::<Option<i64>,_>("new_cards_per_day"))
                     .map(|limit| u32::try_from((limit - issued_today).max(0)).unwrap_or(0));
@@ -302,8 +303,8 @@ macro_rules! feed_issuance_impl {
                         .bind(&q.request_id).bind(&context).bind(now + SESSION_LIFETIME_MS).execute(&mut *tx).await.map_err(db_error)?;
                 }
                 let sequence = sequence.checked_add(i64::from(!candidate.page.items.is_empty())).ok_or_else(|| CoreError::Conflict("issuance sequence exhausted".into()))?;
-                sqlx::query("INSERT INTO learner_preferences(tenant_id,user_id,epoch,issuance_seq,new_cards_day,new_cards_issued) VALUES($1,$2,1,$3,$4,$5) ON CONFLICT(tenant_id,user_id) DO UPDATE SET epoch=learner_preferences.epoch+1,issuance_seq=excluded.issuance_seq,new_cards_day=excluded.new_cards_day,new_cards_issued=excluded.new_cards_issued")
-                    .bind(&p.tenant_id).bind(&p.user_id).bind(sequence).bind(today).bind(issued_today + introduced).execute(&mut *tx).await.map_err(db_error)?;
+                sqlx::query("INSERT INTO learner_preferences(tenant_id,user_id,epoch,issuance_seq,new_cards_day,new_cards_issued,utc_offset_minutes) VALUES($1,$2,1,$3,$4,$5,$6) ON CONFLICT(tenant_id,user_id) DO UPDATE SET epoch=learner_preferences.epoch+1,issuance_seq=excluded.issuance_seq,new_cards_day=excluded.new_cards_day,new_cards_issued=excluded.new_cards_issued,utc_offset_minutes=excluded.utc_offset_minutes")
+                    .bind(&p.tenant_id).bind(&p.user_id).bind(sequence).bind(today).bind(issued_today + introduced).bind(offset).execute(&mut *tx).await.map_err(db_error)?;
                 for item in &candidate.page.items {
                     sqlx::query("INSERT INTO learner_card_controls(tenant_id,user_id,card_id,last_issued_seq) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,user_id,card_id) DO UPDATE SET last_issued_seq=excluded.last_issued_seq")
                         .bind(&p.tenant_id).bind(&p.user_id).bind(&item.card.id).bind(sequence).execute(&mut *tx).await.map_err(db_error)?;

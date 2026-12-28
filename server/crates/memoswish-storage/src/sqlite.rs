@@ -2089,7 +2089,12 @@ crate::privacy::privacy_impl!(SqliteRepository, sqlx::Sqlite);
 crate::explanations::explanations_impl!(SqliteRepository, sqlx::Sqlite, sqlx::sqlite::SqliteRow);
 crate::password_lifecycle::password_lifecycle_impl!(SqliteRepository, sqlx::Sqlite);
 crate::diagnostics::diagnostics_impl!(SqliteRepository, sqlx::Sqlite);
-crate::content_lifecycle::content_lifecycle_impl!(SqliteRepository, sqlx::Sqlite);
+crate::content_lifecycle::content_lifecycle_impl!(
+    SqliteRepository,
+    sqlx::Sqlite,
+    crate::library::visible_sql(false),
+    "instr"
+);
 crate::maintenance::maintenance_impl!(SqliteRepository, sqlx::Sqlite);
 
 crate::operational_metrics::operational_impl!(

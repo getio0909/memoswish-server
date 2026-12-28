@@ -27,9 +27,12 @@ pub fn validate_daily_limit(command: &RetentionCommand) -> CoreResult<()> {
     command.utc_offset_minutes.map_or(Ok(()), validate_utc_offset)
 }
 
-/// 学习者本地日期的序号，从 1970-01-01 起按天递增。
-pub fn local_day(now_ms: i64, utc_offset_minutes: i64) -> i64 {
-    (now_ms + utc_offset_minutes * 60_000).div_euclid(86_400_000)
+/// 凌晨 4 点换日，深夜学习仍算前一天。到期、每日名额、连续天数和统计都用这一条。
+pub const DAY_STARTS_AT_MINUTES: i32 = 4 * 60;
+
+/// 学习者本地学习日的序号，从 1970-01-01 起按天递增。
+pub fn study_day(now_ms: i64, utc_offset_minutes: i64) -> i64 {
+    (now_ms + (utc_offset_minutes - i64::from(DAY_STARTS_AT_MINUTES)) * 60_000).div_euclid(86_400_000)
 }
 
 #[async_trait]
@@ -74,13 +77,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_day_changes_at_the_learners_midnight() {
-        let noon_utc = 20_446 * 86_400_000 + 12 * 3_600_000;
-        assert_eq!(local_day(noon_utc, 0), 20_446);
-        assert_eq!(local_day(noon_utc, 12 * 60), 20_447);
-        assert_eq!(local_day(noon_utc, 12 * 60 - 1), 20_446);
-        assert_eq!(local_day(noon_utc, -13 * 60), 20_445);
-        assert_eq!(local_day(-1, 0), -1);
+    fn study_day_changes_at_four_in_the_learners_morning() {
+        let four_utc = 20_446 * 86_400_000 + 4 * 3_600_000;
+        assert_eq!(study_day(four_utc, 0), 20_446);
+        assert_eq!(study_day(four_utc - 1, 0), 20_445);
+        assert_eq!(study_day(four_utc, -1), 20_445);
+        assert_eq!(study_day(four_utc, 24 * 60 - 1), 20_446);
+        assert_eq!(study_day(-1, 0), -1);
     }
 
     #[test]

@@ -611,19 +611,22 @@ async fn delete_deck(State(st): State<AppState>, Auth(p): Auth, Path(deck_id): P
 }
 
 #[derive(Deserialize)]
-struct Page {
+struct DeckCardsQuery {
     limit: Option<u32>,
     offset: Option<u32>,
+    /// 只列出文字里含有它的卡片（2.44）。
+    query: Option<String>,
 }
 
 async fn deck_cards(
     State(st): State<AppState>,
     Auth(p): Auth,
     Path(deck_id): Path<String>,
-    Query(pg): Query<Page>,
+    Query(q): Query<DeckCardsQuery>,
 ) -> ApiResult<impl IntoResponse> {
     st.services.get_deck(&p, &deck_id).await?;
-    Ok(Json(st.services.list_cards(&p, Some(&deck_id), pg.limit.unwrap_or(200), pg.offset.unwrap_or(0)).await?))
+    let (limit, offset) = (q.limit.unwrap_or(200), q.offset.unwrap_or(0));
+    Ok(Json(st.services.find_cards(&p, Some(&deck_id), q.query.as_deref(), limit, offset).await?))
 }
 
 async fn get_card(

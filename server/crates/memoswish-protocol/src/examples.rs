@@ -683,6 +683,18 @@ pub fn all_fixtures() -> Vec<(&'static str, serde_json::Value)> {
                 rights: "Apache-2.0".into(),
             }),
         ),
+        (
+            "deck-cards-add",
+            v(DeckCardsAdd {
+                cards: vec![NewCard {
+                    front: CardFace { title: "der Apfel".into(), ..Default::default() },
+                    back: CardFace { title: "apple".into(), ..Default::default() },
+                    tags: vec![],
+                }],
+                publish: true,
+            }),
+        ),
+        ("deck-cards-added", v(DeckCardsAdded { added: 1, skipped: 2, deck: sample_deck() })),
         ("starter-install", v(StarterInstall { idempotency_key: "install-example".into() })),
         (
             "content-import",

@@ -13,6 +13,45 @@ impl Services {
             .await
             .map(|c| render_card(c, "content"))
     }
+    /// 往已有卡组里添加一批卡片；组内已有的跳过，但仍计入当次的写入额度。
+    pub async fn add_deck_cards(&self, p: &Principal, deck: &str, input: DeckCardsAdd) -> CoreResult<DeckCardsAdded> {
+        p.require(memoswish_core::Permission::ContentWrite)?;
+        let requested = input.cards.len();
+        if !(1..=200).contains(&requested) {
+            return Err(memoswish_core::CoreError::invalid("add 1..=200 cards at a time"));
+        }
+        let saves: Vec<_> = input
+            .cards
+            .into_iter()
+            .map(|card| CardSave {
+                card: CardDraft {
+                    id: None,
+                    expected_revision: None,
+                    deck_id: deck.into(),
+                    template: None,
+                    language: None,
+                    front: card.front,
+                    back: card.back,
+                    tags: card.tags,
+                    attributes: Default::default(),
+                    ducking: None,
+                    visual: None,
+                },
+                publish: input.publish,
+                provenance: Some(ContentProvenance { method: "manual".into(), ..Default::default() }),
+                report_id: None,
+            })
+            .collect();
+        for save in &saves {
+            memoswish_core::content_lifecycle::validate_save(save)?;
+            self.validate_pronunciation_drafts(p, std::slice::from_ref(&save.card)).await?;
+        }
+        let (content, owner, deck) = (self.content.clone(), p.clone(), deck.to_owned());
+        let (added, deck) = self
+            .own_authoring(p, requested as u64, async move { content.add_cards(&owner, &deck, saves).await })
+            .await?;
+        Ok(DeckCardsAdded { added, skipped: requested as u32 - added, deck })
+    }
     pub async fn publish_card(&self, p: &Principal, id: &str, command: PublicationCommand) -> CoreResult<Card> {
         p.require(memoswish_core::Permission::ContentWrite)?;
         let content = self.content.clone();

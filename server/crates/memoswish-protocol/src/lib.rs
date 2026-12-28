@@ -41,7 +41,7 @@ pub use server::*;
 pub use tts::*;
 
 /// 当前线协议版本。破坏性变更时递增主版本，并重新生成协议契约。
-pub const PROTOCOL_VERSION: &str = "2.43.0";
+pub const PROTOCOL_VERSION: &str = "2.44.0";
 
 /// 返回所有对外公开类型的 JSON Schema，键为文件名（不含扩展名）。
 pub fn all_schemas() -> Vec<(&'static str, schemars::Schema)> {
@@ -76,6 +76,8 @@ pub fn all_schemas() -> Vec<(&'static str, schemars::Schema)> {
         ("starter-deck", schemars::schema_for!(StarterDeck)),
         ("starter-install", schemars::schema_for!(StarterInstall)),
         ("content-import", schemars::schema_for!(ContentImport)),
+        ("deck-cards-add", schemars::schema_for!(DeckCardsAdd)),
+        ("deck-cards-added", schemars::schema_for!(DeckCardsAdded)),
         ("content-apkg-import", schemars::schema_for!(ContentApkgImport)),
         ("favorite-command", schemars::schema_for!(FavoriteCommand)),
         ("favorite-state", schemars::schema_for!(FavoriteState)),

@@ -494,3 +494,40 @@ async fn p31_authoring_routes_share_fail_closed_admission_before_decoding() {
     drop(app);
     crate::runtime::cleanup_test_app(root, &[&st]).await;
 }
+
+#[tokio::test]
+async fn a_list_can_be_added_to_an_existing_deck_and_searched() {
+    let (st, dir) = app_state(DeploymentMode::SingleUser).await;
+    let app = crate::auth_defenses::test_router(st.clone());
+    let deck =
+        command(&app, "/v1/content/decks", json!({"title":"German","description":"","language":"de-DE","tags":[]}), "")
+            .await;
+    let id = deck["id"].as_str().unwrap();
+    let path = format!("/v1/content/decks/{id}/cards");
+    let input = json!({"cards":[{"front":{"title":"der Apfel"},"back":{"title":"apple"}},{"front":{"title":"die Birne"},"back":{"title":"pear"}}],"publish":true});
+    let result = command(&app, &path, input.clone(), "").await;
+    assert_eq!(
+        (&result["added"], &result["skipped"], &result["deck"]["card_count"]),
+        (&json!(2), &json!(0), &json!(2))
+    );
+    let again = command(&app, &path, input, "").await;
+    assert_eq!((&again["added"], &again["skipped"], &again["deck"]["card_count"]), (&json!(0), &json!(2), &json!(2)));
+    // 只有副标题不同的也是另一张卡片。
+    let noun =
+        json!({"cards":[{"front":{"title":"der Apfel","subtitle":"noun"},"back":{"title":"apple"}}],"publish":true});
+    assert_eq!(command(&app, &path, noun, "").await["added"], json!(1));
+    let (status, _, body) = send(&app, get(&format!("/v1/decks/{id}/cards?query=BIRNE"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let cards: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(cards.as_array().unwrap().len(), 1);
+    assert_eq!(cards[0]["language"], "de-DE");
+    assert_eq!(cards[0]["content"]["publication"], "published");
+    for bad in [json!({"cards":[]}), json!({"cards":[{"front":{"title":""},"back":{}}]})] {
+        let (status, _, _) = send(&app, post_json(&path, &bad, None)).await;
+        assert!(status.is_client_error(), "{status}");
+    }
+    st.services.operations.close();
+    st.services.operations.wait().await;
+    drop(app);
+    crate::runtime::cleanup_test_app(dir, &[&st]).await;
+}

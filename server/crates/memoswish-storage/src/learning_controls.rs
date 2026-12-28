@@ -3,7 +3,7 @@ macro_rules! learning_controls_impl {
     ($repo:ty, $db:ty) => {
         const _: () = {
             use memoswish_core::{CoreError, CoreResult, Permission, Principal};
-            use memoswish_core::learning_controls::{LearningControlsRepo, local_day, validate_daily_limit, validate_retention};
+            use memoswish_core::learning_controls::{LearningControlsRepo, study_day, validate_daily_limit, validate_retention};
             use memoswish_protocol::*;
             use sqlx::Row;
             use crate::feed_issuance::db_error;
@@ -31,7 +31,7 @@ macro_rules! learning_controls_impl {
                     let desired_retention: Option<f64> = row.get("desired_retention");
                     let count = |v: i64| u32::try_from(v).map_err(|_| CoreError::internal("invalid daily new-card count"));
                     let new_cards_per_day = row.get::<Option<i64>,_>("new_cards_per_day").map(count).transpose()?;
-                    let same_day = row.get::<i64,_>("new_cards_day") == local_day(now, row.get("utc_offset_minutes"));
+                    let same_day = row.get::<i64,_>("new_cards_day") == study_day(now, row.get("utc_offset_minutes"));
                     let new_cards_today = Some(count(if same_day { row.get("new_cards_issued") } else { 0 })?);
                     Ok(LearnerPreferences { revision: row.get("revision"), desired_retention, effective_retention: desired_retention.unwrap_or(default), recommended_retention: None, new_cards_per_day, new_cards_today })
                 }

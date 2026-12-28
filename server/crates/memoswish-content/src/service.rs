@@ -177,9 +177,24 @@ impl ContentService {
         limit: u32,
         offset: u32,
     ) -> CoreResult<Vec<Card>> {
+        self.find_cards(p, deck_id, None, limit, offset).await
+    }
+
+    /// 按看得见的文字查找卡片；`query` 为空时列出全部。
+    pub async fn find_cards(
+        &self,
+        p: &Principal,
+        deck_id: Option<&str>,
+        query: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> CoreResult<Vec<Card>> {
         p.require(Permission::ContentRead)?;
+        if query.is_some_and(|query| query.len() > 256) {
+            return Err(CoreError::invalid("query must be at most 256 UTF-8 bytes"));
+        }
         self.repo
-            .visible_cards(&p.tenant_id, deck_id, p.can(Permission::ContentWrite), limit.clamp(1, 500), offset)
+            .visible_cards(&p.tenant_id, deck_id, p.can(Permission::ContentWrite), query, limit.clamp(1, 500), offset)
             .await
     }
 
@@ -249,8 +264,10 @@ impl ContentService {
     pub async fn export_deck(&self, p: &Principal, deck_id: &str) -> CoreResult<DeckPack> {
         p.require(Permission::ContentRead)?;
         let mut deck = self.get_deck(p, deck_id).await?;
-        let mut cards =
-            self.repo.visible_cards(&p.tenant_id, Some(deck_id), p.can(Permission::ContentWrite), 5_000, 0).await?;
+        let mut cards = self
+            .repo
+            .visible_cards(&p.tenant_id, Some(deck_id), p.can(Permission::ContentWrite), None, 5_000, 0)
+            .await?;
         deck.card_count = cards.len() as u32;
         let (primary, versions, imported) = self.repo.deck_notices(&p.tenant_id, deck_id).await?;
         let community_notice = primary.or_else(|| memoswish_core::community::legacy_deck_notice(&cards));

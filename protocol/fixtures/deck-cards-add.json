@@ -1,0 +1,15 @@
+{
+  "cards": [
+    {
+      "back": {
+        "blocks": [],
+        "title": "apple"
+      },
+      "front": {
+        "blocks": [],
+        "title": "der Apfel"
+      }
+    }
+  ],
+  "publish": true
+}

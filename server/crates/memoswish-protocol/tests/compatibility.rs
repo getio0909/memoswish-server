@@ -173,7 +173,7 @@ fn compatibility_all_current_fixtures_have_typed_roundtrip_and_recursive_schema(
         PasswordChangeRequest => "password-change-request", PasswordRequestAccepted => "password-request-accepted",
         PasswordStatus => "password-status",
         DiagnosticReport => "diagnostic-report", DiagnosticReceipt => "diagnostic-receipt",
-        ContentApkgImport=>"content-apkg-import", ContentProvenance=>"content-provenance", ContentMetadata=>"content-metadata", CardSave=>"card-save", PublicationCommand=>"publication-command", DeckEdit=>"deck-edit", ReportCreate=>"report-create", ContentReport=>"content-report", CardRevision=>"card-revision", StarterDeck=>"starter-deck", StarterInstall=>"starter-install", ContentImport=>"content-import",
+        ContentApkgImport=>"content-apkg-import", ContentProvenance=>"content-provenance", ContentMetadata=>"content-metadata", CardSave=>"card-save", PublicationCommand=>"publication-command", DeckEdit=>"deck-edit", DeckCardsAdd=>"deck-cards-add", DeckCardsAdded=>"deck-cards-added", ReportCreate=>"report-create", ContentReport=>"content-report", CardRevision=>"card-revision", StarterDeck=>"starter-deck", StarterInstall=>"starter-install", ContentImport=>"content-import",
         AccessSummary => "access-summary", AccessPage => "access-page",
         FavoriteCommand => "favorite-command",
         FavoriteState => "favorite-state",

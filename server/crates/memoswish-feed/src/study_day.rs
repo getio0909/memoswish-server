@@ -1,11 +1,9 @@
 //! 学习者本地的学习日：到期按天计算，当天学完就不再冒出新的到期卡片。
 
 use chrono::{DateTime, Utc};
-use memoswish_core::learning_controls::{local_day, validate_utc_offset};
+use memoswish_core::learning_controls::{DAY_STARTS_AT_MINUTES, study_day, validate_utc_offset};
 use memoswish_core::{CoreResult, repo::MemoryState};
 
-/// 凌晨 4 点换日，深夜学习仍算前一天。
-const DAY_STARTS_AT_MINUTES: i64 = 4 * 60;
 const DAY_MS: i64 = 86_400_000;
 
 /// 学习者相对 UTC 的分钟数；旧客户端不提供时，到期精确到时刻。
@@ -19,11 +17,11 @@ impl StudyDay {
     }
 
     fn number(offset: i64, at: DateTime<Utc>) -> i64 {
-        local_day(at.timestamp_millis(), offset - DAY_STARTS_AT_MINUTES)
+        study_day(at.timestamp_millis(), offset)
     }
 
     fn start(offset: i64, day: i64) -> Option<DateTime<Utc>> {
-        let minutes = DAY_STARTS_AT_MINUTES - offset;
+        let minutes = i64::from(DAY_STARTS_AT_MINUTES) - offset;
         DateTime::from_timestamp_millis(day.checked_mul(DAY_MS)?.checked_add(minutes * 60_000)?)
     }
 

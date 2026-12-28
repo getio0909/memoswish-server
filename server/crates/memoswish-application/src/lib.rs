@@ -136,7 +136,18 @@ impl Services {
         limit: u32,
         offset: u32,
     ) -> CoreResult<Vec<Card>> {
-        let cards = self.content.list_cards(p, deck_id, limit, offset).await?;
+        self.find_cards(p, deck_id, None, limit, offset).await
+    }
+
+    pub async fn find_cards(
+        &self,
+        p: &Principal,
+        deck_id: Option<&str>,
+        query: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> CoreResult<Vec<Card>> {
+        let cards = self.content.find_cards(p, deck_id, query, limit, offset).await?;
         self.render_card_responses(p, cards, "content").await
     }
 

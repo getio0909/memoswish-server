@@ -187,6 +187,22 @@ fn merge_face_pronunciation(stored: &CardFace, mut incoming: CardFace) -> CardFa
     incoming
 }
 
+/// 正反面看起来相同的卡片得到相同的键；不比较语言标签和录音。
+pub fn content_key(front: &CardFace, back: &CardFace) -> String {
+    fn face(face: &CardFace) -> serde_json::Value {
+        let blocks: Vec<_> = face
+            .blocks
+            .iter()
+            .map(|block| match block {
+                ContentBlock::Text { text, .. } => serde_json::json!(text.trim()),
+                other => serde_json::json!(other),
+            })
+            .collect();
+        serde_json::json!([face.title.trim(), face.subtitle.as_deref().map(str::trim), blocks])
+    }
+    serde_json::json!([face(front), face(back)]).to_string()
+}
+
 fn required(card: Option<Card>, id: &str) -> CoreResult<Card> {
     card.ok_or_else(|| CoreError::NotFound(format!("card `{id}`")))
 }

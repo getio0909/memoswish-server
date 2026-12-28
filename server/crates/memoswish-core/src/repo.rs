@@ -441,6 +441,8 @@ pub trait FeedCandidateRepo: Send + Sync {
         deck_id: Option<&str>,
         visit: &mut (dyn FnMut(FeedCardMetadata) -> CoreResult<()> + Send),
     ) -> CoreResult<()>;
+    /// 工作区内全部卡组的标题，以卡组 ID 为键。
+    async fn deck_titles(&self, tenant_id: &str) -> CoreResult<std::collections::HashMap<String, String>>;
     /// 单次批量补全正文，缺失或已移出卡组的目标交由原发页预算重新计算。
     async fn hydrate_feed_cards(
         &self,

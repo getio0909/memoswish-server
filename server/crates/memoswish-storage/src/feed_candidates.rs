@@ -67,6 +67,15 @@ macro_rules! feed_candidate_repo {
                 Ok(())
             }
 
+            async fn deck_titles(&self, tenant_id: &str) -> CoreResult<std::collections::HashMap<String, String>> {
+                let rows: Vec<(String, String)> = sqlx::query_as("SELECT id,title FROM decks WHERE tenant_id=$1")
+                    .bind(tenant_id)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(crate::feed_candidates::query_error)?;
+                Ok(rows.into_iter().collect())
+            }
+
             async fn hydrate_feed_cards(
                 &self,
                 tenant_id: &str,

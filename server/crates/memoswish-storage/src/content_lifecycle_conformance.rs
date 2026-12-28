@@ -50,14 +50,57 @@ async fn setup(repo: &impl Repository) -> (Principal, Deck, Card) {
     let card = repo.author_card(&p.tenant_id, &p, &mutation, None).await.unwrap();
     (p, deck, card)
 }
+/// 一批卡片加进已有卡组；组内已有的跳过，因此重试不会重复，搜索只看文字。
+async fn batches(repo: &impl Repository) {
+    let (p, deck, card) = setup(repo).await;
+    let tenant = &p.tenant_id;
+    let new = |front: &str, back: &str| {
+        let CardMutation::Author { mut save, .. } = save(&card, true) else { unreachable!() };
+        save.card.id = None;
+        save.card.expected_revision = None;
+        save.card.front = CardFace { title: front.into(), ..Default::default() };
+        save.card.back = CardFace { title: back.into(), ..Default::default() };
+        *save
+    };
+    let batch =
+        || vec![new("Apfel", "apple"), new("Birne", "pear"), new(" Apfel ", "apple"), new("Apfel", "apple tree")];
+    let (added, updated) = repo.add_deck_cards(tenant, &p, &deck.id, batch()).await.unwrap();
+    assert_eq!((added, updated.card_count, updated.title), (3, 4, deck.title.clone()));
+    let (added, updated) = repo.add_deck_cards(tenant, &p, &deck.id, batch()).await.unwrap();
+    assert_eq!((added, updated.card_count), (0, 4));
+    let find = async |query: Option<&str>, drafts| {
+        let cards = repo.visible_cards(tenant, Some(&deck.id), drafts, query, 50, 0).await.unwrap();
+        cards.into_iter().map(|card| card.back.title).collect::<Vec<_>>()
+    };
+    assert_eq!(find(None, false).await, ["apple", "pear", "apple tree"], "input order is kept");
+    assert_eq!(find(Some(" APFEL "), true).await, ["apple", "apple tree"]);
+    assert_eq!(find(Some("tree"), true).await, ["apple tree"]);
+    assert!(find(Some("published"), true).await.is_empty(), "only visible text matches");
+    assert!(find(Some("%"), true).await.is_empty());
+
+    assert!(matches!(repo.add_deck_cards(tenant, &p, &deck.id, vec![]).await, Err(CoreError::Invalid(_))));
+    let many = (0..201).map(|i| new(&format!("{i}"), "x")).collect();
+    assert!(matches!(repo.add_deck_cards(tenant, &p, &deck.id, many).await, Err(CoreError::Invalid(_))));
+    assert!(matches!(repo.add_deck_cards(tenant, &p, "missing", batch()).await, Err(CoreError::NotFound(_))));
+    let learner = Principal { role: Role::Learner, ..p.clone() };
+    assert!(repo.add_deck_cards(tenant, &learner, &deck.id, vec![new("x", "y")]).await.is_err());
+    // 其中一张写不进去时整批都不写。
+    let bad = vec![
+        new("undone-7", "undone-7"),
+        CardSave { card: CardDraft { deck_id: "missing".into(), ..new("bad", "bad").card }, ..new("bad", "bad") },
+    ];
+    assert!(repo.add_deck_cards(tenant, &p, &deck.id, bad).await.is_err());
+    assert!(find(Some("undone-7"), true).await.is_empty());
+}
 async fn suite(repo: &impl Repository, other: &impl Repository) {
+    batches(repo).await;
     let (p, deck, card) = setup(repo).await;
     let tenant = &p.tenant_id;
     assert!(!memoswish_core::content_lifecycle::published(&card));
     assert_eq!(repo.feed_summary(tenant, &p.user_id, None).await.unwrap().total_cards, 0);
     assert_eq!(repo.published_card_counts(tenant).await.unwrap().get(&deck.id), None, "drafts are not counted");
     assert!(repo.hydrate_feed_cards(tenant, None, std::slice::from_ref(&card.id)).await.unwrap().is_empty());
-    assert!(repo.visible_cards(tenant, None, false, 50, 0).await.unwrap().is_empty());
+    assert!(repo.visible_cards(tenant, None, false, None, 50, 0).await.unwrap().is_empty());
     assert_eq!(repo.content_revisions(tenant, &p, &card.id, u64::from(u32::MAX) + 1, 50).await.unwrap().len(), 1);
     let mut bad = save(&card, true);
     if let CardMutation::Author { save, .. } = &mut bad {
@@ -265,7 +308,7 @@ macro_rules! backend_tests {
             .await
             .unwrap();
             assert_eq!(ids, vec![published.id.clone()]);
-            assert_eq!(repo.visible_cards(&p.tenant_id, Some(&deck.id), false, 50, 0).await.unwrap().len(), 1);
+            assert_eq!(repo.visible_cards(&p.tenant_id, Some(&deck.id), false, None, 50, 0).await.unwrap().len(), 1);
             for _ in 0..100 {
                 repo.create_content_report(
                     &p.tenant_id,
