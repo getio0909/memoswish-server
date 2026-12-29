@@ -2375,7 +2375,7 @@ fn review_since(since: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 fn review_day_sql(sql: &mut sqlx::QueryBuilder<sqlx::Postgres>, utc_offset_minutes: i32) {
-    sql.push("to_char(LEAST(h.received_at,(h.body->>'shown_at')::timestamptz) AT TIME ZONE 'UTC' + ")
+    sql.push("to_char(LEAST(h.received_at,COALESCE(h.application_provenance->>'effective_at',h.body->>'shown_at')::timestamptz) AT TIME ZONE 'UTC' + ")
         .push_bind(utc_offset_minutes)
         .push(" * INTERVAL '1 minute','YYYY-MM-DD')");
 }

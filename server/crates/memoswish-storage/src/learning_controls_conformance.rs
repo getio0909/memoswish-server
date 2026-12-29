@@ -329,6 +329,7 @@ async fn review_days(repo: &impl Repository) {
     let (mut record, state) = crate::learning_conformance::seed(repo).await;
     record.received_at = "2026-11-07T12:00:00Z".parse().unwrap();
     record.event.shown_at = "2026-11-06T23:30:00.123456789Z".parse().unwrap();
+    record.application.as_mut().unwrap().effective_at = Some("2026-11-06T23:30:00.123Z".parse().unwrap());
     assert_eq!(repo.try_apply_learning_event(&record, None, &state).await.unwrap(), LearningEventOutcome::Applied);
     let days = async |since: &str, offset, deck: Option<&str>| {
         repo.review_days(&record.tenant_id, &record.user_id, deck, since.parse().unwrap(), offset).await.unwrap()
@@ -340,6 +341,15 @@ async fn review_days(repo: &impl Repository) {
     assert_eq!(days("2026-11-01T00:00:00Z", 0, Some(&examples::sample_deck().id)).await, on("2026-11-06"));
     assert!(days("2026-11-01T00:00:00Z", 0, Some("other")).await.is_empty());
     assert!(days("2026-11-07T12:00:01Z", 0, None).await.is_empty());
+    // 手机时钟快五小时：前一晚的作答第二天才送达，按校正后的时间归入前一天。
+    let (mut record, state) = crate::learning_conformance::seed(repo).await;
+    record.received_at = "2026-11-08T12:00:00Z".parse().unwrap();
+    record.event.shown_at = "2026-11-08T03:00:00Z".parse().unwrap();
+    record.application.as_mut().unwrap().effective_at = Some("2026-11-07T22:00:00Z".parse().unwrap());
+    assert_eq!(repo.try_apply_learning_event(&record, None, &state).await.unwrap(), LearningEventOutcome::Applied);
+    let since = "2026-11-07T00:00:00Z".parse().unwrap();
+    let days = repo.review_days(&record.tenant_id, &record.user_id, None, since, 0).await.unwrap();
+    assert_eq!(days, [("2026-11-07".into(), 1)].into());
 }
 
 /// 清单设置按学习者隔离，推进发卡世代，并随卡组删除。

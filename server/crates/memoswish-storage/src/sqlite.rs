@@ -2055,7 +2055,7 @@ fn review_since(since: DateTime<Utc>) -> String {
 }
 
 fn review_day_sql(sql: &mut sqlx::QueryBuilder<sqlx::Sqlite>, utc_offset_minutes: i32) {
-    sql.push("strftime('%Y-%m-%d',MIN(julianday(h.received_at),julianday(h.body->>'shown_at')),")
+    sql.push("strftime('%Y-%m-%d',MIN(julianday(h.received_at),julianday(COALESCE(h.application_provenance->>'effective_at',h.body->>'shown_at'))),")
         .push_bind(format!("{utc_offset_minutes:+} minutes"))
         .push(")");
 }
