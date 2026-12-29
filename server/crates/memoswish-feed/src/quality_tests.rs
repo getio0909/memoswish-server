@@ -314,7 +314,7 @@ async fn quality_retention_override_schedules_the_upstream_interval_and_resume_p
 async fn quality_legacy_issued_feed_policy_remains_accepted_after_guardrail_version_change() {
     legacy_policy_keeps_its_rating(LEGACY_ISSUED_POLICY_VERSIONS[0], 5000, true, Rating::Again).await;
     legacy_policy_keeps_its_rating(LEGACY_ISSUED_POLICY_VERSIONS[2], 800, false, Rating::Easy).await;
-    assert!(ISSUED_POLICY_VERSION.ends_with("signals4-chronology1-days2-feed3"));
+    assert!(ISSUED_POLICY_VERSION.ends_with("signals5-chronology1-days2-feed3"));
 }
 
 async fn legacy_policy_keeps_its_rating(version: &str, dwell: u32, long_pressed: bool, rating: Rating) {

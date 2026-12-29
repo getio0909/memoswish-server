@@ -105,6 +105,12 @@ pub struct StarterDeck {
     pub description: String,
     pub attribution: String,
     pub rights: String,
+    /// 背面和说明所用的语言（BCP-47），App 据此把看得懂的排在前面（2.45）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explained_in: Option<String>,
+    /// 卡片数（2.45）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_count: Option<u32>,
 }
 
 /// 要添加的一张新卡片，语言跟随卡组。

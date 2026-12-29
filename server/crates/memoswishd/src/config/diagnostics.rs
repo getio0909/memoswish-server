@@ -1,15 +1,15 @@
 //! TOML 错误仅保留结构诊断，禁止回显错误值或源码。
 
-pub(super) fn sanitized(text: &str, error: serde_path_to_error::Error<toml::de::Error>) -> anyhow::Error {
-    let offset = error.inner().span().map_or(0, |span| span.start).min(text.len());
+pub(super) fn sanitized(text: &str, error: &toml::de::Error, key: &serde_path_to_error::Path) -> anyhow::Error {
+    let offset = error.span().map_or(0, |span| span.start).min(text.len());
     let before = &text.as_bytes()[..offset];
     let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
     let column = offset - before.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1) + 1;
     // 只输出分类后的结构信息，原始错误及源码不能进入错误链。
-    let reason = safe_reason(error.inner().message());
+    let reason = safe_reason(error.message());
     let mut path = String::new();
     let mut dynamic = false;
-    for segment in error.path() {
+    for segment in key {
         match segment {
             serde_path_to_error::Segment::Seq { index } => path.push_str(&format!("[{index}]")),
             serde_path_to_error::Segment::Map { key } => {
@@ -157,9 +157,10 @@ mod tests {
             _client_name: String,
         }
         let text = "client_nmae = 'synthetic-private-secret'\n";
-        let error = serde_path_to_error::deserialize::<_, Strict>(toml::Deserializer::new(text)).unwrap_err();
+        let error =
+            serde_path_to_error::deserialize::<_, Strict>(toml::Deserializer::parse(text).unwrap()).unwrap_err();
         assert_diagnostic(
-            sanitized(text, error),
+            sanitized(text, error.inner(), error.path()),
             &["unknown field `client_nmae`", "line 1, column 1", "key client_nmae"],
         );
     }

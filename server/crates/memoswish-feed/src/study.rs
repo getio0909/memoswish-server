@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Duration, Utc};
-use memoswish_core::repo::{FeedCardMetadata, FeedSession};
+use memoswish_core::repo::{FeedCardMetadata, FeedIssuanceState, FeedSession};
 use memoswish_core::{CoreError, CoreResult, Principal};
 use memoswish_protocol::{Card, FeedItem, FeedPage, FeedQuery, FeedReason, StudyProgress};
 
@@ -32,6 +32,8 @@ struct Totals {
     practice: usize,
     next_due_at: Option<DateTime<Utc>>,
     last_review_at: Option<DateTime<Utc>>,
+    /// 已发出、还没收到答案的新卡，占用当天的新卡名额。
+    new_waiting: usize,
     /// 今天已经复习过、或已发出待作答的到期卡片，都占用当天的复习名额。
     reviewed_today: usize,
 }
@@ -74,12 +76,11 @@ impl FeedService {
         &self,
         p: &Principal,
         q: &FeedQuery,
-        mut session: FeedSession,
-        new_card_allowance: Option<u32>,
+        state: &FeedIssuanceState,
         now: DateTime<Utc>,
     ) -> CoreResult<(FeedPage, FeedSession)> {
+        let mut session = state.session.clone();
         let limit = q.limit.unwrap_or(self.config().default_page).clamp(1, self.config().max_page) as usize;
-        let allowance = new_card_allowance.map_or(usize::MAX, |left| left as usize);
         let deck = q.deck_id.as_deref();
         let practising = q.is_practice();
         let started_at = session.created_at;
@@ -118,6 +119,7 @@ impl FeedService {
                     waiting && studied.is_some_and(|memory| is_due(memory, now, self.scheduler(), self.day()));
                 totals.reviewed_today += usize::from(reviewed_today || outstanding);
                 if waiting {
+                    totals.new_waiting += usize::from(studied.is_none());
                     return Ok(());
                 }
                 if is_postponed(card.memory.as_ref(), now, self.day()) {
@@ -161,7 +163,16 @@ impl FeedService {
             })
             .await?;
 
-        totals.unseen = totals.unseen.min(allowance);
+        let mut held_back = false;
+        if let Some(limit) = state.new_cards_per_day {
+            // 名额按今天第一次学的卡片算：以前发出却没学的不会叠加到今天，换个卡组学时也不占掉名额。
+            let studied =
+                self.repo().new_cards_studied(&p.tenant_id, &p.user_id, now, q.utc_offset_minutes).await? as usize;
+            let left = (limit as usize).saturating_sub(studied + totals.new_waiting);
+            held_back = limit > 0 && totals.started + totals.unseen > left;
+            totals.started = totals.started.min(left);
+            totals.unseen = totals.unseen.min(left - totals.started);
+        }
         let reviews_left = review_limit.map_or(usize::MAX, |limit| limit.saturating_sub(totals.reviewed_today));
         let later = totals.due.saturating_sub(reviews_left);
         if later > 0 {
@@ -187,8 +198,8 @@ impl FeedService {
                 *total -= picked.len() - before;
             }
             let room = (limit - picked.len()).min(NEW_PER_PAGE);
-            let started: Vec<_> = started.into_metadata().into_iter().take(room).collect();
-            let fresh = self.pick_fresh(p, deck, unseen, &started, (room - started.len()).min(allowance)).await?;
+            let started: Vec<_> = started.into_metadata().into_iter().take(room.min(totals.started)).collect();
+            let fresh = self.pick_fresh(p, deck, unseen, &started, (room - started.len()).min(totals.unseen)).await?;
             totals.started -= started.len();
             totals.unseen -= fresh.len();
             picked.extend(started.into_iter().chain(fresh).map(|card| (FeedReason::New, card)));
@@ -219,14 +230,15 @@ impl FeedService {
                 delivery_id: None,
                 slot: session.next_slot,
                 reason,
-                retrievability: metadata.memory.map(|memory| self.retrievability(&memory, now) as f32),
+                retrievability: metadata.memory.as_ref().map(|memory| self.retrievability(memory, now) as f32),
+                lapses: metadata.memory.map(|memory| memory.lapses).filter(|lapses| *lapses > 0),
                 card,
                 community_report_target: None,
             });
             session.next_slot += 1;
         }
-        // 留到以后的卡片在名额重新开始时就能学，早于它们之外的下次到期。
-        let deferred = (later > 0).then(|| self.day().renewal(now)).flatten();
+        // 留到以后的复习和被每日上限挡住的新卡，在名额重新开始时就能学，早于其余卡片的到期时间。
+        let deferred = (later > 0 || held_back).then(|| self.day().renewal(now)).flatten();
         // 有终点的会话要记住出现过的全部卡片，才能认出还没收到答案的和练过的，不能只留最近几十张。
         session.updated_at = now;
         let mut page = self.feed_page(&session, items, now);

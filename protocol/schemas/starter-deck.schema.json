@@ -6,8 +6,24 @@
     "attribution": {
       "type": "string"
     },
+    "card_count": {
+      "description": "卡片数（2.45）。",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
     "description": {
       "type": "string"
+    },
+    "explained_in": {
+      "description": "背面和说明所用的语言（BCP-47），App 据此把看得懂的排在前面（2.45）。",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "id": {
       "type": "string"

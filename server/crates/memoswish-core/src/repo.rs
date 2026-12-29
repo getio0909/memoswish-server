@@ -199,8 +199,10 @@ pub struct FeedIssuanceState {
     pub replayable: bool,
     pub controls_epoch: i64,
     pub desired_retention: Option<f64>,
-    /// 今天还可以引入多少张从未投递过的新卡；`None` 表示没有每日上限。
+    /// 今天还可以引入多少张从未投递过的新卡；`None` 表示没有每日上限，或学习模式改按 `new_cards_per_day` 限制。
     pub new_card_allowance: Option<u32>,
+    /// 学习者设置的每日新卡上限。
+    pub new_cards_per_day: Option<u32>,
 }
 
 /// 仅保存不可变公开版本和卡序号，重放时重新读取公开投影。
@@ -471,6 +473,14 @@ pub trait FeedCandidateRepo: Send + Sync {
         since: DateTime<Utc>,
         utc_offset_minutes: i32,
     ) -> CoreResult<std::collections::BTreeMap<String, u32>>;
+    /// 今天第一次学过的卡片数，不分卡组；不给时区时用学习者上次报告的。
+    async fn new_cards_studied(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        now: DateTime<Utc>,
+        utc_offset_minutes: Option<i32>,
+    ) -> CoreResult<u32>;
     /// 学习者自己设置的目标保持率；没有设置时为空。
     async fn desired_retention(&self, tenant_id: &str, user_id: &str) -> CoreResult<Option<f64>>;
     /// 会话最近发出、最后一次投递还没有收到反馈的卡片。

@@ -21,7 +21,7 @@ pub struct SignalPolicy {
     pub fast_swipe_ms: u32,
     /// 循环次数达到此值 → Hard + 标星；只用于解释 signals4 之前签发的投递。
     pub reinforce_loops: u32,
-    /// 翻转且停留超过此值 → Hard。
+    /// 翻转且停留超过此值 → Hard；只用于解释 signals5 之前签发的投递。
     pub slow_flip_ms: u32,
     /// 停留超过此值且没有翻面、标记或查看要点时视为挂机，忽略。
     pub idle_ms: u32,
@@ -49,12 +49,31 @@ impl SignalPolicy {
     /// 解释单条埋点。规则按优先级依次匹配。
     ///
     /// 朗读会自动循环，听了几遍不代表记得费力，也不是收藏；翻面或查看要点后读得再久也算学过。
+    /// 停留时长包括想答案和读答案，长短说明不了记得牢不牢：看过背面又没标记「没记住」就是记得。
     pub fn interpret(&self, e: &ImplicitFeedback) -> Outcome {
         let rating = if e.recall_failed {
             // 学习者明确表示没记住，优先于停留时长等推断。
             Some(Rating::Again)
+        } else if e.long_pressed {
+            // 打开要点求助：记得费力。
+            Some(Rating::Hard)
+        } else if e.flipped {
+            Some(Rating::Good)
+        } else if e.dwell_time_ms > self.idle_ms {
+            None
+        } else if e.dwell_time_ms < self.fast_swipe_ms && e.swipe_direction == SwipeDirection::Next {
+            Some(Rating::Easy)
+        } else {
+            Some(Rating::Good)
+        };
+        Outcome { rating, star: e.double_tapped }
+    }
+
+    /// 按 signals4 解释升级前签发的投递：翻面后停留 8 秒以上记为 Hard。
+    pub fn interpret_v4(&self, e: &ImplicitFeedback) -> Outcome {
+        let rating = if e.recall_failed {
+            Some(Rating::Again)
         } else if e.long_pressed || (e.flipped && e.dwell_time_ms >= self.slow_flip_ms) {
-            // 查看要点，或翻面后长时间停留：记得费力。
             Some(Rating::Hard)
         } else if e.dwell_time_ms > self.idle_ms {
             None
@@ -163,10 +182,13 @@ mod tests {
         let mut slow_flip = ev();
         slow_flip.flipped = true;
         slow_flip.dwell_time_ms = 9_000;
-        assert_eq!(p.interpret(&slow_flip).rating, Some(Rating::Hard));
+        // 想一想再翻面、慢慢读答案，都不说明没记牢。
+        assert_eq!(p.interpret(&slow_flip).rating, Some(Rating::Good));
+        assert_eq!(p.interpret_v4(&slow_flip).rating, Some(Rating::Hard));
         // 读完长解释仍算学过，卡片不会因此反复出现。
         slow_flip.dwell_time_ms = 200_000;
-        assert_eq!(p.interpret(&slow_flip).rating, Some(Rating::Hard));
+        assert_eq!(p.interpret(&slow_flip).rating, Some(Rating::Good));
+        assert_eq!(p.interpret_v4(&slow_flip).rating, Some(Rating::Hard));
         assert_eq!(p.interpret_v3(&slow_flip).rating, None);
     }
 }

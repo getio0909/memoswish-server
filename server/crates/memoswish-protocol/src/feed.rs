@@ -36,6 +36,9 @@ pub struct FeedItem {
     /// 用户对此卡当前的记忆可提取率估计（0~1），新卡为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrievability: Option<f32>,
+    /// 学过以后没记住的次数，从没有过时省略（2.45）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lapses: Option<u32>,
 }
 
 /// 预加载条目：客户端应提前下载并解码的资产。
@@ -88,7 +91,7 @@ pub struct StudyProgress {
     pub new: u32,
     /// 尚未到期、可以用 practice 模式多练的卡片。
     pub practice: u32,
-    /// 其余卡片中最早的到期时间。
+    /// 最早什么时候又有卡片可学：其余卡片的到期时间，或每日名额重新开始的时刻。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_due_at: Option<DateTime<Utc>>,
     /// 超出 review_limit、留到以后的到期卡片；不为空时今天也不给新卡（2.43）。

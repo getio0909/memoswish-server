@@ -877,6 +877,15 @@
             "null"
           ]
         },
+        "lapses": {
+          "description": "学过以后没记住的次数，从没有过时省略（2.45）。",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "reason": {
           "$ref": "#/$defs/FeedReason"
         },

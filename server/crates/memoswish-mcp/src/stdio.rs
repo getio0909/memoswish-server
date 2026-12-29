@@ -283,10 +283,15 @@ mod tests {
     async fn pre_initialize_eof_is_normal_but_invalid_handshake_is_an_error() {
         let server = test_server().await;
         let principal = Principal::local_owner("stdio");
-        for input in [b"".as_slice(), b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".as_slice()] {
+        // 首个请求之前的通知没有可作用的对象，SDK 会忽略它并继续等待请求。
+        for input in [
+            b"".as_slice(),
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".as_slice(),
+            b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".as_slice(),
+        ] {
             serve(&server, &principal, input, tokio::io::sink()).await.unwrap();
         }
-        let invalid = b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".as_slice();
+        let invalid = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n".as_slice();
         let error = serve(&server, &principal, invalid, tokio::io::sink()).await.unwrap_err();
         assert_eq!(error.to_string(), "MCP initialization failed");
         let ping = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".as_slice();

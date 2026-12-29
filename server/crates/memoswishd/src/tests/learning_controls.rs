@@ -16,7 +16,7 @@ async fn command(app: &Router, path: &str, input: Value, expected: StatusCode) -
 #[tokio::test]
 async fn p33_learning_controls_http_replay_restart_and_negative_commands() {
     let dir = std::env::temp_dir().join(format!("memoswish-p33-http-{}", memoswish_core::ids::new_id()));
-    let cfg = Config { data_dir: dir.clone(), ..Config::default() };
+    let cfg = Config { data_dir: dir.clone(), seed_demo: true, ..Config::default() };
     let state = AppState::build(cfg.clone()).await.unwrap();
     let app = crate::auth_defenses::test_router(state.clone());
     let prefs = get(&app, "/v1/learning/preferences").await.1;

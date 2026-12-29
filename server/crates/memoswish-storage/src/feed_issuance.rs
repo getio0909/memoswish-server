@@ -199,7 +199,7 @@ macro_rules! feed_issuance_impl {
                     }
                     let cursor: Option<String> = row.get("issuance_cursor");
                     let session = ($decode)(&row)?;
-                    (FeedIssuanceState { previews: vec![], preview_credit: 0, controls_epoch: 0, desired_retention: None, new_card_allowance: None, session, revision: row.get("issuance_revision"), replayable }, cursor, bound_context)
+                    (FeedIssuanceState { previews: vec![], preview_credit: 0, controls_epoch: 0, desired_retention: None, new_card_allowance: None, new_cards_per_day: None, session, revision: row.get("issuance_revision"), replayable }, cursor, bound_context)
                 } else {
                     if q.cursor.is_some() { return Err(CoreError::SessionExpired); }
                     (FeedIssuanceState {
@@ -207,7 +207,7 @@ macro_rules! feed_issuance_impl {
                             id: q.session_id.clone().filter(|s| !s.is_empty() && s.len() <= 64).unwrap_or_else(|| request.new_session_id.clone()),
                             tenant_id: p.tenant_id.clone(), user_id: p.user_id.clone(), next_slot: 0,
                             recent_card_ids: vec![], created_at: request.now, updated_at: request.now,
-                        }, controls_epoch: 0, desired_retention: None, new_card_allowance: None, revision: 0, replayable: q.request_id.is_some(),
+                        }, controls_epoch: 0, desired_retention: None, new_card_allowance: None, new_cards_per_day: None, revision: 0, replayable: q.request_id.is_some(),
                     }, None, None)
                 };
                 let session = &state.session;
@@ -255,8 +255,10 @@ macro_rules! feed_issuance_impl {
                 let offset = q.utc_offset_minutes.map(i64::from).or_else(|| preferences.as_ref().map(|r| r.get("utc_offset_minutes"))).unwrap_or(0);
                 let today = memoswish_core::learning_controls::study_day(now, offset);
                 let issued_today = preferences.as_ref().filter(|r| r.get::<i64,_>("new_cards_day") == today).map_or(0, |r| r.get::<i64,_>("new_cards_issued"));
-                state.new_card_allowance = preferences.as_ref().and_then(|r| r.get::<Option<i64>,_>("new_cards_per_day"))
-                    .map(|limit| u32::try_from((limit - issued_today).max(0)).unwrap_or(0));
+                let limit = preferences.as_ref().and_then(|r| r.get::<Option<i64>,_>("new_cards_per_day"));
+                state.new_cards_per_day = limit.map(|limit| u32::try_from(limit).map_err(|_| CoreError::internal("invalid daily new-card limit"))).transpose()?;
+                // 学习模式按学过的卡片计数，由 `new_cards_per_day` 限制；其余信息流仍按投递计数。
+                state.new_card_allowance = limit.filter(|_| !q.is_study()).map(|limit| u32::try_from((limit - issued_today).max(0)).unwrap_or(0));
                 if mixed {
                     state.preview_credit = Self::last_preview_credit(&mut tx, p, &session.id, state.revision).await?;
                     state.previews = Self::feed_preview_candidates(&mut tx, p, request, now).await?;

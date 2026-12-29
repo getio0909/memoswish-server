@@ -152,6 +152,34 @@ macro_rules! feed_candidate_repo {
                     .collect()
             }
 
+            async fn new_cards_studied(
+                &self,
+                tenant_id: &str,
+                user_id: &str,
+                now: DateTime<Utc>,
+                utc_offset_minutes: Option<i32>,
+            ) -> CoreResult<u32> {
+                let query_error = crate::feed_candidates::query_error;
+                let offset = match utc_offset_minutes {
+                    Some(offset) => i64::from(offset),
+                    None => sqlx::query_scalar("SELECT utc_offset_minutes FROM learner_preferences WHERE tenant_id=$1 AND user_id=$2")
+                        .bind(tenant_id).bind(user_id).fetch_optional(&self.pool).await.map_err(query_error)?.unwrap_or(0),
+                };
+                let shift = i32::try_from(offset).map_err(CoreError::internal)? - memoswish_core::learning_controls::DAY_STARTS_AT_MINUTES;
+                let shifted = now + chrono::Duration::minutes(shift.into());
+                let since = shifted.date_naive().and_time(chrono::NaiveTime::MIN).and_utc() - chrono::Duration::minutes(shift.into());
+                // 今天评分的次数不少于总复习次数，说明第一次就在今天；迟到的旧事件有评分但不算复习，要排除。
+                let mut sql = sqlx::QueryBuilder::<$db>::new("SELECT COUNT(*) FROM (SELECT h.card_id, COUNT(*) AS ratings FROM feedback_events h WHERE h.rating IS NOT NULL AND COALESCE(CAST(h.application_provenance AS TEXT),'') NOT LIKE '%_not_scheduled%' AND h.tenant_id=");
+                sql.push_bind(tenant_id).push(" AND h.user_id=").push_bind(user_id)
+                    .push(" AND h.received_at>=").push_bind(review_since(since)).push(" AND ");
+                review_day_sql(&mut sql, shift);
+                sql.push("=").push_bind(shifted.date_naive().to_string())
+                    .push(" GROUP BY h.card_id) today JOIN memory_states m ON m.card_id=today.card_id AND m.tenant_id=").push_bind(tenant_id)
+                    .push(" AND m.user_id=").push_bind(user_id).push(" WHERE m.reps>0 AND m.reps<=today.ratings");
+                let count: i64 = sql.build_query_scalar().fetch_one(&self.pool).await.map_err(query_error)?;
+                u32::try_from(count).map_err(|_| CoreError::internal("learning count exceeds protocol range"))
+            }
+
             async fn desired_retention(&self, tenant_id: &str, user_id: &str) -> CoreResult<Option<f64>> {
                 let retention: Option<Option<f64>> =
                     sqlx::query_scalar("SELECT desired_retention FROM learner_preferences WHERE tenant_id=$1 AND user_id=$2")

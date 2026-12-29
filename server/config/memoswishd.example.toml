@@ -43,8 +43,8 @@ jwt_ttl_secs = 604800
 # 多租户模式下是否开放自助注册。
 registration_open = false
 
-# 首次启动且没有任何卡组时写入演示内容。
-seed_demo = true
+# 没有任何卡组时写入中英混合的演示内容，供开发时使用；平时在 App 里选现成的卡组。
+seed_demo = false
 
 # 允许跨域访问的 Origin。原生 App 不需要 CORS；仅 Flutter Web / 浏览器后台需要。
 # 默认为空：单用户模式免登录，开放 "*" 会让任意网页读取本机学习数据（仅限开发时使用）。

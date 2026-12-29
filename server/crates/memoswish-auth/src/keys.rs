@@ -85,8 +85,8 @@ impl EnvelopeKeys {
         if bytes.len() < 28 {
             return Err(error());
         }
-        let plain =
-            key.decrypt(bytes[..12].into(), Payload { msg: &bytes[12..], aad: aad.as_bytes() }).map_err(|_| error())?;
+        let (nonce, data) = bytes.split_first_chunk::<12>().ok_or_else(error)?;
+        let plain = key.decrypt(nonce.into(), Payload { msg: data, aad: aad.as_bytes() }).map_err(|_| error())?;
         String::from_utf8(plain).map_err(|_| error())
     }
 }
@@ -107,6 +107,9 @@ mod tests {
         let mut bytes = URL_SAFE_NO_PAD.decode(payload).unwrap();
         bytes[12] ^= 1;
         assert!(rotated.open(&format!("{prefix}.{}", URL_SAFE_NO_PAD.encode(bytes)), "attempt:one").is_err());
+        // 由其他 AES-256-GCM 实现生成的固定密文，保证升级加密库后仍能读取已保存的数据。
+        let stored = "v1.old.BwcHBwcHBwcHBwcH_paE0GbA1M006WFT1KUT1NfDSIeYVv9iaNv9A6ROKQ";
+        assert_eq!(rotated.open(stored, "attempt:one").unwrap(), "sentinel-secret");
         let nonce = [7; 12];
         let legacy_cipher = cipher(&URL_SAFE_NO_PAD.encode([3; 32])).unwrap();
         let encrypted =
