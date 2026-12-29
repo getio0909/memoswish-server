@@ -130,7 +130,7 @@ macro_rules! feed_candidate_repo {
                 since: DateTime<Utc>,
                 utc_offset_minutes: i32,
             ) -> CoreResult<std::collections::BTreeMap<String, u32>> {
-                // 离线事件的曝光时间早于接收时间；未来时间视为设备时钟偏差，按接收时间计。
+                // 离线事件的曝光时间早于接收时间；手机时钟偏快时用调度记下的校正时间，仍在未来的按接收时间计。
                 let mut sql = sqlx::QueryBuilder::<$db>::new("SELECT ");
                 review_day_sql(&mut sql, utc_offset_minutes);
                 sql.push(" AS day, COUNT(*) AS total FROM feedback_events h WHERE h.rating IS NOT NULL AND h.tenant_id=")
