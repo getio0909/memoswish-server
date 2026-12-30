@@ -1,5 +1,5 @@
 x-server: &server
-  image: ghcr.io/getio0909/memoswish-server:${MEMOSWISH_VERSION:-1.9.1}
+  image: ghcr.io/getio0909/memoswish-server:${MEMOSWISH_VERSION:-1.9.2}
   environment:
     MEMOSWISH_CONFIG: /etc/memoswish/local.toml
     http_proxy: ""
