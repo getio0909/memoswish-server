@@ -23,7 +23,7 @@ The commands below verify the server tree locally. Until the single public-upstr
 
 ## Releases and verification (maintainer reference)
 
-GitHub Releases on `getio0909/memoswish-server` publish the Linux server tarballs (`x86_64` Tier 1; `aarch64` Tier 2, best effort) and document the GHCR container image (Tier 2, best effort). The current release is `v1.9.1`.
+GitHub Releases on `getio0909/memoswish-server` publish the Linux server tarballs (`x86_64` Tier 1; `aarch64` Tier 2, best effort) and document the GHCR container image (Tier 2, best effort). The current release is `v1.9.2`.
 
 ### Verifying a downloaded release
 
